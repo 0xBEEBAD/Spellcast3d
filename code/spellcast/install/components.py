@@ -1420,6 +1420,8 @@ class _PinnedModels(Component):
                 ctx.out.line(f"  [dry-run] models\\{self.models_dir.name}\\{name}: if missing, link a copy on this "
                              f"PC, else download {self.model_url(rel)}")
             return
+        if self.unverified():
+            ctx.step("Checking AI model files that Spellcast3D did not download itself (once)", until=0.0)
         self._check_present(ctx)
         if self.missing_files():
             self._seed_models(ctx)

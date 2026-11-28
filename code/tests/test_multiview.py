@@ -543,7 +543,9 @@ def test_pixal3d_starts_the_same_whatever_the_job() -> None:
     assert spec.argv[1:] == [str(paths.LAUNCHERS / "pixal3d_server.py"), "--repo", str(paths.PIXAL3D_DIR),
                              "--port", "7772", "--attn-backend", "sdpa", "--sage", "auto", "--int8", "auto",
                              "--coarse-exact", "on", "--projects-root", str(paths.PROJECTS)]
-    assert spec.ready_timeout == pixal3d.READY_TIMEOUT == 300.0
+    # (as long as the tools that load their models at the start: its imports alone took 4.5 minutes on a PC short
+    # of RAM, with another tool loading beside it)
+    assert spec.ready_timeout == pixal3d.READY_TIMEOUT == 900.0
     assert Pixal3DAdapter().launch_spec(7772, {}).argv[spec.argv.index("--attn-backend") + 1] == "flash_attn"
     # pixal3d.sage: SageAttention in the fork (on by default after its self-check); false = flash_attn as before
     at = spec.argv.index("--sage") + 1

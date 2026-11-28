@@ -361,7 +361,8 @@ def test_projects_and_props(tmp_path: Path) -> None:
                                             "triflow_quad_ratio": 0.95, "triflow_seed": 0},
                                "obj": None, "method": None, "source": None, "session_id": None, "stale": False,
                                "accepted": False, "variants": []}
-    assert first["projection"]["glb"] is None and first["projection"]["settings"]["texture_size"] == 2048
+    assert first["projection"]["glb"] is None and first["projection"]["settings"]["texture_size"] == 4096
+    assert first["mesh"]["settings"]["texture_size"] == 4096
     assert first["rig"] == {}
     store.patch_prop("Castle props", first["id"], {"images": {"settings": {"prompt": "barrel", "cfg_scale": 3.5,
                                                                            "checkpoint": "a.safetensors"}},

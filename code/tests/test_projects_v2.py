@@ -161,7 +161,7 @@ def test_projects_saved_before_props_open_unchanged(tmp_path: Path) -> None:
     prop = project["props"][0]
     assert prop["draft"] is False and prop["thumbs"] == {} and prop["name"] == "Wooden barrel"
     assert prop["images"]["chosen"] == "images/0002.png" and prop["mesh"]["settings"]["seed"] == 5
-    assert prop["projection"]["settings"]["texture_size"] == 2048
+    assert prop["projection"]["settings"]["texture_size"] == 4096
     assert prop["retopo"]["accepted"] is True       # its one clean mesh: the one size it asks for, so picked
     assert prop["retopo"]["settings"]["target_vertices"] == 5000 and prop["retopo"]["settings"]["rosy"] == 4
     # Made before there were other retopology methods: Instant Meshes, which the prop is set to.

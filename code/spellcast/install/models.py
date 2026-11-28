@@ -499,7 +499,8 @@ EXTRA_SOURCES: list[Path] = []
 DOWNLOAD_ATTEMPTS = 6
 DOWNLOAD_TIMEOUT = 60
 # {file or folder: [size, mtime_ns, sha256 / tree digest]} of the retopology models checked on this PC (None:
-# paths.VENVS / models-verified.json; the tests point it elsewhere).
+# paths.VENVS / models-verified.json; the tests point it elsewhere). A file inside the install is named by its place
+# in it (_record_key), so the records hold when the folder is moved, or reached through a link or a network share.
 VERIFIED_RECORDS: Path | None = None
 
 Log = Callable[[str], None]
@@ -867,7 +868,23 @@ def _records() -> dict[str, list]:
 
 
 def _record_key(path: Path) -> str:
-    return os.path.normcase(os.path.abspath(path))
+    """The name `path` is recorded under: its place inside the install, its whole path for anything outside it."""
+    full = os.path.normcase(os.path.abspath(path))
+    root = os.path.normcase(os.path.abspath(paths.ROOT)) + os.sep
+    return full[len(root):] if full.startswith(root) else full
+
+
+def _recorded_as(path: Path, entry: list, records: dict[str, list]) -> bool:
+    """Whether `records` hold `entry` for `path`: under its name, or under a whole path that ends in it (written
+    before a record was named by its place in the install, maybe when the install stood elsewhere). The entry is
+    the file's size, time and digest as they are now, so the same place under another root is the same file."""
+    key = _record_key(path)
+    if records.get(key) == entry:
+        return True
+    if os.path.isabs(key):
+        return False
+    tail = os.sep + key
+    return any(value == entry for name, value in records.items() if name.endswith(tail))
 
 
 def _signature(path: Path) -> list[int] | None:
@@ -893,7 +910,10 @@ def record_verified(path: Path, digest: str) -> None:
     if signature is None:
         return
     records = _records()
-    records[_record_key(path)] = [*signature, digest]
+    key = _record_key(path)
+    if not os.path.isabs(key):
+        records = {name: value for name, value in records.items() if not name.endswith(os.sep + key)}
+    records[key] = [*signature, digest]
     try:
         paths.write_text_atomic(_records_file(), json.dumps(records, indent=1) + "\n")
     except OSError:
@@ -903,8 +923,8 @@ def record_verified(path: Path, digest: str) -> None:
 def is_recorded(path: Path, digest: str, records: dict[str, list] | None = None) -> bool:
     """`path` was checked against `digest` and has not changed since (size and time)."""
     signature = _signature(path)
-    return signature is not None and (records if records is not None else _records()).get(
-        _record_key(path)) == [*signature, digest]
+    return signature is not None and _recorded_as(path, [*signature, digest],
+                                                  records if records is not None else _records())
 
 
 def unverified_files(folder: Path, manifest: Manifest) -> list[str]:

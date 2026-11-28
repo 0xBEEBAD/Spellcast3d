@@ -78,6 +78,30 @@ const smoothing = { on: false };
 /** The view's perspective (LensCamera.perspective) for a setting of "Inverse perspective": {on, amount}. */
 export const perspectiveOf = ({ on, amount }) => (on ? 1 - amount * LENS_SPAN : 1);
 
+// A mask goes to the hub this many pixels a side at most, whatever the texture's size: the worker lays it over the
+// texture's own texels again (omnitexture_repaint.py _marked), and a repaint keeps its mask for as long as its step.
+const MASK_SIDE = 2048;
+
+/**
+ * `mask` (a byte per texel, `size` a side) halved until it is MASK_SIDE a side at most, a pixel masked where any of
+ * its texels is -> [mask, size].
+ */
+export function compactMask(mask, size) {
+  while (size > MASK_SIDE && size % 2 === 0) {
+    const half = size / 2;
+    const small = new Uint8Array(half * half);
+    for (let y = 0; y < half; y++) {
+      const top = 2 * y * size;
+      for (let x = 0; x < half; x++) {
+        const at = top + 2 * x;
+        small[y * half + x] = Math.max(mask[at], mask[at + 1], mask[at + size], mask[at + size + 1]);
+      }
+    }
+    [mask, size] = [small, half];
+  }
+  return [mask, size];
+}
+
 /** The texels masked, from the overlay's coverage (paint3d.js readOverlay) -> {mask: a byte per texel, 255 masked; count}. */
 export function maskOf(cover) {
   const mask = new Uint8Array(cover.length);
@@ -481,7 +505,7 @@ export function createMaskBar({ busy: stageBusy = () => false, changed: told = (
       }
       const camera = cameraOf(viewer);
       const said = words.trim();
-      const png = await maskPng(mask, width);
+      const png = await maskPng(...compactMask(mask, width));
       if (mine !== token) return;
       const sent = await putBytes(`${propApi(project, propId)}/omnitexture/mask?glb=${encodeURIComponent(glb)}`, png);
       bar.pick(null);

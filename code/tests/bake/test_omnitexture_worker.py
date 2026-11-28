@@ -220,6 +220,43 @@ def test_a_views_layer_holds_its_share_of_the_texture_alone(prop: w.Prop) -> Non
     assert not prop.inside[row * RES + col - 2] and np.abs(gutter - edge).max() <= 30 and gutter[0] - gutter[1] > 100
 
 
+def test_a_layer_is_no_larger_than_its_side_at_most_whatever_the_textures_size(prop: w.Prop,
+                                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page lays a layer on the model to show one picture's share, several on the graphics card at once, and a
+    repaint keeps its own: a texture larger than LAYER_SIDE has its layers written at that side, the same picture."""
+    assert w.LAYER_SIDE == 2048
+    monkeypatch.setattr(w, "LAYER_SIDE", RES // 2)
+    prop.view(0)
+    layer = prop.work / "front.webp"
+    prop.project(0, solid(prop.work / "red.png", (255, 0, 0)), layer=layer)
+    prop.finish(prop.work / "out.glb", tone=False)
+    with Image.open(layer) as opened:
+        assert opened.size == (RES // 2, RES // 2)
+        pixels = np.asarray(opened.convert("RGB")).astype(int)
+
+    def at(face: str) -> np.ndarray:                                    # the middle of a face's island
+        u0, v0, u1, v1 = island(list(FACES).index(face))
+        return pixels[int((1 - (v0 + v1) / 2) * RES / 2), int((u0 + u1) / 2 * RES / 2)]
+
+    assert (np.abs(at("+Z") - (255, 0, 0)) <= 12).all() and (np.abs(at("-Z") - ot_tone.LAYER_GREY) <= 12).all()
+    assert prop.res == RES and (centre(prop.paint, "+Z") == (255, 0, 0)).all(), "the texture itself keeps its size"
+
+
+def test_a_paint_layer_is_kept_as_its_painted_texels_alone() -> None:
+    """The kept worker holds a step's hand paint as the texels painted and their colours (a layer is as large as the
+    texture): laid on, it gives the pixels the whole layer gives."""
+    rng = np.random.default_rng(3)
+    layer = rng.integers(0, 256, (16, 16, 4), dtype=np.uint8)
+    layer[..., 3] = np.where(rng.random((16, 16)) < 0.2, rng.integers(1, 256, (16, 16)), 0)
+    pixels = rng.integers(0, 256, (16, 16, 3), dtype=np.uint8)
+    at, colours = w.painted_texels(layer)
+    assert len(at) == np.count_nonzero(layer[..., 3]) and colours.shape == (len(at), 3) and 0 < len(at) < 16 * 16 / 2
+    whole, sparse = w.lay_hand_paint(pixels.copy(), layer), w.lay_painted(pixels.copy(), (at, colours))
+    assert np.array_equal(whole, sparse) and not np.array_equal(whole, pixels)
+    layer[:] = 0                                                        # (its own copy of the colours)
+    assert np.array_equal(w.lay_painted(pixels.copy(), (at, colours)), whole)
+
+
 def test_a_load_may_ask_for_the_first_views_only(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir()

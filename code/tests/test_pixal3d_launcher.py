@@ -338,6 +338,48 @@ def test_clear_strays_on_a_picture() -> None:
     assert alpha[20, 395] == 0 and alpha[383, 23] == 0
 
 
+def _matted(np: Any, Image: Any, backdrop: tuple[int, int, int], prop: tuple[int, int, int]) -> Any:
+    """What a matte gives for a 400 px picture of a round prop on `backdrop`: its edge a soft 4 px blend of the two,
+    alpha as the blend, and a dark ink line just inside the edge drawn over the screen (a third of it shows through)."""
+    yy, xx = np.mgrid[0:400, 0:400]
+    distance = np.hypot(yy - 200, xx - 200) - 120                   # < 0 inside the prop
+    cover = np.clip(0.5 - distance / 4, 0, 1)[..., None]
+    colour = cover * np.array(prop) + (1 - cover) * np.array(backdrop)
+    ink = (distance > -5) & (distance < -2)
+    colour[ink] = np.array((40, 30, 25)) * (2 / 3) + np.array(backdrop) / 3
+    rgba = np.dstack([np.round(colour), np.round(255 * cover[..., 0])]).astype(np.uint8)
+    return Image.fromarray(rgba, "RGBA")
+
+
+def test_a_green_or_blue_screen_is_taken_out_of_the_props_edge() -> None:
+    """clean_rim, on what every background removal gives (pixal3d_mv.matte): on a green or blue screen the edge loses
+    the screen's tint - the ink line drawn over it stays dark, not khaki - and the alpha does not move; any other
+    background is left byte for byte; the prop's own colours away from the edge are never touched."""
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    Image = pytest.importorskip("PIL.Image")
+    assert cv2 is not None
+    brown = (150, 85, 50)
+    for screen, key in (((122, 233, 79), 1), ((0, 177, 64), 1), ((0, 71, 187), 2)):
+        before = _matted(np, Image, screen, brown)
+        raw = np.asarray(before).copy()
+        after = np.asarray(mv.clean_rim(before))
+        others = [c for c in range(3) if c != key]
+        tint = lambda px: px[..., key].astype(int) - px[..., others].max(axis=-1)          # noqa: E731
+        edge = raw[..., 3] > 0
+        assert tint(raw[edge]).max() > 60 and tint(after[edge]).max() <= 0, screen
+        assert np.array_equal(after[..., 3], raw[..., 3])
+        yy, xx = np.mgrid[0:400, 0:400]
+        ink = (np.hypot(yy - 200, xx - 200) - 120 > -4.5) & (np.hypot(yy - 200, xx - 200) - 120 < -2.5)
+        assert after[ink][:, :3].max() <= 60, "the ink line stays dark, as drawn"
+        assert np.array_equal(after[150:250, 150:250], raw[150:250, 150:250]), "the prop's middle is not touched"
+    for background in ((128, 128, 128), (255, 255, 255), (0, 0, 0), (200, 120, 60), (210, 230, 200)):
+        image = _matted(np, Image, background, brown)
+        assert mv.clean_rim(image) is image, background                  # not a key screen: as it was
+    whole = Image.new("RGBA", (64, 64), (10, 200, 10, 255))                  # nothing removed: nothing to go by
+    assert mv.clean_rim(whole) is whole
+
+
 # ---- the inner copy ----------------------------------------------------------------------------------------
 
 def test_the_separate_pieces_go_even_when_the_joined_copy_would_be_too_much() -> None:

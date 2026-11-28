@@ -37,15 +37,16 @@ import {
 const METHODS = [
   { value: 'triflow', label: 'TriFlow',
     title: 'AI retopology that lays the surface out in quad-like pairs of triangles. Runs on the graphics card, about a '
-      + 'minute per clean mesh, and needs about 10 GB of video memory. Free for non-commercial use.' },
+      + 'minute per clean mesh, on about 4 GB of video memory. Free for non-commercial use.' },
   { value: 'lato2', label: 'LATO.2',
     title: 'AI retopology: an even, clean triangle mesh. Runs on the graphics card, about a minute per clean mesh.' },
   { value: 'imesh', label: 'Instant Meshes',
     title: 'Quads, which you can also shape by hand with guide strokes in its interactive viewer. Runs on the processor.' },
 ];
 const TRIFLOW_QUADS = 0.95;
-// TriFlow's peak video memory was about 10 GB on a 12 GB card; below this (an 8 GB card) the page says it may not fit.
-const TRIFLOW_VRAM_MB = 9000;
+// TriFlow's peak video memory is about 4 GB on the biggest props (3.6 GB of tensors measured, plus the card's own
+// share); below this (a 4 GB card) the page says it may not fit. An 8 GB card runs it at full speed.
+const TRIFLOW_VRAM_MB = 5500;
 const SIZES_TITLE = 'How many thousand vertices its clean meshes get (0.25 is 250): one for each number, then you '
   + 'pick one. Leave a box empty for fewer.';
 const CTA_HOVER = 'Bakes the detail and colours of every 3D model (or its Omni-Texture) onto its picked clean mesh, in '
@@ -553,8 +554,8 @@ function buildProp(prop) {
     const vram = store.status?.gpu?.vram_total_mb;
     vramNote.hidden = method !== 'triflow' || !vram || vram >= TRIFLOW_VRAM_MB;
     if (!vramNote.hidden) {
-      vramNote.lastChild.textContent = 'TriFlow can use about 10 GB of video memory on big props, and this graphics '
-        + `card has ${Math.round(vram / 1024)} GB: it may be slow or run out. LATO.2 and Instant Meshes need less.`;
+      vramNote.lastChild.textContent = 'TriFlow can use about 4 GB of video memory on big props, and this graphics '
+        + `card has ${Math.round(vram / 1024)} GB: it may be slow or run out. Instant Meshes runs on the processor.`;
     }
     error.sync(p);
     busy.sync(p);

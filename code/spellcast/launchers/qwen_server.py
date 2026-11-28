@@ -468,9 +468,9 @@ SAGE_MIN_CAPABILITY = (8, 0)       # the sage op's kernels: sm_80 and newer (ggm
 # were not measured again on 2026-10-03, and whether they are GB or thousands of MiB is still to be re-read. That day
 # --pin auto set SD_PIN_PARAMS=diffusion on the 32 GB PC and the own engine build's log confirmed it: "Diffusion
 # model params: 4005.00 MB in page-locked host memory".)
-# Hence --pin auto asks for it only on PCs with 24 GB of RAM or more (the installed RAM, not what is free at the
-# start). Windows counts the installed RAM less what the hardware keeps for itself (31,909 MB on a 32 GB PC; an
-# integrated graphics chip takes more), so the bar is 22 GiB: a 24 GB PC passes, a 20 GB one does not.
+# Hence --pin auto asks for it only on PCs with 24 GB of RAM or more installed, and with enough of it free at the
+# start (PIN_FREE_MB). Windows counts the installed RAM less what the hardware keeps for itself (31,909 MB on a 32 GB
+# PC; an integrated graphics chip takes more), so the bar is 22 GiB: a 24 GB PC passes, a 20 GB one does not.
 PIN_ENV = "SD_PIN_PARAMS"
 PIN_PARAMS = "diffusion"
 PINS = ("auto", "on", "off")
@@ -508,6 +508,12 @@ PIN_MIN_RAM_MB = 22 * 1024
 # diffusion weights; the bar was 48 GB until 2026-10-29).
 PIN_TEXT_PARAMS = "diffusion,text_encoder"
 PIN_TEXT_MIN_RAM_MB = 30 * 1024
+# Page-locked RAM is taken from everything else on the PC, so --pin auto also asks what is free as this process
+# starts. A 32 GB PC with other programs open and 10 GB free had 8.75 GB locked: under 1 GB was left, and the 3D
+# generator's start beside it took over five minutes. Under these bars the weights stay in their files' mapping,
+# which Windows can take back, as on a 16 GB PC; the bars leave about 7 GB free once Qwen-Image is loaded.
+PIN_FREE_MB = 12 * 1024
+PIN_TEXT_FREE_MB = 18 * 1024
 
 # ---- the weights kept on the card between runs ---------------------------------------------------------------------
 # With the offload placement sd.cpp copies a model's weights to the card for each run and frees them at its end (the
@@ -956,12 +962,14 @@ def model_args(placement: dict[str, Any]) -> str | None:
     return ",".join(args) or None
 
 
-def pin_choice(asked: str, total_mb: int | None, already: str | None, in_ram: bool = True) -> tuple[str | None, str]:
+def pin_choice(asked: str, total_mb: int | None, already: str | None, in_ram: bool = True,
+               free_mb: int | None = None) -> tuple[str | None, str]:
     """What --pin means on this PC (see PIN_ENV) -> (SD_PIN_PARAMS' value to set, or None: the environment stays as
     it is; the log's one line saying what was done and why). asked: auto | on | off. total_mb: the PC's RAM
     (total_ram_mb; None: unknown). already: the variable as it is set outside, None when it is not - the user's own
     setting always stays, whatever --pin says. in_ram: the weights live in RAM (the offload placement); kept on the
-    card (--placement gpu) there is nothing to copy, so auto leaves it."""
+    card (--placement gpu) there is nothing to copy, so auto leaves it. free_mb: the RAM free right now (free_ram_mb;
+    None: not asked) - auto locks only what the PC can spare (PIN_FREE_MB, PIN_TEXT_FREE_MB)."""
     off = "The diffusion weights are not kept in page-locked RAM"
     if already is not None:
         return None, f"{PIN_ENV} is already set ({already!r}): left as it is (--pin {asked} never changes a set one)."
@@ -976,6 +984,12 @@ def pin_choice(asked: str, total_mb: int | None, already: str | None, in_ram: bo
     elif total_mb < PIN_MIN_RAM_MB:
         return None, (f"{off}: this PC has {total_mb:,} MB of RAM, and --pin auto does it from 24 GB on (--pin on "
                       f"does it anyway).")
+    elif free_mb is not None and free_mb < PIN_FREE_MB:
+        return None, (f"{off}: only {free_mb:,} MB of this PC's {total_mb:,} MB of RAM are free right now, and "
+                      f"--pin auto leaves them to the other programs (--pin on does it anyway).")
+    elif total_mb >= PIN_TEXT_MIN_RAM_MB and free_mb is not None and free_mb < PIN_TEXT_FREE_MB:
+        why = (f"--pin auto: this PC has {total_mb:,} MB of RAM, 32 GB or more, but only {free_mb:,} MB free right "
+               f"now, so the text encoder's weights stay in their file's mapping")
     elif total_mb >= PIN_TEXT_MIN_RAM_MB:
         return PIN_TEXT_PARAMS, (f"{PIN_ENV}={PIN_TEXT_PARAMS} (--pin auto: this PC has {total_mb:,} MB of RAM, 32 GB "
                                  f"or more): Spellcast3D's engine build keeps the diffusion weights and the text "
@@ -1340,7 +1354,7 @@ def set_pinning(asked: str, in_ram: bool = True, environ: MutableMapping[str, st
     stable-diffusion.dll is loaded: the engine reads SD_PIN_PARAMS once, through its C runtime's getenv, and a C
     runtime of the DLL's own takes its copy of the environment when the DLL is loaded."""
     environ = os.environ if environ is None else environ
-    value, said = pin_choice(asked, total_ram_mb(), environ.get(PIN_ENV), in_ram)
+    value, said = pin_choice(asked, total_ram_mb(), environ.get(PIN_ENV), in_ram, free_ram_mb())
     if value is not None:
         environ[PIN_ENV] = value
     return said

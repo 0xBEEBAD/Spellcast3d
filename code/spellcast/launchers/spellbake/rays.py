@@ -258,6 +258,24 @@ class Scene:
 
         return np.concatenate(self._map(work, len(origins)))
 
+    def to_units(self, points: np.ndarray) -> np.ndarray:
+        """World points -> the float32 points of the unit box Embree works in."""
+        return np.ascontiguousarray((points - self.centre) / self.scale, dtype=np.float32)
+
+    def in_units(self, distance: float) -> np.float32:
+        """A world distance in the unit box's units."""
+        return np.float32(distance / self.scale)
+
+    def occluded_units(self, origins: np.ndarray, directions: np.ndarray, reach: np.ndarray) -> np.ndarray:
+        """occluded() for rays given as Embree takes them - float32, C-contiguous, origins from
+        to_units, each ray's length from in_units - so nothing is copied on the way. A ray of
+        length 0 is occluded by nothing."""
+
+        def work(piece: slice) -> np.ndarray:
+            return self._scene.run(origins[piece], directions[piece], dists=reach[piece], query="OCCLUDED") != -1
+
+        return np.concatenate(self._map(work, len(origins)))
+
 
 # ---------------------------------------------------------------------- L10
 

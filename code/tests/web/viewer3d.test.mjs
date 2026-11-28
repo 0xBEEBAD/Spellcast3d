@@ -2,11 +2,12 @@
 // start evenly spread on a sphere round the model and go round it on great circles at right angles to each other
 // (not all round the equator), at a distance tied to the model's size; they never bunch up, pass near every side of
 // the model in a turn, are the same for a seed, and their glows are never picked by a ray. Then the viewer itself, on
-// models already in its cache: a model shown in another's place keeps the camera.
+// models already in its cache: a model shown in another's place keeps the camera, and a model that has left the
+// screen leaves the graphics card a little later.
 //   node --test code/tests/web/viewer3d.test.mjs
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 // The page's import map (index.html), for Node.
 const STATIC = new URL('../../spellcast/static/', import.meta.url);
@@ -186,14 +187,23 @@ function rig(urls) {
     controls: { target: new THREE.Vector3(), enabled: true, update() {} },
   });
   viewer.cache.clear();
+  forgetTimers();
+  viewer.offloaded = [];
   for (const [i, url] of urls.entries()) {
     const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial());
     box.geometry.translate(3 + i, 1, 0);           // (frame() moves each to the origin: a place of its own)
     const pivot = new THREE.Group().add(box);
-    pivot.userData.views = { setExtraMaps() {}, apply() {}, setWire() {}, dispose() {}, edges: null };
+    pivot.userData.views = { setExtraMaps() {}, apply() {}, setWire() {}, dispose() {}, edges: null,
+      offload: () => viewer.offloaded.push(url) };
     viewer.cache.set(url, pivot);
   }
 }
+/** The timers that would take the rig's models off the card: dropped (a test's own clock, or none, runs them). */
+function forgetTimers() {
+  for (const timer of viewer.leaving.values()) clearTimeout(timer);
+  viewer.leaving.clear();
+}
+after(forgetTimers);
 const modelAt = () => viewer.current.children[0].position.toArray();
 
 test('a model shown with keepView stands where the last one stood and the camera stays - the one on screen staying there until it is loaded', async () => {
@@ -221,6 +231,37 @@ test('a model shown with keepView stands where the last one stood and the camera
   // Without keepView a model is framed anew.
   assert.equal(await viewer.show('a.glb', 'glb'), true);
   assert.notDeepEqual(viewer.camera.position.toArray(), camera);
+});
+
+test('a model that has left the screen leaves the graphics card five seconds later, unless it is back by then', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  rig(['a.glb', 'b.glb']);
+  viewer.container = {};                                    // the viewer is in a pane
+  await viewer.show('a.glb', 'glb');
+  await viewer.show('b.glb', 'glb', { keepView: true });    // a.glb leaves the screen ...
+  t.mock.timers.tick(4999);
+  await viewer.show('a.glb', 'glb', { keepView: true });    // ... and is back in time (two models compared); b.glb left
+  t.mock.timers.tick(4999);
+  assert.deepEqual(viewer.offloaded, [], 'a model back in time keeps its pictures on the card');
+  t.mock.timers.tick(1);
+  assert.deepEqual(viewer.offloaded, ['b.glb'], 'the one that stayed away is taken off');
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(viewer.offloaded, ['b.glb'], 'the model on screen stays on the card');
+  // The viewer in no pane (another stage without a model, a job at work): the model it showed leaves the card too.
+  viewer.container = null;
+  viewer.offloadLater();
+  t.mock.timers.tick(4999);
+  assert.equal(viewer.offloaded.includes('a.glb'), false);
+  t.mock.timers.tick(1);
+  assert.equal(viewer.offloaded.includes('a.glb'), true);
+  // Back in a pane, on screen again before the time is up: it stays.
+  viewer.offloaded.length = 0;
+  viewer.offloadLater();
+  viewer.container = {};
+  await viewer.show('a.glb', 'glb', { keepView: true });
+  t.mock.timers.tick(5000);
+  assert.equal(viewer.offloaded.includes('a.glb'), false);
+  viewer.container = null;
 });
 
 test('the camera\'s lens: its perspective turned down and inside out about the point orbited, what lies there keeping its place', () => {

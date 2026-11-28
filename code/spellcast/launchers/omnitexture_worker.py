@@ -166,6 +166,8 @@ HOLE_TEXELS = 1 / 1000       # of the texture's side: a hole in what the views p
                              # the painted colours around it (settle)
 LAYER_REACH = 4              # texels of the gutter beside a view's texels that take their colour in its layer
 LAYER_QUALITY = 90           # the layer's WebP quality (it is looked at, never baked)
+LAYER_SIDE = 2048            # ... and its side at most: the page holds several on the graphics card at once, and a
+                             # repaint keeps its own for as long as its step, whatever the texture's size
 CUT_REACH = 6                # px around the model kept in a view's own cut of its sheet's picture
 
 
@@ -256,7 +258,8 @@ class Prop:
         self._seen: dict[int, Sight] = {}           # those taken, until their view's pictures are made
         self._planned: Future[None] | None = self.ahead.submit(self._share_out) if ahead else None
         self.repaints = Repaints(self)
-        self._hand_paints: dict[Path, tuple[tuple[int, int], np.ndarray]] = {}  # paint layers read (hand_paint)
+        # the paint layers read (hand_paint): file -> (its time and size, its painted texels and their colours)
+        self._hand_paints: dict[Path, tuple[tuple[int, int], tuple[np.ndarray, np.ndarray]]] = {}
 
     def close(self) -> None:
         self.ahead.shutdown(wait=True, cancel_futures=True)      # before the scene its Sights cast rays into
@@ -722,7 +725,10 @@ class Prop:
         take, grown = fill.dilate_at(layer.reshape(res, res, 3), mine.reshape(res, res),
                                      ~self.inside.reshape(res, res), radius=LAYER_REACH)
         layer[take] = to_bytes(grown)
-        Image.fromarray(layer.reshape(res, res, 3)).save(path, "WEBP", quality=LAYER_QUALITY, method=2)
+        picture = Image.fromarray(layer.reshape(res, res, 3))
+        if res > LAYER_SIDE:
+            picture = picture.resize((LAYER_SIDE, LAYER_SIDE), Image.Resampling.BOX)
+        picture.save(path, "WEBP", quality=LAYER_QUALITY, method=2)
 
     def write_model(self, out: Path, pixels: np.ndarray, quick: bool = False) -> None:
         """The 3D model with `pixels` (res x res x 3, bytes) as its base colour, its other maps and the geometry as
@@ -730,12 +736,14 @@ class Prop:
         out.parent.mkdir(parents=True, exist_ok=True)
         replace_files({out: model_with(self.data, self.kind, self.texture, pixels, quick)})
 
-    def hand_paint(self, layer: Path) -> np.ndarray:
-        """A step's paint layer (read_layer), read again only when its file changed."""
+    def hand_paint(self, layer: Path) -> tuple[np.ndarray, np.ndarray]:
+        """What a step's paint layer holds (painted_texels), read again only when its file changed. Kept as the
+        texels painted alone: a layer is as large as the texture, a prop may have one per step, and what is painted
+        on one is a few strokes."""
         stat = layer.stat()
         seen = (stat.st_mtime_ns, stat.st_size)
         if self._hand_paints.get(layer, (None,))[0] != seen:
-            self._hand_paints[layer] = (seen, read_layer(layer, self.res, self.res))
+            self._hand_paints[layer] = (seen, painted_texels(read_layer(layer, self.res, self.res)))
         return self._hand_paints[layer][1]
 
     def step_models(self, out: Any, hand_paint: Any = None, unpainted: Any = None) -> list[tuple[Path, np.ndarray]]:
@@ -748,7 +756,7 @@ class Prop:
             if hand_paint and unpainted:
                 models.append((Path(unpainted), self.pixels().copy()))
         if hand_paint:
-            lay_hand_paint(self.pixels(), self.hand_paint(Path(hand_paint)))
+            lay_painted(self.pixels(), self.hand_paint(Path(hand_paint)))
         if out:
             models.append((Path(out), self.pixels().copy()))
         return models
@@ -768,7 +776,7 @@ class Prop:
         if hand_paint is not None:
             if unpainted is not None:
                 self.write_model(unpainted, pixels)
-            pixels = lay_hand_paint(pixels.copy(), self.hand_paint(hand_paint))
+            pixels = lay_painted(pixels.copy(), self.hand_paint(hand_paint))
         self.write_model(out, pixels)
         sheets = [{"side": sheet.side, "views": [self.sides[k][0] for k in sheet.views],
                    "scale": round(sheet.scale, 3), "matched": self.matched.get(j, 0)}
@@ -825,6 +833,21 @@ def lay_hand_paint(pixels: np.ndarray, layer: np.ndarray) -> np.ndarray:
     """What a paint layer holds put over `pixels` (h x w x 3, bytes), in place -> `pixels`."""
     painted = layer[..., 3] != 0
     pixels[painted] = layer[..., :3][painted]
+    return pixels
+
+
+def painted_texels(layer: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """What a paint layer (h x w x 4) holds, as the texels painted - their places in the texture, row after row -
+    and their colours (n x 3, bytes)."""
+    flat = layer.reshape(-1, 4)
+    at = np.flatnonzero(flat[:, 3])
+    return at, flat[at, :3].copy()
+
+
+def lay_painted(pixels: np.ndarray, painted: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """lay_hand_paint for a layer kept as painted_texels."""
+    at, colours = painted
+    pixels.reshape(-1, 3)[at] = colours
     return pixels
 
 

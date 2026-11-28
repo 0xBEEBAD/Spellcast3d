@@ -83,6 +83,13 @@ _QUALITY_TAGS = frozenset({"masterpiece", "best quality", "high quality", "highe
 UV_LENIENCY = 1.0
 _OLD_UV_LENIENCY = 0.5
 _UV_DEFAULT_KEY = "uv_leniency_default"
+# The side of a prop's textures, the 3D model's and the bake's alike. Each stage lays its texture into the next
+# one's (3D model, Omni-Texture, bake), and at 2048 every laying lost detail: the models looked soft. 2048 was the
+# default before, and a new prop copies the last one's settings: in a project that does not say it was written since
+# (_TEXTURE_DEFAULT_KEY), a prop holding 2048 takes this one - once, so a 2048 picked later stays.
+TEXTURE_SIZE = 4096
+_OLD_TEXTURE_SIZE = 2048
+_TEXTURE_DEFAULT_KEY = "texture_size_default"
 # Per editable stage (a stage with a tool): the settings a new prop starts with, and its result keys.
 # A new stage needs one entry here (and a tool in paths.STAGES); the stages without a tool get {}.
 STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
@@ -130,7 +137,7 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         # texture is Pixal3D's either way. A new prop takes its project's Shape, the one picked last in it (the
         # project's "geometry", Pixal3D until one is: ProjectStore._geometry); a prop saved before there was a choice
         # keeps "pixal3d".
-        "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": 2048,
+        "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": TEXTURE_SIZE,
                      "geometry": "pixal3d"},
         # imported: {"materials", "warnings", "skipped", "overrides"} when the mesh is the artist's own model.
         # geometry: the one that made the mesh (None: imported, or none yet).
@@ -181,7 +188,7 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
     "projection": {
         # quality = supersampling 1/2/3 (Fast/Good/Best); ray_distance None = automatic, else % of the diagonal.
         # Checked by adapters/projection.py; keep in sync with launchers/spellbake/settings.py.
-        "settings": {"texture_size": 2048, "quality": 2, "ray_distance": None, "ao": True, "height": False,
+        "settings": {"texture_size": TEXTURE_SIZE, "quality": 2, "ray_distance": None, "ao": True, "height": False,
                      "hard_edge_angle": 60, "tangent_basis": "mikk", "normal_y": "opengl",
                      "repack_uvs": True, "export_obj": True, "export_fbx": True},
         "outputs": {"glb": None, "fbx": None, "obj": None, "maps": [], "source_mesh": None,
@@ -1141,6 +1148,8 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
     data["props"] = [p for p in props if isinstance(p, dict) and PROP_ID_RE.match(str(p.get("id", "")))]
     old_uv_default = data.get(_UV_DEFAULT_KEY) != UV_LENIENCY
     data[_UV_DEFAULT_KEY] = UV_LENIENCY                 # kept by the project's next write
+    old_texture_default = data.get(_TEXTURE_DEFAULT_KEY) != TEXTURE_SIZE
+    data[_TEXTURE_DEFAULT_KEY] = TEXTURE_SIZE           # likewise
     has_draft = False
     for prop in data["props"]:
         prop.setdefault("name", prop["id"])
@@ -1167,6 +1176,9 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
                 # default would make the mesh "to do" again).
                 saved = {**saved, "method": block["method"]}
             block["settings"] = {**DEFAULT_STAGE_SETTINGS[stage], **saved}
+            if (old_texture_default and stage in ("mesh", "projection")
+                    and block["settings"].get("texture_size") == _OLD_TEXTURE_SIZE):
+                block["settings"]["texture_size"] = TEXTURE_SIZE
             if stage == "mesh":
                 _normalize_mesh(block, saved, says_geometry)
             if stage == "omnitexture":

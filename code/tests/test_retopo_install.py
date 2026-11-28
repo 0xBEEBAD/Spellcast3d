@@ -528,6 +528,38 @@ def test_a_continued_download_that_is_not_intact_starts_again(server: str, tmp_p
     assert [s for s in _RangeHandler.served if s[0] == "/other.bin"] == [("/other.bin", None)]
 
 
+def test_a_checked_model_stays_checked_when_the_install_is_reached_by_another_path(tmp_path: Path,
+                                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """The records name a file by its place inside the install: the same folder moved, or reached through a link or
+    a network share, is not hashed again. A record of an older version (a whole path) counts for the same place."""
+    data = b"weights" * 100
+    here, there = tmp_path / "here", tmp_path / "far" / "there"
+    (here / "models" / "lato2").mkdir(parents=True)
+    (here / "models" / "lato2" / "w.pt").write_bytes(data)
+    monkeypatch.setattr(paths, "ROOT", here)
+    models.record_verified(here / "models" / "lato2" / "w.pt", _sha(data))
+    records = json.loads(models._records_file().read_text(encoding="utf-8"))
+    assert list(records) == [os.path.normcase(os.path.join("models", "lato2", "w.pt"))]
+    shutil.copytree(here, there)                                    # the times travel with the files
+    monkeypatch.setattr(paths, "ROOT", there)
+    moved = there / "models" / "lato2" / "w.pt"
+    assert models.is_recorded(moved, _sha(data)) and not models.unverified_files(moved.parent, {"w.pt": (len(data), _sha(data))})
+    # an older version's record of that file, under the root the install had then
+    old = os.path.normcase(str(Path("D:/elsewhere/spellcast3d/models/lato2/w.pt")))
+    models._records_file().write_text(json.dumps({old: next(iter(records.values()))}), encoding="utf-8")
+    assert models.is_recorded(moved, _sha(data))
+    assert not models.is_recorded(moved, _sha(b"another file"))
+    moved.write_bytes(data + b"!")                                  # changed since: checked again
+    assert not models.is_recorded(moved, _sha(data))
+    models.record_verified(moved, _sha(data + b"!"))                # the new record replaces the old one
+    assert list(json.loads(models._records_file().read_text(encoding="utf-8"))) == list(records)
+    # outside the install a file keeps its whole path
+    stray = tmp_path / "stray.bin"
+    stray.write_bytes(data)
+    models.record_verified(stray, _sha(data))
+    assert os.path.normcase(str(stray)) in json.loads(models._records_file().read_text(encoding="utf-8"))
+
+
 def test_models_copied_in_by_hand_are_checked_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A model file that got into the models folder some other way than the installer (copied in by hand, e.g. from
     Pixal3D's MODELS\\lato2) is hashed once: the pinned one is remembered, another one is replaced."""

@@ -2944,6 +2944,41 @@ def test_no_worker_waits_for_a_prop_that_does_not_take_it(tmp_path: Path, monkey
     assert omnitexture._spare is None
 
 
+def _glb_holding(picture: bytes) -> bytes:
+    """A GLB whose one picture starts with `picture` (as much of the file as texture_side reads)."""
+    text = json.dumps({"images": [{"bufferView": 1}],
+                       "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 64}]})
+    text += " " * (-len(text) % 4)
+    binary = b"\0" * 8 + picture.ljust(64, b"\0")
+    return (b"glTF" + (2).to_bytes(4, "little") + (28 + len(text) + len(binary)).to_bytes(4, "little")
+            + len(text).to_bytes(4, "little") + b"JSON" + text.encode() + len(binary).to_bytes(4, "little") + b"BIN\0"
+            + binary)
+
+
+def test_a_worker_for_a_larger_texture_needs_more_ram_free(tmp_path: Path) -> None:
+    """What a worker holds grows with the texture's texels, so the RAM that must be free to start one ahead follows
+    the size of the model's texture, read from the file's headers: PNG, and WebP with loss, without, with alpha."""
+    riff = lambda kind, rest: b"RIFF" + (1000).to_bytes(4, "little") + b"WEBP" + kind + (100).to_bytes(4, "little") + rest      # noqa: E731
+    pictures = {
+        "png": b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR" + (4096).to_bytes(4, "big") + (4096).to_bytes(4, "big"),
+        "lossy": riff(b"VP8 ", b"\0\0\0\x9d\x01\x2a" + (4096).to_bytes(2, "little") + (4096).to_bytes(2, "little")),
+        "lossless": riff(b"VP8L", b"\x2f" + ((4096 - 1) | (4096 - 1) << 14).to_bytes(4, "little")),
+        "alpha": riff(b"VP8X", b"\x10\0\0\0" + (4096 - 1).to_bytes(3, "little") + (4096 - 1).to_bytes(3, "little")),
+    }
+    for name, picture in pictures.items():
+        glb = tmp_path / f"{name}.glb"
+        glb.write_bytes(_glb_holding(picture))
+        assert omnitexture.texture_side(glb) == 4096, name
+        assert omnitexture.ram_needed(2560, 700, glb) == 2560 + 3 * 700, name
+    small = tmp_path / "small.glb"
+    small.write_bytes(_glb_holding(pictures["png"].replace((4096).to_bytes(4, "big"), (1024).to_bytes(4, "big"))))
+    assert omnitexture.texture_side(small) == 1024 and omnitexture.ram_needed(2560, 700, small) == 2560
+    for other in (b"glTF of b, made again", b"", _glb_holding(b"\xff\xd8\xff\xe0 a JPEG")):       # no size to read
+        small.write_bytes(other)
+        assert omnitexture.texture_side(small) is None and omnitexture.ram_needed(2560, 700, small) == 2560
+    assert omnitexture.texture_side(tmp_path / "missing.glb") is None
+
+
 def test_omnitexture_props_take_turns_on_qwen_in_groups_of_their_image_model(tmp_path: Path,
                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
     """An Omni-Texture job draws each prop with its own Images model; the launcher holds one model and switches at

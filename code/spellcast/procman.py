@@ -489,7 +489,8 @@ class ProcessManager:
                 log.info("Stopping %s: the graphics card is measured for the 3D step, with nothing else on it", tp.name)
                 self.request_stop(tp.tool_id)
         word = {"free": not holding, "waiting_for": [tp.name for tp in holding]}
-        if word != self._card_word:
+        # (a calibration that begins removes the file: the same word is then written again)
+        if word != self._card_word or not card_file.exists():
             try:
                 paths.write_text_atomic(card_file, json.dumps(word))
                 self._card_word = word

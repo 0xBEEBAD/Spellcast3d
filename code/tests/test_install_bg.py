@@ -324,6 +324,8 @@ def test_the_hubs_own_gpu_tools_leave_the_card_for_the_calibration(tmp_path: Pat
                 pm.start("forge")                                           # no GPU tool starts meanwhile
             assert str(e.value) == CALIBRATION_WAIT
             assert pm.start_early("forge") is False and pm.warm("forge") is False
+            card.unlink()               # a calibration that begins removes it: the same word is written again
+            await until(lambda: (word() or {}).get("free") is True, what="the word written again")
             done.write_text("go", encoding="utf-8")
             await until(lambda: installer.bg.snapshot()["finished"], what="the installer to end")
             pm.start("forge")

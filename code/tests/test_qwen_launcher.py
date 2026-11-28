@@ -789,6 +789,7 @@ def test_the_pin_goes_into_the_environment_given(monkeypatch: pytest.MonkeyPatch
                                     (16_310, "auto", None), (16_310, "on", "diffusion"),
                                     (31_909, "off", None), (31_909, "on", "diffusion")):
         monkeypatch.setattr(server, "total_ram_mb", lambda total_mb=total_mb: total_mb)
+        monkeypatch.setattr(server, "free_ram_mb", lambda total_mb=total_mb: total_mb - 4_000)     # a quiet PC
         environ: dict[str, str] = {"PATH": "x"}
         said = server.set_pinning(asked, environ=environ)
         assert environ.get("SD_PIN_PARAMS") == wanted and len(environ) == (2 if wanted else 1)
@@ -796,6 +797,28 @@ def test_the_pin_goes_into_the_environment_given(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(server, "total_ram_mb", lambda: 31_909)
     on_card: dict[str, str] = {}
     assert "--placement gpu" in server.set_pinning("auto", in_ram=False, environ=on_card) and on_card == {}
+    # what is free at the start decides too: a 32 GB PC with 10 GB free locks nothing
+    monkeypatch.setattr(server, "free_ram_mb", lambda: 10_240)
+    busy: dict[str, str] = {}
+    assert "10,240 MB" in server.set_pinning("auto", environ=busy) and busy == {}
+
+
+def test_pin_auto_locks_only_what_the_pc_has_free() -> None:
+    """Page-locked RAM is taken from every other program: with little free at the start (other programs open) --pin
+    auto locks less - the diffusion weights alone, or nothing - whatever is installed; "on" still does it."""
+    both, one = server.PIN_TEXT_PARAMS, server.PIN_PARAMS
+    for total_mb, free_mb, wanted in ((31_909, 27_000, both), (31_909, server.PIN_TEXT_FREE_MB, both),
+                                      (31_909, server.PIN_TEXT_FREE_MB - 1, one), (31_909, server.PIN_FREE_MB, one),
+                                      (31_909, server.PIN_FREE_MB - 1, None), (31_909, 10_240, None),
+                                      (65_300, 9_000, None), (23_717, 19_000, one), (23_717, 11_000, None),
+                                      (16_310, 15_000, None), (31_909, None, both), (23_717, None, one)):
+        value, said = server.pin_choice("auto", total_mb, None, free_mb=free_mb)
+        assert value == wanted and "\n" not in said, (total_mb, free_mb)
+        assert server.pin_choice("on", total_mb, None, free_mb=free_mb)[0] == one
+    said = server.pin_choice("auto", 31_909, None, free_mb=10_240)[1]       # the log says why it held back
+    assert said.startswith("The diffusion weights are not kept in page-locked RAM: only 10,240 MB") and "--pin on" in said
+    said = server.pin_choice("auto", 31_909, None, free_mb=14_000)[1]
+    assert said.startswith("SD_PIN_PARAMS=diffusion (--pin auto: this PC has 31,909 MB of RAM") and "14,000 MB free" in said
 
 
 @pytest.mark.skipif(os.name != "nt", reason="GlobalMemoryStatusEx")
@@ -815,6 +838,7 @@ def test_the_pin_is_in_the_environment_before_the_dll_is_loaded(total_mb: int, a
     monkeypatch.setenv("SD_PIN_PARAMS", "theirs")       # so that the variable is put back as it was after the test...
     monkeypatch.delenv("SD_PIN_PARAMS")                 # ...and is not set now
     monkeypatch.setattr(server, "total_ram_mb", lambda: total_mb)
+    monkeypatch.setattr(server, "free_ram_mb", lambda: total_mb - 4_000)        # a quiet PC
     events: list[tuple[str, Any]] = []
     lib = object()
 

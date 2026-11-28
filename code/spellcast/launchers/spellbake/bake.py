@@ -29,9 +29,10 @@ How a texel gets its value:
 5. The samples of a texel are averaged (colours in linear light, normals as vectors), texels
    no sample reached are push-pull filled, and the maps are encoded to 8 bits (16 for height).
 
-The samples of a band are shaded in chunks on a thread pool (numpy and Embree release the GIL),
-while the rasteriser prepares the next band on its own thread. Chunks are summed in a fixed
-order, so the same inputs always give the same files.
+A large bake's bands are shaded by worker processes (crew.py: a band each, on one thread, into
+maps that lie in shared memory); a small one's in this process, in chunks on a thread pool while
+the rasteriser prepares the next band on its own thread. Either way a band's chunks are summed
+in a fixed order, so the same inputs always give the same files.
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ from typing import Any, TypeVar
 import numpy as np
 from PIL import Image
 
-from . import BakeError, ao, encode, fill, glb, highpoly, lowpoly, objexport, raster, rays
+from . import BakeError, ao, crew, encode, fill, glb, highpoly, lowpoly, objexport, raster, rays
 from .fbx import FbxMaterial, write_fbx
 from .sampling import linear_to_srgb8, unorm8
 from .settings import DEFAULT_AO_DISTANCE_PERCENT, AO_RAYS_STEP, BakeSettings
@@ -73,9 +74,28 @@ BAND_ROWS = 256
 # quality 3 bands get fewer rows, so the samples in flight, and the memory, stay the same.
 BAND_SAMPLES = 1 << 22
 # Samples per chunk of a band: enough to amortise numpy's per-call cost, few enough that every
-# thread gets several chunks (and the per-chunk temporaries stay at tens of megabytes).
-_CHUNK_MIN, _CHUNK_MAX = 16_384, 262_144
-_CHUNKS_PER_THREAD = 3
+# thread gets several chunks and a chunk's temporaries stay in the processor's cache (4096 px on
+# 12 threads: 30.7 s of shading with chunks up to 262,144 samples, 28.4 s with these).
+_CHUNK_MIN, _CHUNK_MAX = 16_384, 65_536
+_CHUNKS_PER_THREAD = 6
+# The threads that shade at most: numpy holds Python's lock for much of a chunk's time, so past
+# a dozen they wait for each other (4096 px: 28 s on 12, 30 on 8, 36 on 32; 2048: 8, 8, 10).
+SHADE_THREADS = 12
+# A bake of this many samples a side or more (1024 px at 4 samples a texel, 2048 px, 4096 px) is shaded by
+# worker processes: threads leave most cores idle (above), processes do not (16 cores: 8 workers shade 6.4
+# times what one thread does, 16 workers 8.8 times). 4096 px at 4 samples: 28 s of shading on 12 threads,
+# 11.6 s with 16 workers; 2048 px: 9.3 -> 3.7 s. A smaller bake is done before workers would be of use.
+CREW_FROM_SIDE = 2048
+# The workers: one per two threads the bake may use (a core each, where a core has two; a third more of them
+# gained 3 %), fewer where RAM is short - a worker holds about WORKER_RAM_MB of its own (220 MB measured
+# with a 300,000-triangle high poly), and CREW_LEAVES_MB stay free. None: so decided; a number: that many
+# (0: none), for tests and measurements.
+CREW_SIZE: int | None = None
+WORKER_RAM_MB = 300
+CREW_LEAVES_MB = 2048
+# The rows of a worker's band: few, so that a band's arrays stay in a core's cache and no worker is left
+# with rows nothing lies in (4096 px at 4 samples: 18.2 s of shading with 64 rows, 12.9 with 16, 11.6 with 4).
+CREW_BAND_ROWS = 4
 PNG_COMPRESS_LEVEL = 6
 # Above this share of missed samples the result says so (design section 9, risk 2).
 MISS_WARNING = 0.005
@@ -297,6 +317,14 @@ class _Maps:
     samples: int = 0
     misses: int = 0
     fallbacks: int = 0
+    block: Any = None       # the shared memory the three lie in, when worker processes fill them
+
+    def close(self) -> None:
+        """Lets go of the shared memory (the maps are not to be read after it)."""
+        if self.block is not None:
+            self.values = self.weight = self.covered = np.zeros(0, dtype=np.float32)
+            crew.release(self.block)
+            self.block = None
 
 
 def _chunk_slices(count: int, threads: int) -> list[slice]:
@@ -326,8 +354,108 @@ def _accumulate(maps: _Maps, band: raster.SampleBand, chunks: list[_Chunk], reso
         maps.fallbacks += chunk.fallbacks
 
 
-def _bake_texels(job: _Job, ring: float, threads: int, report: Progress) -> _Maps:
+def job_parts(job: _Job, ring: float, band_rows: int) -> dict[str, Any]:
+    """What a worker process needs to shade this bake's bands: everything a chunk reads but the ray scenes,
+    which each process builds for itself (job_from)."""
+    return {"settings": job.settings, "mesh": job.mesh, "high": job.high, "distance": job.distance,
+            "ao_distance": job.ao_distance, "ao_output": job.ao_output, "per_vertex": job.per_vertex,
+            "emissive": job.layout.emissive is not None, "height": job.layout.height is not None,
+            "parts": job.parts is not None, "claims": job.claims is not None,
+            "ring": ring, "band_rows": band_rows}
+
+
+def job_from(parts: dict[str, Any]) -> tuple[_Job, raster.Sampler]:
+    """job_parts' job again, in this process, and the sampler of its bands."""
+    settings, mesh, high = parts["settings"], parts["mesh"], parts["high"]
+    own = rays.Scene(mesh.positions, mesh.faces) if parts["parts"] or parts["claims"] else None
+    job = _Job(
+        settings=settings, mesh=mesh, high=high,
+        scene=rays.Scene(high.positions, high.faces, double_sided=high.double_sided),
+        parts=own if parts["parts"] else None, claims=own if parts["claims"] else None,
+        distance=parts["distance"], ao_distance=parts["ao_distance"], ao_output=parts["ao_output"],
+        layout=_Layout(emissive=parts["emissive"], height=parts["height"]), per_vertex=parts["per_vertex"])
+    sampler = raster.Sampler(mesh.uv, mesh.faces, settings.texture_size, settings.supersample, ring=parts["ring"],
+                             band_rows=parts["band_rows"])
+    return job, sampler
+
+
+def shared_maps(job: _Job, name: str | None = None) -> tuple[Any, _Maps]:
+    """The bake's maps in a block of shared memory: a new one (all zeros), or the block ``name`` that the
+    bake's own process made -> the block (to be kept while the maps are in use) and the maps."""
+    texels = job.resolution * job.resolution
+    block, (values, weight, covered) = crew.arrays_block(
+        [((texels, job.layout.width), "float32"), ((texels,), "float32"), ((texels,), "bool")], name)
+    return block, _Maps(values=values, weight=weight, covered=covered)
+
+
+def shade_band(job: _Job, sampler: raster.Sampler, maps: _Maps, index: int) -> tuple[int, int, int]:
+    """One band made, shaded and summed into ``maps`` on this thread -> the samples, misses and fallbacks it
+    added."""
+    band = sampler.band(index)
+    before = maps.samples, maps.misses, maps.fallbacks
+    chunks = [job.shade(band.tri[part], band.bary[part], band.texel[part], band.sub[part], band.ring[part])
+              for part in _chunk_slices(len(band.tri), 1)]
+    _accumulate(maps, band, chunks, job.resolution)
+    return maps.samples - before[0], maps.misses - before[1], maps.fallbacks - before[2]
+
+
+def _crew_size(settings: BakeSettings, threads: int) -> int:
+    """How many worker processes shade this bake (0: its own process does)."""
+    if CREW_SIZE is not None:
+        return CREW_SIZE
+    if settings.texture_size * settings.supersample < CREW_FROM_SIDE:
+        return 0
+    size = threads // 2
+    free = crew.free_ram_mb()
+    if free is not None:
+        size = min(size, (free - CREW_LEAVES_MB) // WORKER_RAM_MB)
+    return size if size >= 2 else 0
+
+
+def _start_crew(settings: BakeSettings, threads: int) -> crew.Crew | None:
+    size = _crew_size(settings, threads)
+    if size < 1:
+        return None
+    try:
+        return crew.Crew(size)
+    except crew.CrewError as error:
+        LOG.warning("no worker processes (%s): the bake is shaded in its own process", error)
+        return None
+
+
+def _bake_texels_with(workers: crew.Crew, job: _Job, ring: float, report: Progress) -> _Maps:
+    """The texels shaded by the crew: the job and the maps in shared memory, each band to a worker that is
+    free."""
     resolution = job.resolution
+    rows = CREW_BAND_ROWS
+    shared, parts = crew.share(job_parts(job, ring, rows))
+    block, maps = shared_maps(job)
+    maps.block = block
+    try:
+        workers.everyone({"job": parts, "maps": block.name})
+        answers = workers.each([{"band": index} for index in range(-(-resolution // rows))],
+                               lambda done, of: report(done / of, f"Baking the textures… {100 * done / of:.0f}%"))
+        for answer in answers:
+            maps.samples += answer["samples"]
+            maps.misses += answer["misses"]
+            maps.fallbacks += answer["fallbacks"]
+    except BaseException:
+        maps.close()
+        raise
+    finally:
+        crew.release(shared)
+    return maps
+
+
+def _bake_texels(job: _Job, ring: float, threads: int, report: Progress, workers: crew.Crew | None = None) -> _Maps:
+    if workers is not None:
+        try:
+            return _bake_texels_with(workers, job, ring, report)
+        except crew.CrewError as error:
+            LOG.warning("the worker processes failed (%s): the bake is shaded in its own process", error)
+            workers.close()
+    resolution = job.resolution
+    threads = min(threads, SHADE_THREADS)
     maps = _Maps(values=np.zeros((resolution * resolution, job.layout.width), dtype=np.float32),
                  weight=np.zeros(resolution * resolution, dtype=np.float32),
                  covered=np.zeros(resolution * resolution, dtype=bool))
@@ -389,55 +517,132 @@ class _Encoded:
     height_range: tuple[float, float] | None = None
 
 
+# The strips of a map that are converted at once (a conversion is a few long numpy loops, which let other
+# threads run): a 4096 px base colour to sRGB in 0.4 s instead of 1.1.
+STRIP_THREADS = 4
+_strip_pool: ThreadPoolExecutor | None = None
+
+
 def _strips(image: np.ndarray, convert: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
     """``convert(image)`` a band of rows at a time: its float64 temporaries stay small at 4096 px."""
-    return np.concatenate([convert(image[row:row + BAND_ROWS]) for row in range(0, len(image), BAND_ROWS)])
+    global _strip_pool
+    rows = range(0, len(image), BAND_ROWS)
+    if len(rows) < 2:
+        return np.concatenate([convert(image[row:row + BAND_ROWS]) for row in rows])
+    if _strip_pool is None:
+        _strip_pool = ThreadPoolExecutor(STRIP_THREADS, thread_name_prefix="spellbake-strips")
+    return np.concatenate(list(_strip_pool.map(lambda row: convert(image[row:row + BAND_ROWS]), rows)))
 
 
-def _fill_and_encode(maps: _Maps, job: _Job, alpha: bool, report: Progress) -> _Encoded:
-    """L17 + L18: every island grown by fill.DILATE_TEXELS texels (the seams of every map read the island's own
-    colours), then the push-pull fill in linear light, then 8-bit encoding."""
+def _texels(maps: _Maps, job: _Job) -> tuple[np.ndarray, np.ndarray]:
+    """The maps as pictures: (R, R, channels) values, and the texels inside a UV island whose samples found the
+    high poly - the dilation grows from these, over the ring of extrapolated samples outside the islands and the
+    texels no sample reached."""
     resolution = job.resolution
-    layout = job.layout
-    # The texels inside a UV island whose samples found the high poly: the dilation grows from these, over the ring
-    # of extrapolated samples outside the islands and the texels no sample reached.
     inside = maps.covered.reshape(resolution, resolution) & (maps.weight > 0).reshape(resolution, resolution)
-    grid = maps.values.reshape(resolution, resolution, layout.width)
-    images: dict[str, np.ndarray] = {}
-    message = "Filling the gaps between UV islands…"
+    return maps.values.reshape(resolution, resolution, job.layout.width), inside
 
-    def filled(channels: slice) -> np.ndarray:
-        grown, weight = fill.dilate(grid[..., channels], inside)
-        return fill.push_pull(grown, weight)
 
-    report(0.0, message)
-    base = filled(layout.base)
+def _filled(grid: np.ndarray, inside: np.ndarray, channels: slice) -> np.ndarray:
+    grown, weight = fill.dilate(grid[..., channels], inside)
+    return fill.push_pull(grown, weight)
+
+
+def _fill_base(grid: np.ndarray, inside: np.ndarray, job: _Job, alpha: bool) -> np.ndarray:
+    """The base colour, filled and in 8 bits: sRGB, with the opacity as its fourth channel when ``alpha``."""
+    base = _filled(grid, inside, job.layout.base)
     colour = _strips(base[..., :3], linear_to_srgb8)
-    images["basecolor"] = np.concatenate([colour, _strips(base[..., 3:], unorm8)], axis=-1) if alpha else colour
-    if alpha:
-        images["opacity"] = np.ascontiguousarray(images["basecolor"][..., 3])
-    del base, colour
+    return np.concatenate([colour, _strips(base[..., 3:], unorm8)], axis=-1) if alpha else colour
 
-    report(0.3, message)
-    orm = _strips(filled(layout.orm), unorm8)
+
+def _fill_orm(grid: np.ndarray, inside: np.ndarray, job: _Job, alpha: bool = False) -> np.ndarray:
+    """Occlusion, roughness and metallic, filled and in 8 bits (the occlusion white where none is baked)."""
+    orm = _strips(_filled(grid, inside, job.layout.orm), unorm8)
     if not job.ao_output:
         orm[..., 0] = 255
-    images["orm"] = orm
+    return orm
+
+
+def _fill_normal(grid: np.ndarray, inside: np.ndarray, job: _Job, alpha: bool = False) -> np.ndarray:
+    """The tangent-space normals, filled as unit vectors and in 8 bits."""
+    grown, weight = fill.dilate(_strips(grid[..., job.layout.normal], normalize), inside)
+    return _strips(fill.push_pull_unit(grown, weight), encode.quantize)
+
+
+# The maps every bake fills, each on its own: in turn in the bake's process, or one to a worker.
+_FILLS: dict[str, Callable[[np.ndarray, np.ndarray, _Job, bool], np.ndarray]] = {
+    "basecolor": _fill_base, "orm": _fill_orm, "normal": _fill_normal}
+
+
+def _fill_shapes(job: _Job, alpha: bool) -> list[tuple[tuple[int, ...], str]]:
+    """The (shape, dtype) of each of _FILLS' pictures, in its order."""
+    side = job.resolution
+    return [((side, side, 4 if alpha else 3), "uint8"), ((side, side, 3), "uint8"), ((side, side, 3), "uint8")]
+
+
+def fill_part(job: _Job, maps: _Maps, request: dict[str, Any]) -> dict[str, Any]:
+    """A worker's part of the fill: the map ``request["map"]`` of _FILLS, written into the block of shared
+    memory ``request["out"]`` (laid out as _fill_shapes says)."""
+    alpha = bool(request["alpha"])
+    block, pictures = crew.arrays_block(_fill_shapes(job, alpha), request["out"])
+    try:
+        grid, inside = _texels(maps, job)
+        pictures[list(_FILLS).index(request["map"])][...] = _FILLS[request["map"]](grid, inside, job, alpha)
+    finally:
+        del pictures
+        try:
+            block.close()
+        except BufferError:
+            pass
+    return {"filled": request["map"]}
+
+
+def _fill_with(workers: crew.Crew, job: _Job, alpha: bool, report: Progress, message: str) -> dict[str, np.ndarray]:
+    """_FILLS' pictures, each made by a worker (they hold the maps already)."""
+    block, pictures = crew.arrays_block(_fill_shapes(job, alpha))
+    try:
+        workers.each([{"fill": {"map": name, "alpha": alpha, "out": block.name}} for name in _FILLS],
+                     lambda done, of: report(0.7 * done / of, message))
+        return {name: picture.copy() for name, picture in zip(_FILLS, pictures)}
+    finally:
+        del pictures
+        crew.release(block)
+
+
+def _fill_and_encode(maps: _Maps, job: _Job, alpha: bool, report: Progress,
+                     workers: crew.Crew | None = None) -> _Encoded:
+    """L17 + L18: every island grown by fill.DILATE_TEXELS texels (the seams of every map read the island's own
+    colours), then the push-pull fill in linear light, then 8-bit encoding. With a crew whose workers hold the
+    maps, the three maps are filled side by side."""
+    layout = job.layout
+    message = "Filling the gaps between UV islands…"
+    report(0.0, message)
+    images: dict[str, np.ndarray] = {}
+    if workers is not None and len(workers):
+        try:
+            images = _fill_with(workers, job, alpha, report, message)
+        except crew.CrewError as error:
+            LOG.warning("the worker processes failed (%s): the maps are filled in the bake's own process", error)
+            workers.close()
+    grid, inside = _texels(maps, job)
+    for index, (name, fill_map) in enumerate(_FILLS.items()):
+        if name not in images:
+            images[name] = fill_map(grid, inside, job, alpha)
+            report(0.25 * (index + 1), message)
+    if alpha:
+        images["opacity"] = np.ascontiguousarray(images["basecolor"][..., 3])
+    orm = images["orm"]
     images["roughness"] = np.ascontiguousarray(orm[..., 1])
     images["metallic"] = np.ascontiguousarray(orm[..., 2])
     if job.ao_output:
         images["ao"] = np.ascontiguousarray(orm[..., 0])
-
-    report(0.5, message)
-    grown_n, weight_n = fill.dilate(_strips(grid[..., layout.normal], normalize), inside)
-    normals = fill.push_pull_unit(grown_n, weight_n)
-    del grown_n
-    images["normal"] = _strips(normals, encode.quantize)
     if job.settings.normal_y == "directx":
         directx = images["normal"].copy()
         directx[..., 1] = 255 - directx[..., 1]
         images["normal_directx"] = directx
-    del normals
+
+    def filled(channels: slice) -> np.ndarray:
+        return _filled(grid, inside, channels)
 
     out = _Encoded(images)
     if layout.emissive is not None:
@@ -565,6 +770,16 @@ def bake(high: str | Path, low: str | Path, out_dir: str | Path, settings: BakeS
     threads = max(1, int(threads or os.cpu_count() or 4))
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    workers = _start_crew(settings, threads)        # (their start runs beside the loading below)
+    try:
+        return _bake(high, low, out_dir, settings, reporter, threads, workers, started)
+    finally:
+        if workers is not None:
+            workers.close()
+
+
+def _bake(high: str | Path, low: str | Path, out_dir: Path, settings: BakeSettings, reporter: _Reporter,
+          threads: int, workers: crew.Crew | None, started: float) -> BakeResult:
     resolution = settings.texture_size
 
     high_poly = highpoly.load(high, reporter.stage(_LOAD))
@@ -576,7 +791,10 @@ def bake(high: str | Path, low: str | Path, out_dir: str | Path, settings: BakeS
         prepare = reporter.stage(_PREPARE)
         prepare(0.0, "Preparing the low poly…")
         low_poly = lowpoly.prepare(low, scene, resolution=resolution, repack_uvs=settings.repack_uvs,
-                                   hard_edge_angle=settings.hard_edge_angle)
+                                   hard_edge_angle=settings.hard_edge_angle, chart_gap=False)
+        gap = ThreadPoolExecutor(1, thread_name_prefix="spellbake-gap")
+        gap_measured = gap.submit(low_poly.measure_chart_gap)       # beside the shading: only the stats read it
+        gap.shutdown(wait=False)
         mesh = low_poly.mesh
         prepare(0.7, "Measuring how far the high poly is…")
         if settings.ray_distance is not None:
@@ -602,17 +820,23 @@ def bake(high: str | Path, low: str | Path, out_dir: str | Path, settings: BakeS
         ring = settings.ring if settings.ring is not None else low_poly.ring
         LOG.info("low poly: %s; ray distance %.3f%% of the size; ring %g px (%.1f s)", low_poly.stats,
                  100 * distance / scene.diag, ring, time.perf_counter() - started)
-        maps = _bake_texels(job, ring, threads, reporter.stage(_BAKE))
+        maps = _bake_texels(job, ring, threads, reporter.stage(_BAKE), workers)
         LOG.info("texels baked: %d samples, %d missed, %d by the fallback (%.1f s)", maps.samples, maps.misses,
                  maps.fallbacks, time.perf_counter() - started)
 
-    if maps.samples == 0:
-        raise BakeError("The low poly's UVs cover no texel of the map. Run Retopo again to unwrap it.")
-    if maps.misses == maps.samples:
-        raise BakeError("No part of the low poly found the high poly within the ray distance. Check that both "
-                        "meshes are in the same place and at the same size, or raise Ray distance.")
-    encoded = _fill_and_encode(maps, job, high_poly.any_alpha, reporter.stage(_FILL))
+    try:
+        if maps.samples == 0:
+            raise BakeError("The low poly's UVs cover no texel of the map. Run Retopo again to unwrap it.")
+        if maps.misses == maps.samples:
+            raise BakeError("No part of the low poly found the high poly within the ray distance. Check that both "
+                            "meshes are in the same place and at the same size, or raise Ray distance.")
+        encoded = _fill_and_encode(maps, job, high_poly.any_alpha, reporter.stage(_FILL),
+                                   workers if maps.block is not None else None)
+        coverage = float(maps.covered.mean())
+    finally:
+        maps.close()
     miss_fraction = maps.misses / maps.samples
+    gap_measured.result()
     warnings = [*high_poly.warnings, *low_poly.warnings]
     if miss_fraction > MISS_WARNING:
         warnings.append(f"{100 * miss_fraction:.1f}% of the low poly found no high-poly surface within the ray "
@@ -623,7 +847,7 @@ def bake(high: str | Path, low: str | Path, out_dir: str | Path, settings: BakeS
         "supersample": settings.supersample,
         "ray_distance": distance,
         "ray_distance_percent": 100.0 * distance / scene.diag,
-        "coverage": float(maps.covered.mean()),
+        "coverage": coverage,
         "miss_fraction": miss_fraction,
         "fallback_fraction": maps.fallbacks / maps.samples,
         "high_triangles": int(len(high_poly.faces)),

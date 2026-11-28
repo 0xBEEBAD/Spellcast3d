@@ -38,6 +38,10 @@ RING_REPACKED = 4.0
 RING_ORIGINAL = 8.0
 # A repack may move, turn and scale UV islands but not change their shape.
 REPACK_AREA_TOLERANCE = 0.01
+# The islands are packed for a map of this side at most. A larger map takes the same layout: its gaps are the
+# same share of it (16 texels at 4096 px for the 8 at 2048), and xatlas places the islands in a sixth of the
+# time (2.8 s at 4096). Bakes of 2048 and 4096 px of one low poly so share their UVs.
+REPACK_SIDE = 2048
 # min_chart_gap() stops counting here (the value then means "at least this").
 MAX_MEASURED_GAP = 16
 
@@ -121,11 +125,20 @@ class LowPoly:
     repacked: bool
     stats: dict[str, int] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    # min_chart_gap's arguments, where prepare left the measuring for later (measure_chart_gap)
+    gap_of: tuple[np.ndarray, np.ndarray, int] | None = None
 
     @property
     def ring(self) -> float:
         """The extrapolation ring (texels) this layout needs."""
         return RING_REPACKED if self.repacked else RING_ORIGINAL
+
+    def measure_chart_gap(self) -> None:
+        """stats["min_chart_gap_px"], when prepare was told to leave it (it reads nothing a bake's shading
+        writes, and takes a second or two at 4096 px: a bake measures it beside its shading)."""
+        if self.gap_of is not None:
+            self.stats["min_chart_gap_px"] = min_chart_gap(*self.gap_of)
+            self.gap_of = None
 
 
 # ---------------------------------------------------------------------- helpers
@@ -670,10 +683,12 @@ def prepare(
     resolution: int,
     repack_uvs: bool = True,
     hard_edge_angle: float = DEFAULT_HARD_EDGE_ANGLE,
+    chart_gap: bool = True,
 ) -> LowPoly:
     """Steps L1-L7 for the low poly at ``path`` (OBJ or GLB) against the high poly in
     ``scene``, for an R = ``resolution`` map. A GLB keeps its own NORMALs as the export
-    normals (``hard_edge_angle`` then has no say); an OBJ gets them from L4."""
+    normals (``hard_edge_angle`` then has no say); an OBJ gets them from L4. ``chart_gap``
+    False leaves stats["min_chart_gap_px"] to LowPoly.measure_chart_gap."""
     low, stats = clean(read_low(path), scene.diag)
     low, flipped = fix_winding(low, scene)
     cage = cage_normals(low.positions, low.tri_pos)
@@ -689,7 +704,8 @@ def prepare(
     uvs, tri_uv, repacked = low.uvs, low.tri_uv, False
     if repack_uvs:
         try:
-            uvs, tri_uv = repack(low.positions, low.tri_pos, low.tri_uv, low.uvs, cage, resolution)
+            uvs, tri_uv = repack(low.positions, low.tri_pos, low.tri_uv, low.uvs, cage,
+                                 min(resolution, REPACK_SIDE))
             repacked = True
         except RepackFailed as exc:
             warnings.append(f"The UV islands could not be spread apart ({exc}), so the bake uses "
@@ -706,6 +722,8 @@ def prepare(
         # or a hard edge is one vertex per side there.
         vertices=int(len(np.unique(low.tri_pos))),
         render_vertices=len(mesh.positions),
-        min_chart_gap_px=min_chart_gap(uvs, tri_uv, resolution),
     )
-    return LowPoly(mesh, repacked, stats, warnings)
+    made = LowPoly(mesh, repacked, stats, warnings, gap_of=(uvs, tri_uv, resolution))
+    if chart_gap:
+        made.measure_chart_gap()
+    return made

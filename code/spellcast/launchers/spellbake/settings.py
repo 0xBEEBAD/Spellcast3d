@@ -37,7 +37,7 @@ class BakeSettings:
     the islands were repacked, 8 on the retopo's own layout).
     """
 
-    texture_size: int = 2048
+    texture_size: int = 4096
     quality: int = 2
     ray_distance: float | None = None
     ao: bool = True

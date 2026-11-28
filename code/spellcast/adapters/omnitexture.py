@@ -81,6 +81,7 @@ import os
 import random
 import re
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -208,7 +209,8 @@ MASK_LEFT_WARNING = ("Qwen-Image kept the shape of your mask in its picture, so 
 # repaints (parts_of). The records the kept steps' models are made of are kept (records_after), the others go.
 MAX_FADE = 8.0                  # the page's slider ends there, and the worker's fades (tests hold the three together)
 FADE_IDLE = 120.0               # s the kept worker stays loaded after a change, for the next one (RAM: 1-2 GB)
-READY_MIN_RAM_MB = 4096         # free RAM it takes to start that worker ahead of a change (make_ready)
+READY_MIN_RAM_MB = 4096         # free RAM it takes to start that worker ahead of a change (make_ready), for a 2048
+READY_HOLDS_MB = 450            # texture; of it, what grows with the texels (ram_needed: its peak 0.6 GB, 1.9 at 4096)
 NO_FADE = ("That repaint cannot be faded again: the model it was painted onto is no longer kept. Mask the place "
            "and render it again.")
 NO_HIDE = "That repaint cannot be hidden or shown again: the model it was painted onto is no longer kept."
@@ -236,7 +238,8 @@ BAD_RETOUCH = "The repaint's request is incomplete (its mask or its camera is mi
 FINISHING = "Writing the textured 3D model…"
 SPARE_SECONDS = 180.0           # a worker started for the job's next prop, not taken this long after its prop's
                                 # turn came, is stopped
-SPARE_MIN_RAM_MB = 2560         # free RAM it takes to start one (a loaded worker holds ~0.7 GB for a 2048 texture)
+SPARE_MIN_RAM_MB = 2560         # free RAM it takes to start one, for a 2048 texture; of it, what grows with the
+SPARE_HOLDS_MB = 850            # texels (ram_needed: a worker's peak while it plans is 1.1 GB, 3.6 GB at 4096)
 
 
 class Worker:
@@ -373,6 +376,46 @@ def free_ram_mb() -> int | None:
     return None
 
 
+def _picture_width(start: bytes) -> int | None:
+    """The width of a PNG or WebP picture, from its first 32 bytes."""
+    if start[:8] == b"\x89PNG\r\n\x1a\n":
+        return int(struct.unpack_from(">I", start, 16)[0])
+    if start[:4] == b"RIFF" and start[8:12] == b"WEBP" and len(start) >= 30:
+        kind = start[12:16]
+        if kind == b"VP8 ":                                     # with loss: 14 bits after the frame's start code
+            return int(struct.unpack_from("<H", start, 26)[0]) & 0x3FFF
+        if kind == b"VP8L":                                     # without: the width less one, 14 bits
+            return (int(struct.unpack_from("<I", start, 21)[0]) & 0x3FFF) + 1
+        if kind == b"VP8X":                                     # with an alpha chunk: the canvas's, less one
+            return int.from_bytes(start[24:27], "little") + 1
+    return None
+
+
+def texture_side(glb: Path) -> int | None:
+    """The side of a 3D model's texture: the width of the first picture in the GLB (the base colour in every model a
+    stage writes), read from the file's headers alone, or None when it cannot be told."""
+    try:
+        with open(glb, "rb") as f:
+            head = f.read(20)
+            if head[:4] != b"glTF" or head[16:20] != b"JSON":
+                return None
+            length = int(struct.unpack_from("<I", head, 12)[0])
+            gltf = json.loads(f.read(length))
+            view = gltf["bufferViews"][gltf["images"][0]["bufferView"]]
+            f.seek(20 + length + 8 + int(view.get("byteOffset", 0)))
+            return _picture_width(f.read(32))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, struct.error):
+        return None
+
+
+def ram_needed(base_mb: int, holds_mb: int, glb: Path) -> int:
+    """The free RAM (MB) it takes to start a worker for the model `glb`: `base_mb` for a 2048 texture, of which
+    `holds_mb` are what the worker holds per 2048 x 2048 texels - that part grows with the texture's texels (four
+    times as much at 4096)."""
+    side = texture_side(glb) or 2048
+    return base_mb + round(holds_mb * max(0.0, (side / 2048) ** 2 - 1))
+
+
 def view_count(params: Mapping[str, Any] | None) -> int:
     """The views a job paints: its "views" (the settings' Omni-Texture test), else VIEW_COUNT."""
     try:
@@ -419,7 +462,7 @@ async def _start_spare(ctx: StageContext, views: int, together: list[int] | None
         if src is None or not src.is_file():
             return
         free = free_ram_mb()
-        if free is not None and free < SPARE_MIN_RAM_MB:
+        if free is not None and free < ram_needed(SPARE_MIN_RAM_MB, SPARE_HOLDS_MB, src):
             log.info("Omni-Texture: the next prop's 3D model is read at its turn (%d MB of RAM free)", free)
             return
         work = _next_folder(prop_dir / FOLDER)
@@ -1362,7 +1405,7 @@ def make_ready(prop_dir: Path, block: Mapping[str, Any], glb: Any = None, every:
     try:
         with _fade_lock:
             free = None if _serves(prop_dir, line) else free_ram_mb()
-            if free is not None and free < READY_MIN_RAM_MB:
+            if free is not None and free < ram_needed(READY_MIN_RAM_MB, READY_HOLDS_MB, prop_dir / line[base]):
                 return False
             with _session_at(prop_dir, line, base, changes=False) as session:
                 session.worker.call({"cmd": "fades", "outs": None,

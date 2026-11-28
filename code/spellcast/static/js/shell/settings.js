@@ -196,7 +196,8 @@ function diagnostics() {
         title: 'Measure the graphics card again?',
         message: 'Spellcast3D measures how the 3D generator runs fastest on this graphics card: a few minutes, during '
           + 'which 3D jobs wait. Close heavy programs (Blender, games, videos, Photoshop, a browser with many tabs) '
-          + 'first: a program using the card while it measures makes the measurement wrong.',
+          + 'first: a program using the card while it measures makes the measurement wrong. Spellcast3D closes '
+          + 'its own tools for it by itself.',
         ok: 'Measure now',
       });
       if (!ok) return;

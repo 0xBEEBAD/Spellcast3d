@@ -132,7 +132,9 @@ export function mountInstallCard(host) {
       title.textContent = failed.length ? `${NAMES[failed[0][0]] || failed[0][0]}: could not be installed` : 'The installation stopped';
     } else if (working) {
       const pct = typeof current?.fraction === 'number' ? ` · ${Math.round(current.fraction * 100)}%` : '';
-      title.textContent = left ? `Installing ${left === 1 ? '1 tool' : `${left} tools`}${pct}` : inst.message || 'Checking what still needs installing…';
+      // A step that only checks files (model files copied in by hand are hashed once) is not called an install.
+      const doing = /^Checking\b/.test(current?.step || '') ? 'Checking' : 'Installing';
+      title.textContent = left ? `${doing} ${left === 1 ? '1 tool' : `${left} tools`}${pct}` : inst.message || 'Checking what still needs installing…';
       // On hover, what the tool at work does right now: the pill itself stays short.
       toggle.title = current ? `${NAMES[inst.current] || inst.current}: ${current.step || current.message || WORDS.running}` : '';
     } else {

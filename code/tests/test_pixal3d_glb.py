@@ -1021,12 +1021,46 @@ def steps_run(staged_types: Any, folder: Path) -> types.SimpleNamespace:
                                  seen=steps.steps[3][1].__self__.streak_warning.seen)
 
 
+@pytest.fixture
+def to_glbs_webp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The steps' textures encoded as to_glb's are (Pillow's own quality, where the launcher's is WEBP_QUALITY), for
+    the comparisons with to_glb's file byte for byte."""
+    monkeypatch.setattr(glbmod, "WEBP_QUALITY", 80)
+
+
+def test_the_textures_are_encoded_finer_than_to_glbs() -> None:
+    """Pillow's own WebP quality, which trimesh's export uses, softens a base colour before any later stage reads
+    it: the launcher's own encoding is nearer the pixels baked."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    assert glbmod.WEBP_QUALITY == 95
+    rng = np.random.default_rng(0)
+    rows, cols = np.mgrid[0:96, 0:96]
+    weave = 128 + 60 * np.sin(rows / 1.7) * np.cos(cols / 2.3)              # fine detail, a texel or two wide
+    grain = rng.normal(0, 12, (96, 96, 1))                                  # (in brightness: WebP halves the colour's detail)
+    pixels = np.clip(weave[..., None] + grain + np.zeros(4), 0, 255).astype(np.uint8)
+    pixels[..., 3] = 255
+
+    def error(encoded: bytes) -> float:
+        back = np.asarray(Image.open(io.BytesIO(encoded)).convert("RGBA")).astype(float)
+        return float(np.abs(back[..., :3] - pixels[..., :3]).mean())
+
+    own = io.BytesIO()
+    Image.fromarray(pixels).save(own, format="WEBP")                         # what trimesh's export would write
+    ours = glbmod._webp(pixels)
+    assert error(ours) < 0.6 * error(own.getvalue()) and len(ours) > len(own.getvalue())
+
+
 @needs_sources
-def test_the_steps_make_to_glbs_file_byte_for_byte(fakes: Fakes, staged_types: Any, tmp_path: Path) -> None:
+def test_the_steps_make_to_glbs_file_byte_for_byte(fakes: Fakes, staged_types: Any, tmp_path: Path,
+                                                   to_glbs_webp: None) -> None:
     """to_glb and its launcher around it against run_all of the steps: the same file, the same calls into the
     native code in the same order (the one move: the vertex normals are read before xatlas runs instead of after;
     the one addition: the simplified mesh's holes filled once more, fill_after_remesh), the same bar, the same
-    answer."""
+    answer. The file: but for the textures' WebP quality, to_glb's own here (to_glbs_webp)."""
     reference = to_glb_reference(tmp_path)
     got = steps_run(staged_types, tmp_path)
 
@@ -1199,7 +1233,7 @@ def test_the_export_encodes_its_textures_ahead_on_its_threads_into_the_same_file
 
 @needs_sources
 def test_texels_rasterized_in_chunks_keep_their_face(fakes: Fakes, staged_types: Any, tmp_path: Path,
-                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+                                                     monkeypatch: pytest.MonkeyPatch, to_glbs_webp: None) -> None:
     """to_glb rasterizes 100,000 faces at a time and adds the chunk's first face to the ids it gets back; with a
     chunk of 7 faces the stand-in rasterizer covers each texel as in one pass, so the file must not change."""
     reference = to_glb_reference(tmp_path)

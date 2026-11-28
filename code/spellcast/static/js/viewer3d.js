@@ -26,6 +26,14 @@ const LAYERS_KEPT = 4;  // ... and of the pictures shown alone on a model (setLa
 // A model is downloaded only once its prop has stayed on screen this long (ms): going through the props
 // with the arrow keys must not fetch and parse every model on the way.
 const LOAD_DELAY = 200;
+// A model that has stayed off the screen this long (ms) leaves the graphics card (ModelViews.offload): its pictures
+// stay in the page's memory, so the video memory is the tools', and a model that is back sooner (two models
+// compared, a look at another stage) is drawn at once.
+const OFFLOAD_AFTER = 5000;
+// How many times a texture seen at a slant is sampled along the slant (anisotropic filtering): without it a surface
+// turning away from the camera is drawn from a smaller copy of its texture and looks soft. "Faster 3D view" keeps
+// the plain sampling.
+const ANISOTROPY = 8;
 // How deep an inverse lens shows the model, of the way from the camera's own plane to where its lines of sight
 // meet: nearer to that point a surface would fill the picture many times over. Omni-Texture's worker looks no
 // deeper either (launchers/omnitexture_views.py LENS_REACH; a test holds the two together).
@@ -181,9 +189,12 @@ const isOpaque = (m) => !m.transparent && !(m.alphaTest > 0);
 
 /** The views of one loaded model: its own materials ("all") and the ones made for the other views. */
 class ModelViews {
-  constructor(object) {
+  /** anisotropy: how its textures are sampled at a slant (ANISOTROPY; 1: plainly). */
+  constructor(object, anisotropy = 1) {
     this.meshes = [];
     object.traverse((o) => { if (o.isMesh) this.meshes.push({ mesh: o, own: o.material }); });
+    this.anisotropy = anisotropy;
+    for (const texture of this.ownTextures()) texture.anisotropy = anisotropy;
     this.made = new Map();       // mode -> Map(own material -> material of that view)
     this.extraMaps = {};         // mode -> {url, colorspace, onLoad, texture?}: maps from outside the GLB
     this.wire = false;           // the triangle edges are drawn over the view (setWire)
@@ -213,6 +224,7 @@ class ModelViews {
       }, undefined, () => this.layers.delete(url));   // not there: the model stays as it is, a later ask tries again
       entry.texture.flipY = false;   // the GLB's own UVs are glTF's (v down)
       entry.texture.colorSpace = THREE.SRGBColorSpace;
+      entry.texture.anisotropy = this.anisotropy;
       if (like) {                    // the base colour map's UV set, wrapping and transform
         entry.texture.channel = like.channel;
         entry.texture.wrapS = like.wrapS;
@@ -282,6 +294,7 @@ class ModelViews {
     if (!extra.texture) {
       extra.texture = new THREE.TextureLoader().load(extra.url, extra.onLoad);
       extra.texture.flipY = false;   // it goes on the GLB's own UVs, which are glTF's (v down)
+      extra.texture.anisotropy = this.anisotropy;
       extra.texture.colorSpace = extra.colorspace === 'srgb' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     }
     return extra.texture;
@@ -396,6 +409,28 @@ class ModelViews {
     }
   }
 
+  /** The pictures of the model's own materials, each once (a painting's passes are not among them: paint3d.js). */
+  ownTextures() {
+    const found = new Set();
+    for (const { own } of this.meshes) {
+      for (const material of [own].flat()) {
+        for (const value of Object.values(material)) if (value?.isTexture && !value.isRenderTargetTexture) found.add(value);
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Takes the model's pictures off the graphics card: its own maps, the maps from outside its file and its layers.
+   * Each stays in the page's memory, and three.js puts it back on the card the next time it is drawn. A painting's
+   * passes stay where they are: they hold strokes no file has yet.
+   */
+  offload() {
+    for (const texture of this.ownTextures()) texture.dispose();
+    for (const extra of Object.values(this.extraMaps)) extra.texture?.dispose();
+    this.layers.forEach((entry) => entry.texture.dispose());
+  }
+
   dispose() {
     this.apply('all');
     this.setWire(false);
@@ -413,6 +448,7 @@ class Viewer {
     this.container = null;
     this.scope = null;     // where the pointer or the focus must be for the F key to frame the model
     this.cache = new Map();   // url -> pivot Group (pivot.userData.views: its ModelViews)
+    this.leaving = new Map(); // pivot -> the timer that takes it off the graphics card (offloadLater)
     this.current = null;
     this.view = 'all';
     this.token = 0;
@@ -562,6 +598,26 @@ class Viewer {
     this.dirty = true;
   }
 
+  /**
+   * A model that is not on screen leaves the graphics card once it has stayed away OFFLOAD_AFTER: every model kept
+   * but the one on screen, and that one too while the viewer is in no pane.
+   */
+  offloadLater() {
+    for (const pivot of this.cache.values()) {
+      if ((pivot === this.current && this.container) || this.leaving.has(pivot)) continue;
+      this.leaving.set(pivot, setTimeout(() => {
+        this.leaving.delete(pivot);
+        if (pivot !== this.current || !this.container) pivot.userData.views.offload();
+      }, OFFLOAD_AFTER));
+    }
+  }
+
+  /** `pivot` is on screen again, or is let go: no timer takes it off the card. */
+  keepOnCard(pivot) {
+    clearTimeout(this.leaving.get(pivot));
+    this.leaving.delete(pivot);
+  }
+
   /** Detaches from `container` (only if it is still the one we are in). */
   detach(container) {
     if (!this.container || (container && container !== this.container)) return;
@@ -575,6 +631,7 @@ class Viewer {
     document.removeEventListener('keydown', this.onKeyDown);
     this.renderer.domElement.remove();
     this.container = this.scope = null;
+    this.offloadLater();
   }
 
   /**
@@ -635,6 +692,7 @@ class Viewer {
         this.root.clear();      // don't keep showing the previous prop's model while this one loads
         this.current = null;
         this.dirty = true;
+        this.offloadLater();
         await new Promise((resolve) => setTimeout(resolve, LOAD_DELAY));
         if (token !== this.token) return false;
       }
@@ -652,13 +710,15 @@ class Viewer {
       }
       pivot = new THREE.Group();
       pivot.add(object);
-      pivot.userData.views = new ModelViews(object);
+      const sharp = plainEdges() ? 1 : Math.min(ANISOTROPY, this.renderer.capabilities.getMaxAnisotropy());
+      pivot.userData.views = new ModelViews(object, sharp);
     }
     this.cache.set(url, pivot);
     for (const [oldUrl, old] of this.cache) {
       if (this.cache.size <= CACHE_SIZE) break;
       if (old === pivot || old === this.current) continue;
       this.cache.delete(oldUrl);
+      this.keepOnCard(old);
       old.userData.paint?.dispose();         // a painted model's texture and passes (paint3d.js)
       old.userData.views.dispose();
       dispose(old);
@@ -673,6 +733,8 @@ class Viewer {
     this.root.clear();
     this.root.add(pivot);
     this.current = pivot;
+    this.keepOnCard(pivot);
+    this.offloadLater();        // the model it took the place of
     this.orbitLight(true);
     // Turned as placed before it is centred; a model that takes another's place stands where that one stood, which
     // holds the move already (the two are one prop's).

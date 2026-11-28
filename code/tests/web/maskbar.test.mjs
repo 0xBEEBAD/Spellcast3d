@@ -21,7 +21,7 @@ globalThis.document ??= { addEventListener() {}, removeEventListener() {} };
 const THREE = await import('three');
 const { LensCamera } = await import(new URL('js/viewer3d.js', STATIC));
 const {
-  askPlace, cameraOf, maskOf, perspectiveOf, saveHandPaint, squareShare, stepsAround,
+  askPlace, cameraOf, compactMask, maskOf, perspectiveOf, saveHandPaint, squareShare, stepsAround,
 } = await import(new URL('js/stages/maskbar.js', STATIC));
 
 const near = (a, b) => Math.abs(a - b) < 1e-12;
@@ -31,6 +31,22 @@ test('the mask is where the overlay covers at least half way', () => {
   const { mask, count } = maskOf(new Uint8Array([255, 200, 128, 127, 0]));
   assert.deepEqual([...mask], [255, 255, 255, 0, 0]);
   assert.equal(count, 3);
+});
+
+test('the mask of a texture larger than 2048 is sent at 2048, masked where any of its texels is', () => {
+  const small = new Uint8Array(2048 * 2048);
+  small[5] = 255;
+  assert.deepEqual(compactMask(small, 2048), [small, 2048]);       // as it is: nothing to halve
+  const large = new Uint8Array(4096 * 4096);
+  large[0] = 255;                             // the first texel alone
+  large[4096 * 3 + 7] = 255;                  // row 3, column 7: the pixel at row 1, column 3
+  const [mask, size] = compactMask(large, 4096);
+  assert.equal(size, 2048);
+  assert.equal(mask.length, 2048 * 2048);
+  const masked = [];
+  mask.forEach((value, at) => { if (value) masked.push([Math.floor(at / 2048), at % 2048, value]); });
+  assert.deepEqual(masked, [[0, 0, 255], [1, 3, 255]]);
+  assert.equal(compactMask(new Uint8Array(8192 * 8192 / 64), 1024)[1], 1024);
 });
 
 test('the square crop of the viewport is as high as its shorter side', () => {

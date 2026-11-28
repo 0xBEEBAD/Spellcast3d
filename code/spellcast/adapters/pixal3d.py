@@ -48,7 +48,9 @@ from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, Batc
 
 log = logging.getLogger(__name__)
 
-READY_TIMEOUT = 300.0              # it is ready once its libraries are imported: models are read when a job needs them
+# It is ready once its libraries are imported (models are read when a job needs them): 10-30 s, but minutes from a
+# slow drive or while another tool loads beside it with little RAM free (4.5 min seen), so the bar is the other tools'.
+READY_TIMEOUT = 900.0
 POLL_INTERVAL = 1.0
 # One poll of the batch. The answer can take seconds: the launcher's HTTP threads share Python's lock with the
 # CPU-only stretches of saving a mesh (the UV unwrap takes 16 s, each BVH build 5 s).
@@ -254,7 +256,7 @@ class Pixal3DAdapter(ToolAdapter):
                 "seed": seed,
                 "resolution": int(params.get("resolution", 1536)),
                 "decimation_target": int(params.get("decimation_target", 300_000)),
-                "texture_size": int(params.get("texture_size", 2048)),
+                "texture_size": int(params.get("texture_size", 4096)),
                 # the views Pixal3D takes, the front first; views_dir: where it keeps the framed pictures it
                 # made of them (what the model saw)
                 "views": sent or None,

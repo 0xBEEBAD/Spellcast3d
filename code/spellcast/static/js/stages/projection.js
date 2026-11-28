@@ -178,7 +178,7 @@ function buildProp(prop) {
   const heading = boxHeading();
   const size = segmented([
     { value: 512, label: '512' }, { value: 1024, label: '1K' }, { value: 2048, label: '2K' }, { value: 4096, label: '4K' },
-  ], s.texture_size ?? 2048, (v) => set({ texture_size: v }));
+  ], s.texture_size ?? 4096, (v) => set({ texture_size: v }));
   const quality = segmented([
     { value: 1, label: 'Fast', title: '1 sample per texel' },
     { value: 2, label: 'Good', title: '4 samples per texel: smooth edges' },
