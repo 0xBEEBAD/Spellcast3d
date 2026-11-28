@@ -19,10 +19,13 @@ paints them in one go and they agree in colour. A view's camera then looks at it
                         it against a view alone}],
             "windows": [per view its window in its sheet: [x, y, width, height]]}: the pictures to paint, a view
            each without "together"
-    {"cmd": "sheet", "index": j, "show": <as "view">}
+    {"cmd": "sheet", "index": j, "show": <as "view">, "mask": <as "view">}
         -> sheet j's pictures, as "view"'s but of all its views, each in its window: sheet<j>_render.png,
            sheet<j>_model.png, sheet<j>_mask.png -> {"render", "model", "mask", "size", "scale",
            "views": [{"index", "name", "side", "object", "paint", "window": [x, y, width, height]}]}
+    {"cmd": "mask", "index": j}
+        -> sheet j's mask picture alone, after a "sheet" or "view" that left it out (j: the sheet's number, a
+           view alone has one too) -> {"mask", "views": [{"index", "paint"}]}
     {"cmd": "paint", "index": j, "picture": <Qwen-Image's picture of sheet j, or its albedo>, "colour", "keep": as
      "project", "painting": <Qwen-Image's picture>, "views": [{"index", "layer": <.webp>, "answer": <.png>,
      "keep": <.png>}]}
@@ -30,7 +33,9 @@ paints them in one go and they agree in colour. A view's camera then looks at it
            cut of the painting ("answer") and of what went onto the model ("keep"): its window, black away from
            the model -> {"painted", "done", "views": [{"index", "name", "painted"}], "matched": the texels over
            which the picture was brought to the tone of the pictures before it (0: left as it came)}
-    {"cmd": "view", "index": k, "show": <optional: "depth" | "clay" | "texture" | "normal">}
+    {"cmd": "view", "index": k, "show": <optional: "depth" | "clay" | "texture" | "normal">,
+     "mask": <optional: false leaves the mask picture and "paint" out - they wait for the plan, the pictures
+              Qwen-Image is given do not: asked so, they are there as soon as the model is read ("mask" follows)>}
         -> the pictures for view k, alone in its picture, in work/: <k>_<name>_render.png (picture 1: the model's
            depth map, white near, on black; also the picture Qwen-Image starts from; the settings' test may ask
            for the model in plain clay grey lit from slightly to the side, its own texture, or its normal map as
@@ -128,7 +133,7 @@ of those before it (Prop._agree; omnitexture_tone).
 Answers are {"ok": true, ...} or {"error": "<words for the artist>", "kind": "user" | "internal"}.
 
 From the load on, the worker works ahead on a thread of its own: what every camera sees of the model (rays, hits,
-texels, depths, facing), then the plan from it, which the first view waits for.
+texels, depths, facing), then the plan from it, which the first mask and the first painting wait for.
 """
 
 from __future__ import annotations
@@ -169,6 +174,7 @@ LAYER_QUALITY = 90           # the layer's WebP quality (it is looked at, never 
 LAYER_SIDE = 2048            # ... and its side at most: the page holds several on the graphics card at once, and a
                              # repaint keeps its own for as long as its step, whatever the texture's size
 CUT_REACH = 6                # px around the model kept in a view's own cut of its sheet's picture
+SEEING = 4                   # the cameras looked through at once from the load on (threads)
 
 
 class RequestError(Exception):
@@ -204,8 +210,9 @@ class Prop:
             raise BakeError("Only a square colour texture can be painted. Make the 3D model again in the 3D stage.")
         self.res = res = picture.width
         # The steps that need not wait for each other run side by side (numpy, Embree and the decoders let go of
-        # the GIL): the texture, the scene, the UV raster, the smoothed normals, the gutter's fill plan.
-        with ThreadPoolExecutor(RASTER_PARTS + 2) as pool:
+        # the GIL): the texture, the scene and the views' layout from it, the UV raster, the smoothed normals, the
+        # gutter's fill plan.
+        with ThreadPoolExecutor(RASTER_PARTS + 3) as pool:
             texture = pool.submit(pixels, picture)
             self.mesh = read_model(glb_path)
             if self.mesh.materials != 1:
@@ -213,13 +220,14 @@ class Prop:
                                 f"{self.mesh.materials}.")
             self.area = self.mesh.area()
             scene = pool.submit(rays.Scene, self.mesh.positions, self.mesh.faces, threads=16)
+            laid_out = pool.submit(lambda: lay_out(scene.result(), self.mesh, self.sides, size, together))
             self.texel, self.point, self.normal, self.smooth = texels(self.mesh, res, pool)
             self.inside = np.zeros(res * res, dtype=bool)
             self.inside[self.texel] = True
             gutter_fill = pool.submit(fill.Fill, self.inside.reshape(res, res))   # grown, then push-pull (settle)
             self.texture = texture.result()
             self.scene = scene.result()
-            self.cameras, self.speck, self.sheets = lay_out(self.scene, self.mesh, self.sides, size, together)
+            self.cameras, self.speck, self.sheets = laid_out.result()
             self.sheet_of = {k: j for j, sheet in enumerate(self.sheets) for k in sheet.views}
             self.gutter_fill = gutter_fill.result()
         self.own = self.texture[..., :3].reshape(-1, 3)             # the model's own colours, as loaded
@@ -246,16 +254,17 @@ class Prop:
         self.shown_at = np.zeros(0, dtype=bool)
         self.agree = True
         self.writer = ThreadPoolExecutor(1)          # the kept pictures, a view's render
-        self.layers = ThreadPoolExecutor(1)          # the views' layers, written while the next view is painted
+        self.layers = ThreadPoolExecutor(2)          # the views' layers, written while the next view is painted
         self._layers: list[Future[None]] = []
         self.bands = ThreadPoolExecutor(fill.BANDS)  # settle's steps, in bands of rows (the same bits)
-        # What every camera sees, then the plan from it, made on this thread from the load on (a worker started
-        # for a job's next prop has them made by its turn); the first view waits for them.
+        # What every camera sees (and its mask from that), a few cameras at a time, then the plan from the masks
+        # on a thread of its own, from the load on (a worker started for a job's next prop has them made by its
+        # turn). A view's pictures wait for its sight alone; its mask picture and its painting for the plan.
+        self.seeing = ThreadPoolExecutor(SEEING)
         self.ahead = ThreadPoolExecutor(1)
-        self._sights: dict[int, Future[Sight] | None] = {k: self.ahead.submit(self.sight, k)
-                                                          for k in range(len(self.sides) if ahead else 0)
-                                                          if k not in self.skip}
-        self._seen: dict[int, Sight] = {}           # those taken, until their view's pictures are made
+        self._sights: dict[int, Future[Sight]] = {k: self.seeing.submit(self._look_through, k)
+                                                  for k in range(len(self.sides) if ahead else 0)
+                                                  if k not in self.skip}       # kept until the view's mask is made
         self._planned: Future[None] | None = self.ahead.submit(self._share_out) if ahead else None
         self.repaints = Repaints(self)
         # the paint layers read (hand_paint): file -> (its time and size, its painted texels and their colours)
@@ -263,6 +272,7 @@ class Prop:
 
     def close(self) -> None:
         self.ahead.shutdown(wait=True, cancel_futures=True)      # before the scene its Sights cast rays into
+        self.seeing.shutdown(wait=True, cancel_futures=True)
         self.scene.close()
         self.writer.shutdown(wait=True)
         self.layers.shutdown(wait=True)
@@ -282,23 +292,28 @@ class Prop:
     def sight(self, k: int) -> Sight:
         return see(self.cameras[k], self.scene, self.mesh, self.smooth, self.res)
 
-    def _sight_of(self, k: int) -> Sight:
-        """View k's Sight: the one made ahead (waited for), else made now; kept until view(k) has used it."""
-        if k not in self._seen:
-            early = self._sights.pop(k, None)
-            self._seen[k] = early.result() if early is not None else self.sight(k)
-        return self._seen[k]
+    def _look_through(self, k: int) -> Sight:
+        """View k's Sight and, from it, its mask: all the plan reads of it."""
+        sight = self.sight(k)
+        self._mask(k, sight)
+        return sight
 
-    def _mask(self, k: int) -> np.ndarray:
+    def _sight_of(self, k: int) -> Sight:
+        """View k's Sight: the one made ahead (waited for), else made now (a view asked again: made anew)."""
+        early = self._sights.get(k)
+        return early.result() if early is not None else self.sight(k)
+
+    def _mask(self, k: int, sight: Sight | None = None) -> np.ndarray:
         """View k's mask (made once): what its camera sees facing it at FACING or more, every view alike, without
         specks or holes. Its edges are hard: the seams are blended in 3D."""
         if k not in self.masks:
-            sight = self._sight_of(k)
+            sight = self._sight_of(k) if sight is None else sight
+        if k not in self.masks:                      # (not made with the sight just waited for)
             shape = sight.depth.shape
             raw = np.zeros(sight.hit.size, dtype=bool)
             raw[sight.ids[sight.facing]] = True
-            self.masks[k] = clean(raw.reshape(shape), self.speck[k]) & sight.hit.reshape(shape)
             self.depths[k] = sight.depth
+            self.masks[k] = clean(raw.reshape(shape), self.speck[k]) & sight.hit.reshape(shape)
         return self.masks[k]
 
     def _near_model(self, k: int) -> np.ndarray:
@@ -393,50 +408,73 @@ class Prop:
         self.plan = plan
 
     # ---- a view's pictures -----------------------------------------------------------------------------------------
-    def sheet(self, j: int, show: str = "depth") -> dict[str, Any]:
-        """Sheet j's pictures (the module doc's "sheet"): each of its views drawn into its window."""
-        self._plan()
+    def sheet(self, j: int, show: str = "depth", mask: bool = True) -> dict[str, Any]:
+        """Sheet j's pictures (the module doc's "sheet"): each of its views drawn into its window. Without `mask`,
+        only those Qwen-Image is given - they need what the cameras see, not the plan."""
         sheet = self.sheets[j]
         s = sheet.side
         render = np.zeros((s, s, 3), np.uint8)                  # picture 1 and the start, on black
         textured = np.zeros((s, s, 3), np.uint8)                # picture 2: the model as the 3D stage textured it
-        painted = np.zeros((s, s), np.float32)
         views = []
         for k in sheet.views:
             name, side, _, _ = self.sides[k]
             cam = self.cameras[k]
-            sight = self._seen.pop(k) if k in self._seen else self.sight(k)   # (a view asked again: made anew)
+            sight = self._sight_of(k)
             x, y = sheet.at[k]
-            window = (slice(y, y + cam.height), slice(x, x + cam.width))
             hit = sight.hit.reshape(cam.height, cam.width)      # only its own pixels: windows may overlap
             colours = self.own[sight.texel]
-            render[window][hit] = (colours if show == "texture" else sight.grey[:, None] if show == "depth"
-                                   else sight.normal if show == "normal" else sight.clay)
-            textured[window][hit] = colours
-            # How much of its picture each pixel's surface takes (the plan: its mask and the better cameras)
+            render[self._window(sheet, k)][hit] = (colours if show == "texture"
+                                                    else sight.grey[:, None] if show == "depth"
+                                                    else sight.normal if show == "normal" else sight.clay)
+            textured[self._window(sheet, k)][hit] = colours
+            views.append({"index": k, "name": name, "side": side, "object": int(sight.ids.size) / (s * s),
+                          "window": [x, y, cam.width, cam.height]})
+        out = {key: self.work / f"{self._stem(j)}_{key}.png" for key in ("render", "model")}
+        written = [self.writer.submit(Image.fromarray(picture).save, out[key], compress_level=1)
+                   for key, picture in (("render", render), ("model", textured))]
+        made = {**{key: str(path) for key, path in out.items()}, "size": s, "scale": round(sheet.scale, 4),
+                "views": views}
+        if mask:
+            masked = self.mask(j)
+            made["mask"] = masked["mask"]
+            for view, own in zip(views, masked["views"]):
+                view["paint"] = own["paint"]
+        for done in written:
+            done.result()
+        return made
+
+    def mask(self, j: int) -> dict[str, Any]:
+        """Sheet j's mask picture (the module doc's "mask"): how much of its picture each pixel's surface takes -
+        the plan: its view's mask and the better cameras. Its views' sights go with it."""
+        self._plan()
+        sheet = self.sheets[j]
+        painted = np.zeros((sheet.side, sheet.side), np.float32)
+        views = []
+        for k in sheet.views:
+            cam = self.cameras[k]
+            sight = self._sight_of(k)
             chosen, _, _, weight = self.plan[k]
             taken = np.zeros(self.res * self.res, np.float32)
             taken[self.texel[chosen]] = weight
             mine = taken[sight.texel]
-            painted[window][hit] = mine
-            objects = int(sight.ids.size)
-            views.append({"index": k, "name": name, "side": side, "object": objects / (s * s),
-                          "paint": float(mine.sum()) / max(objects, 1), "window": [x, y, cam.width, cam.height]})
-        stem = f"{sheet.views[0]}_{self.sides[sheet.views[0]][0]}" if len(sheet.views) == 1 else f"sheet{j}"
-        out = {key: self.work / f"{stem}_{key}.png" for key in ("render", "model", "mask")}
-        written = [self.writer.submit(Image.fromarray(picture).save, out[key], compress_level=1)
-                   for key, picture in (("render", render), ("model", textured))]
-        Image.fromarray(np.round(painted * 255.0).astype(np.uint8)).save(out["mask"], compress_level=1)
-        for done in written:
-            done.result()
-        return {**{key: str(path) for key, path in out.items()}, "size": s, "scale": round(sheet.scale, 4),
-                "views": views}
+            painted[self._window(sheet, k)][sight.hit.reshape(cam.height, cam.width)] = mine
+            views.append({"index": k, "paint": float(mine.sum()) / max(int(sight.ids.size), 1)})
+            self._sights.pop(k, None)
+        out = self.work / f"{self._stem(j)}_mask.png"
+        Image.fromarray(np.round(painted * 255.0).astype(np.uint8)).save(out, compress_level=1)
+        return {"mask": str(out), "views": views}
 
-    def view(self, k: int, show: str = "depth") -> dict[str, Any]:
+    def _stem(self, j: int) -> str:
+        """What sheet j's pictures are named by: a view alone by its number and name."""
+        views = self.sheets[j].views
+        return f"{views[0]}_{self.sides[views[0]][0]}" if len(views) == 1 else f"sheet{j}"
+
+    def view(self, k: int, show: str = "depth", mask: bool = True) -> dict[str, Any]:
         """View k's pictures, the view alone in its picture."""
-        made = self.sheet(self._alone(k), show)
-        return {**{key: made[key] for key in ("render", "model", "mask")},
-                **{key: made["views"][0][key] for key in ("name", "side", "object", "paint")}}
+        made = self.sheet(self._alone(k), show, mask)
+        return {**{key: made[key] for key in ("render", "model", "mask") if key in made},
+                **{key: made["views"][0][key] for key in ("name", "side", "object", "paint")
+                   if key in made["views"][0]}}
 
     def _alone(self, k: int) -> int:
         """The sheet of view k, which must be alone in it."""
@@ -765,9 +803,6 @@ class Prop:
                unpainted: Path | None = None) -> dict[str, Any]:
         """The module doc's "finish"."""
         res = self.res
-        for written in self._layers:                 # (a layer that could not be written fails the prop)
-            written.result()
-        self._layers.clear()
         own = self._retint() if tone else float("nan")
         if debug:                                    # white: painted; grey: the model's own; black: no island
             done = np.where(self.seen_done, 255, np.where(self.inside, 90, 0)).astype(np.uint8)
@@ -778,6 +813,9 @@ class Prop:
                 self.write_model(unpainted, pixels)
             pixels = lay_painted(pixels.copy(), self.hand_paint(hand_paint))
         self.write_model(out, pixels)
+        for written in self._layers:                 # (a layer that could not be written fails the prop; the last
+            written.result()                         # picture's were written beside the retint and the model)
+        self._layers.clear()
         sheets = [{"side": sheet.side, "views": [self.sides[k][0] for k in sheet.views],
                    "scale": round(sheet.scale, 3), "matched": self.matched.get(j, 0)}
                   for j, sheet in enumerate(self.sheets)]
@@ -984,8 +1022,9 @@ WITHOUT_LOAD = {"blur": _blur, "hand_paint": _hand_paint,
 
 # What a loaded prop is asked (the module doc): command -> its answer.
 COMMANDS: dict[str, Callable[[Prop, dict[str, Any]], dict[str, Any]]] = {
-    "view": lambda prop, r: prop.view(int(r["index"]), str(r.get("show") or "depth")),
-    "sheet": lambda prop, r: prop.sheet(int(r["index"]), str(r.get("show") or "depth")),
+    "view": lambda prop, r: prop.view(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False),
+    "sheet": lambda prop, r: prop.sheet(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False),
+    "mask": lambda prop, r: prop.mask(int(r["index"])),
     "paint": lambda prop, r: prop.paint_sheet(int(r["index"]), Path(r["picture"]), _path(r, "colour"),
                                               _path(r, "keep"), r.get("views"), _path(r, "painting")),
     "project": lambda prop, r: prop.project(int(r["index"]), Path(r["picture"]), _path(r, "colour"),

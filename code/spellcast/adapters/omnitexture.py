@@ -49,6 +49,12 @@ omnitexture/ot_NNN/omnitexture.glb, and beside it:
   the pointer is over the view's picture. A view painted alone has the sheet's files here too, and the test's
   blurred pictures 3-*.png, 4-*.png...
 
+Within a prop the card does not wait for the worker either (run): the first picture is drawn as soon as the worker
+has read the model - what Qwen-Image is given shows the model as the 3D stage made it, never a painting, and needs
+no plan of which camera paints what; the mask does, and follows -, each next picture's inputs are made while the
+one before it is drawn, and a picture goes onto the model while the next is drawn. The worker's commands keep the
+order they are asked in (_Line), so the result is the same as one after the other.
+
 Between two props of a job the card does not wait for the CPU: while the last view is painted, a second worker reads
 the job's next prop's 3D model (a Spare, when the PC has the RAM free), and once the last answer is in the prop lets
 go of Qwen-Image (StageContext.release) so the next prop's first view is drawn while this one's last projection and
@@ -292,6 +298,51 @@ class Worker:
                 procman.kill_tree(self.proc.pid)
         except OSError:
             pass
+
+
+class _Line:
+    """A worker's commands asked ahead of their answers: each begins when those asked before it are done (the
+    worker takes one at a time), so they run in the order they were asked in. One that fails fails those asked
+    after it the same way."""
+
+    def __init__(self, worker: Worker) -> None:
+        self.worker = worker
+        self._asked: list[asyncio.Future[dict[str, Any]]] = []
+
+    def ask(self, request: dict[str, Any]) -> asyncio.Future[dict[str, Any]]:
+        before = self._asked[-1] if self._asked else None
+
+        async def turn() -> dict[str, Any]:
+            if before is not None:
+                await asyncio.wait({before})
+                before.result()                 # (its error is this one's too)
+            return await asyncio.to_thread(self.worker.call, request)
+
+        answer = asyncio.ensure_future(turn())
+        answer.add_done_callback(_quiet)        # (an error nobody waits for yet shows at check, or to who does)
+        self._asked.append(answer)
+        return answer
+
+    def then(self, asked: asyncio.Future[dict[str, Any]],
+             made: Callable[[dict[str, Any]], dict[str, Any]]) -> asyncio.Future[dict[str, Any]]:
+        """`asked`'s answer as `made` shapes it."""
+        async def shaped() -> dict[str, Any]:
+            return made(await asked)
+
+        answer = asyncio.ensure_future(shaped())
+        answer.add_done_callback(_quiet)
+        return answer
+
+    def check(self) -> None:
+        """Raises what a command asked so far failed with, if one did."""
+        for answer in self._asked:
+            if answer.done() and not answer.cancelled():
+                answer.result()
+
+    def drop(self) -> None:
+        """Nothing asked is wanted any more (the run failed or was cancelled): what has not begun never does."""
+        for answer in self._asked:
+            answer.cancel()
 
 
 @dataclasses.dataclass
@@ -670,7 +721,7 @@ def _request(view: Mapping[str, Any], refs: list[Path], out_dir: Path, model: st
     if example is None:
         pictures.insert(1, view["model"])
     several = len(view.get("views") or []) > 1
-    return _body(words(view.get("views") or view, prompt, view["mask"] in pictures, show), pictures,
+    return _body(words(view.get("views") or view, prompt, view.get("mask") in pictures, show), pictures,
                  view["model"] if several else view["render"], int(view.get("size") or SIZE), out_dir, model, seed,
                  preview, strength if strength is not None else SHEET_STRENGTH if several else STRENGTH,
                  copy_sides(view, len(pictures)) if example is not None else None)
@@ -701,24 +752,27 @@ class _Painted:
     warning: str | None = None
 
 
-async def _pictures_for(worker: Worker, j: int, sheet: Mapping[str, Any], show: str) -> dict[str, Any]:
-    """The worker's pictures for the job's j-th picture, a view alone or a sheet of several, as a sheet's answer:
-    "render", "model", "mask", "size", "views"."""
+def _pictures_for(line: _Line, j: int, sheet: Mapping[str, Any],
+                  show: str) -> tuple[asyncio.Future[dict[str, Any]], asyncio.Future[dict[str, Any]]]:
+    """The worker asked for the job's j-th picture, a view alone or a sheet of several: for what Qwen-Image is
+    given (as a sheet's answer: "render", "model", "size", "views"), then for its mask ("mask", and per view its
+    "paint"), which waits for the worker's plan."""
     if len(sheet["views"]) > 1:
-        return await asyncio.to_thread(worker.call, {"cmd": "sheet", "index": j, "show": show})
-    k = int(sheet["views"][0])
-    made = await asyncio.to_thread(worker.call, {"cmd": "view", "index": k, "show": show})
-    return {**made, "size": SIZE, "views": [{**made, "index": k}]}
+        given = line.ask({"cmd": "sheet", "index": j, "show": show, "mask": False})
+    else:
+        k = int(sheet["views"][0])
+        given = line.then(line.ask({"cmd": "view", "index": k, "show": show, "mask": False}),
+                          lambda made: {**made, "size": SIZE, "views": [{**made, "index": k}]})
+    return given, line.ask({"cmd": "mask", "index": j})
 
 
-async def _given(worker: Worker, asked: _Asked, size: int, inputs: Path) -> list[Path]:
+async def _given(line: _Line, asked: _Asked, size: int, inputs: Path) -> list[Path]:
     """The prop's own pictures a picture is sent with: as they are, or the test's blurred copies, kept with the
     picture's other inputs."""
     if asked.blur is None or not asked.refs:
         return asked.refs
-    blurred = await asyncio.to_thread(worker.call, {
-        "cmd": "blur", "pictures": [str(p) for p in asked.refs], "side": asked.blur, "size": size,
-        "out": str(inputs)})
+    blurred = await line.ask({"cmd": "blur", "pictures": [str(p) for p in asked.refs], "side": asked.blur,
+                              "size": size, "out": str(inputs)})
     return [Path(p) for p in blurred["pictures"]]
 
 
@@ -749,12 +803,12 @@ async def _lighting_off(ctx: StageContext, keep: Path, inputs: Path, folders: di
     painted.projected += [own / "projected.png" for own in folders.values()]
 
 
-async def _paint(ctx: StageContext, worker: Worker, work: Path, j: int, total: int, made: dict[str, Any],
-                 asked: _Asked, painted: _Painted, before_last: Callable[[], None] | None) -> None:
-    """The job's j-th picture of `total` drawn by Qwen-Image and put onto the model: `made` holds the worker's
+async def _draw(ctx: StageContext, line: _Line, work: Path, j: int, total: int, made: dict[str, Any],
+                asked: _Asked, painted: _Painted) -> tuple[dict[str, Any], Path]:
+    """The job's j-th picture of `total` drawn by Qwen-Image and its lighting taken off: `made` holds the worker's
     pictures for it (_pictures_for). What Qwen-Image is given is kept beside its answer (views/<k>-<side>/,
-    sheets/<n>/: the module doc). before_last: called once the answer is in, before the worker's last work on
-    it (the prop's last picture: the next prop may draw meanwhile)."""
+    sheets/<n>/: the module doc) -> what the worker is asked to put it onto the model (its "project" or "paint"),
+    and the folder those inputs are kept in."""
     from .qwen import generate
 
     views = made["views"]
@@ -769,10 +823,10 @@ async def _paint(ctx: StageContext, worker: Worker, work: Path, j: int, total: i
     out_dir.mkdir(parents=True, exist_ok=True)
     for own in folders.values():
         own.mkdir(parents=True, exist_ok=True)
-    for key, kept in (("render", "1-render.png"), ("model", "model.png"), ("mask", "2-mask.png")):
+    for key, kept in (("render", "1-render.png"), ("model", "model.png")):      # (its mask follows: run)
         os.replace(made[key], inputs / kept)
         made[key] = str(inputs / kept)
-    given = await _given(worker, asked, made["size"], inputs)
+    given = await _given(line, asked, made["size"], inputs)
     # Qwen-Image's own progress, as this picture's share of the prop's.
     start = f"From {them}" if alone else f"{len(views)} views in one picture"
     sub = dataclasses.replace(ctx, report=lambda f, m: ctx.report(
@@ -807,10 +861,7 @@ async def _paint(ctx: StageContext, worker: Worker, work: Path, j: int, total: i
         ctx.report((j + 0.92) / total, f"Taking the lighting off {them}{turn}…")
         await _lighting_off(ctx, keep, inputs, folders, asked.model, project, painted,
                             (f"the {side} view", "it", "it") if alone else (them, "they", "them"))
-    ctx.report((j + 0.95) / total, f"Painting {them} onto the model{turn}…")
-    if before_last is not None:
-        before_last()
-    await asyncio.to_thread(worker.call, project)
+    return project, inputs
 
 
 async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
@@ -857,6 +908,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         _stop_spare(spare)              # (None when it was not taken)
         raise
     let_go = False
+    line = _Line(worker)
 
     def release() -> None:              # the last answer is in: the next prop may draw meanwhile
         nonlocal let_go
@@ -872,25 +924,40 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         # The pictures Qwen-Image paints: a view each, or several views together in a sheet (the worker's layout).
         sheets = loaded.get("sheets") or [{"size": SIZE, "views": [k]} for k in range(len(loaded["views"]))]
         total = len(sheets)
+        # The worker beside Qwen-Image (the module doc): while a picture is drawn it makes that picture's mask
+        # (which waits for its plan) and the next picture's inputs and mask, then puts the picture before onto
+        # the model.
+        ahead = _pictures_for(line, 0, sheets[0], asked.show) if sheets else None
+        masks: list[tuple[asyncio.Future[dict[str, Any]], Path]] = []       # each kept picture's, and where
         for j, sheet in enumerate(sheets):
             if ctx.cancelled():
                 raise StageError("Cancelled.")
+            line.check()
             last = j == total - 1
-            made = await _pictures_for(worker, j, sheet, asked.show)
+            given, mask = ahead
+            made = await given
+            ahead = None if last else _pictures_for(line, j + 1, sheets[j + 1], asked.show)
             if last:
                 await _start_spare(ctx, count, together)    # the next prop's 3D model is read while this is painted
-            if len(made["views"]) == 1 and made["views"][0]["paint"] < MIN_PAINT:
+            if len(made["views"]) == 1 and (await mask)["views"][0]["paint"] < MIN_PAINT:
                 continue
-            await _paint(ctx, worker, work, j, total, made, asked, painted, release if last else None)
+            project, kept_in = await _draw(ctx, line, work, j, total, made, asked, painted)
+            masks.append((mask, kept_in / "2-mask.png"))
+            if last:
+                release()
+            line.ask(project)           # onto the model, while the next picture is drawn
         ctx.report(0.98, FINISHING)
         release()
+        for mask, kept_as in masks:
+            os.replace((await mask)["mask"], kept_as)
         finish = {"cmd": "finish", "out": str(work / "omnitexture.glb"), "debug": bool((params or {}).get("debug"))}
         hand, repaints, left_behind = _own_work(ctx.prop_dir, prop)
         if hand is not None:            # what the artist painted by hand before goes over the new views
             _link(hand, work / projects.HAND_PAINT)
             finish.update(hand_paint=str(hand), unpainted=str(work / projects.UNPAINTED_MODEL))
-        finished = await asyncio.to_thread(worker.call, finish)
+        finished = await line.ask(finish)
     except BaseException as exc:
+        line.drop()
         await asyncio.to_thread(worker.stop)
         shutil.rmtree(work, ignore_errors=True)
         if ctx.cancelled() or isinstance(exc, asyncio.CancelledError):

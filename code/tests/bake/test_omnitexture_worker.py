@@ -571,6 +571,67 @@ def test_the_work_done_ahead_while_qwen_paints_changes_no_byte(tmp_path: Path) -
     assert len(made_ahead) == len(made_inline) == 8 * 2 + 1 + 7 * 2 and made_ahead == made_inline
 
 
+def test_what_qwen_is_given_does_not_wait_for_the_plan_and_the_mask_follows_with_the_same_bytes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sheet's (and a view's) render and textured picture need what the cameras see, not which camera paints
+    what: asked without the mask they are there while the plan is still being made; the mask, asked after, and
+    everything painted from there on are byte for byte what one command for all three gives."""
+    planning, may_plan = threading.Event(), threading.Event()
+    share_out = w.Prop._share_out
+
+    def held(self: w.Prop) -> None:
+        planning.set()
+        assert may_plan.wait(60)
+        share_out(self)
+
+    def run(split: bool, together: list[int] | None, out: Path) -> list[bytes]:
+        (out / "work").mkdir(parents=True)
+        planning.clear()
+        may_plan.clear() if split else may_plan.set()
+        prop = w.Prop(box(out / "box.glb"), out / "work", SIZE, 3, together=together)
+        kept: list[bytes] = []
+        try:
+            made = []
+            for j, sheet in enumerate(prop.sheets):
+                alone = len(sheet.views) == 1
+                if not split:
+                    made.append(prop.view(sheet.views[0]) if alone else prop.sheet(j))
+                    continue
+                given = prop.view(sheet.views[0], mask=False) if alone else prop.sheet(j, mask=False)
+                assert "mask" not in given and "paint" not in (given if alone else given["views"][0])
+                assert not list((out / "work").glob("*_mask.png")), "no mask before the plan"
+                made.append(given)
+            if split:
+                assert planning.wait(60) and prop.plan is None, "every picture was there before the plan"
+                may_plan.set()
+                for j, given in enumerate(made):
+                    mask = prop.mask(j)
+                    assert [view["index"] for view in mask["views"]] == prop.sheets[j].views
+                    given["mask"] = mask["mask"]
+                assert prop._sights == {}, "a view's sight goes with its mask"
+            kept += [Path(given[key]).read_bytes() for given in made for key in ("render", "model", "mask")]
+            for j, sheet in enumerate(prop.sheets):
+                colour = (30 + 60 * j, 200 - 40 * j, 90)
+                if len(sheet.views) == 1:
+                    prop.project(sheet.views[0], solid(out / f"{j}.png", colour))
+                else:
+                    Image.new("RGB", (sheet.side, sheet.side), colour).save(out / f"{j}.png")
+                    prop.paint_sheet(j, out / f"{j}.png")
+                kept.append(prop.paint.tobytes())
+            prop.finish(out / "omnitexture.glb")
+            kept.append((out / "omnitexture.glb").read_bytes())
+        finally:
+            may_plan.set()
+            prop.close()
+        return kept
+
+    monkeypatch.setattr(w.Prop, "_share_out", held)
+    for name, together, pictures in (("sheet", [SIZE, 2 * SIZE, 4 * SIZE], 1), ("alone", None, 3)):
+        split = run(True, together, tmp_path / name / "split")
+        whole = run(False, together, tmp_path / name / "whole")
+        assert len(split) == len(whole) == 4 * pictures + 1 and split == whole, name
+
+
 def test_the_gutter_fill_in_bands_gives_the_same_bits() -> None:
     """fill.Fill with a pool (the worker's settle after every view): every step in bands of rows on threads, the
     pull's 2 x 2 sums in the order numpy's reduce adds them for two or more channels. Checked on values whose sums

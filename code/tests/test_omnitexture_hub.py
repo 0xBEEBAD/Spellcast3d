@@ -358,11 +358,13 @@ def test_a_projection_job_bakes_the_omnitexture_and_records_it(tmp_path: Path) -
 # ---- the painting loop with the albedo add-on ----------------------------------------------------------------------
 
 class FakeWorker:
-    """Stands in for omnitexture.Worker: two views, every command answered and remembered in `calls`."""
+    """Stands in for omnitexture.Worker: two views, every command answered and remembered in `calls`. `paints`: how
+    much of the model a view paints, where not half."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
         self.work = Path()
+        self.paints: dict[int, float] = {}
 
     def call(self, request: dict[str, Any]) -> dict[str, Any]:
         self.calls.append(request)
@@ -371,13 +373,18 @@ class FakeWorker:
             self.work = Path(request["work"])
             return {"views": ["front", "back"]}
         if cmd == "view":
+            assert request["mask"] is False, "what Qwen-Image is given never waits for the plan"
             k = request["index"]
             name = ("front", "back")[k]
-            files = {key: self.work / f"{k}_{name}_{key}.png" for key in ("render", "model", "mask")}
+            files = {key: self.work / f"{k}_{name}_{key}.png" for key in ("render", "model")}
             for path in files.values():
                 path.write_bytes(PNG)
-            return {**{key: str(path) for key, path in files.items()}, "name": name, "side": name, "object": 0.5,
-                    "paint": 0.5}
+            return {**{key: str(path) for key, path in files.items()}, "name": name, "side": name, "object": 0.5}
+        if cmd == "mask":
+            k = request["index"]
+            path = self.work / f"{k}_{('front', 'back')[k]}_mask.png"
+            path.write_bytes(PNG)
+            return {"mask": str(path), "views": [{"index": k, "paint": self.paints.get(k, 0.5)}]}
         if cmd == "project":
             for kept in ("keep", "layer"):
                 if request.get(kept):
@@ -437,15 +444,22 @@ class FakeSheetWorker(FakeWorker):
                     "sheets": [{"size": self.side if len(views) > 1 else 1024, "views": views, "scale": 1.0}
                                for views in self.sheets]}
         if cmd == "sheet":
+            assert request["mask"] is False, "what Qwen-Image is given never waits for the plan"
             self.calls.append(request)
             j = request["index"]
-            files = {key: self.work / f"sheet{j}_{key}.png" for key in ("render", "model", "mask")}
+            files = {key: self.work / f"sheet{j}_{key}.png" for key in ("render", "model")}
             for path in files.values():
                 path.write_bytes(PNG)
             return {**{key: str(path) for key, path in files.items()}, "size": self.side, "scale": 1.0,
                     "views": [{"index": k, "name": self.NAMES[k], "side": self.NAMES[k].replace("_", " "),
-                               "object": 0.1, "paint": 0.5, "window": [10 + 100 * n, 20, 90, 200]}
+                               "object": 0.1, "window": [10 + 100 * n, 20, 90, 200]}
                               for n, k in enumerate(self.sheets[j])]}
+        if cmd == "mask":                           # by the picture's number, a view alone too
+            self.calls.append(request)
+            path = self.work / f"sheet{request['index']}_mask.png"
+            path.write_bytes(PNG)
+            return {"mask": str(path), "views": [{"index": k, "paint": self.paints.get(k, 0.5)}
+                                                 for k in self.sheets[request["index"]]]}
         if cmd == "paint":
             self.calls.append(request)
             for path in [request.get("keep")] + [part.get(key) for part in request["views"]
@@ -754,7 +768,7 @@ def test_views_laid_out_together_are_painted_in_one_picture_and_go_on_view_by_vi
     patch, _, warnings = _paint(tmp_path, monkeypatch, albedo, asked=asked, worker=worker, card_side=2048,
                                 params={"sheet_side": 2048})
     assert worker.calls[0]["together"] == list(range(1024, 2049, 128)), "the test's: up to what the card draws"
-    assert [call["cmd"] for call in worker.calls] == ["load", "sheet", "paint", "finish"]
+    assert [call["cmd"] for call in worker.calls] == ["load", "sheet", "mask", "paint", "finish"]
     assert len(asked) == 1 and (asked[0]["width"], asked[0]["height"]) == (1536, 1536)
     assert asked[0]["prompt"].count("(viewed from the front and from the back)") == 1
     sheet = "omnitexture/ot_001/sheets/1"
@@ -763,7 +777,7 @@ def test_views_laid_out_together_are_painted_in_one_picture_and_go_on_view_by_vi
     # a sheet starts from the textured model, one step in (a view alone: from its depth map, all of it drawn anew)
     assert (Path(asked[0]["init_image"]).name, asked[0]["strength"]) == ("model.png", omnitexture.SHEET_STRENGTH)
     assert albedo.calls == [("answer.png", "albedo.png", "turbo")]
-    assert _names(worker.calls[2]) == {
+    assert _names(worker.calls[3]) == {
         "cmd": "paint", "index": 0, "picture": "sheets/1/albedo.png", "colour": "sheets/1/answer.png",
         "keep": "sheets/1/projected.png", "painting": "sheets/1/answer.png",
         "views": [{"index": 0, "layer": "views/0-front/layer.webp", "answer": "views/0-front/answer.png",
@@ -793,11 +807,13 @@ def test_sheets_and_views_alone_mix_and_without_the_add_on_the_painting_goes_on(
     worker = FakeSheetWorker([[0, 2, 3], [1]], side=1280)
     patch, _, _ = _paint(tmp_path, monkeypatch, FakeAlbedo(ready=False), asked=asked, worker=worker,
                          params={"views": 4}, card_side=1280)
-    assert [call["cmd"] for call in worker.calls] == ["load", "sheet", "paint", "view", "project", "finish"]
+    # the second picture's inputs and mask are asked for while the first is drawn, before it goes onto the model
+    assert [call["cmd"] for call in worker.calls] == ["load", "sheet", "mask", "view", "mask", "paint", "project",
+                                                      "finish"]
     assert [(body["width"], body["seed"]) for body in asked] == [(1280, 5), (1024, 6)], "a seed per first view"
     assert asked[0]["prompt"].count("(viewed from the front and from the sides)") == 1
     assert asked[1]["prompt"].count("(viewed from the back)") == 1
-    assert _names(worker.calls[2]) == {
+    assert _names(worker.calls[5]) == {
         "cmd": "paint", "index": 0, "picture": "sheets/1/answer.png", "painting": "sheets/1/answer.png",
         "views": [{"index": k, "layer": f"views/{k}-{name}/layer.webp", "answer": f"views/{k}-{name}/answer.png"}
                   for k, name in ((0, "front"), (2, "front_right"), (3, "front_left"))]}
@@ -2904,8 +2920,8 @@ def test_the_next_prop_is_read_while_the_last_view_is_painted_and_draws_while_th
     patch_a, patch_b = asyncio.run(main())
     assert len(made) == 2, "one worker per prop, the second started by the first prop"
     spare = [e for e in events if e[:2] == ("worker", 1)]
-    assert [e[2:] for e in spare] == [("load", None), ("view", 0), ("project", 0), ("view", 1), ("project", 1),
-                                      ("finish", None)]
+    assert [e[2:] for e in spare] == [("load", None), ("view", 0), ("mask", 0), ("view", 1), ("mask", 1),
+                                      ("project", 0), ("project", 1), ("finish", None)]
     assert made[1].work == b / "omnitexture" / "ot_001.tmp" / "views"
     painted = max(i for i, e in enumerate(events) if e == ("generated", "a"))
     assert events.index(("worker", 1, "load", None)) < painted, "read while the last view is painted"
@@ -2914,6 +2930,83 @@ def test_the_next_prop_is_read_while_the_last_view_is_painted_and_draws_while_th
     for prop_dir, patch in ((a, patch_a), (b, patch_b)):
         assert (prop_dir / patch["glb"]).is_file() and patch["glb"] == "omnitexture/ot_001/omnitexture.glb"
     assert omnitexture._spare is None
+
+
+def test_the_card_never_waits_for_the_worker_within_a_prop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first picture is drawn while the worker still makes its plan (the mask waits for it, what Qwen-Image
+    is given does not), and a picture goes onto the model while the next one is drawn. The worker's commands keep
+    their order all the same: a picture's mask before it goes on, the pictures on in turn, then the finish."""
+    import threading
+
+    from spellcast.adapters import qwen
+
+    events: list[tuple[Any, ...]] = []
+    made = _fakes(monkeypatch, events)
+    plain = FakeSheetWorker.call
+    generate = qwen.generate
+    drawing = threading.Event()
+
+    class Slow(FakeSheetWorker):
+        def call(self, request: dict[str, Any]) -> dict[str, Any]:
+            events.append(("worker", request["cmd"], request.get("index")))
+            if request["cmd"] == "mask" and request["index"] == 0:
+                assert drawing.wait(10), "the first picture is drawn before its mask is there"
+            if request["cmd"] == "paint":
+                time.sleep(0.3)                     # (a picture takes its time to go on)
+            answer = plain(self, request)
+            events.append(("answered", request["cmd"], request.get("index")))
+            return answer
+
+    async def watched(ctx: StageContext, body: dict[str, Any]) -> dict[str, Any]:
+        drawing.set()
+        return await generate(ctx, body)
+
+    monkeypatch.setattr(qwen, "generate", watched)
+    worker = Slow([[0, 2], [1, 3]], side=1024)
+    monkeypatch.setattr(omnitexture, "Worker", lambda: worker)
+    a = _st_prop(tmp_path, "a")
+    patch = asyncio.run(omnitexture.run(_st_ctx(a), PROP, {"views": 4}))
+    assert (a / patch["glb"]).is_file() and len(patch["views"]) == 4 and not made
+    first, second = (i for i, e in enumerate(events) if e == ("generate", "a"))
+    assert first < events.index(("answered", "mask", 0)), "drawn while the plan is made"
+    assert second < events.index(("answered", "paint", 0)), "the second is drawn while the first goes on"
+    asked = [e[1:] for e in events if e[0] == "worker"]
+    assert asked == [("load", None), ("sheet", 0), ("mask", 0), ("sheet", 1), ("mask", 1), ("paint", 0), ("paint", 1),
+                     ("finish", None)]
+    for sheet in patch["sheets"]:
+        assert (a / sheet["folder"] / "2-mask.png").is_file(), "each picture's mask is kept with its inputs"
+    assert not list((a / "omnitexture" / "ot_001" / "views").glob("*.png"))
+
+
+def test_a_view_alone_that_paints_next_to_nothing_is_not_drawn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A view alone in its picture whose mask says it paints under MIN_PAINT of the model (a better camera takes
+    nearly all it sees) is skipped: Qwen-Image is not asked, nothing of it is kept."""
+    asked: list[dict[str, Any]] = []
+    worker = FakeWorker()
+    worker.paints[1] = omnitexture.MIN_PAINT / 2
+    patch, _, _ = _paint(tmp_path, monkeypatch, FakeAlbedo(), asked=asked, worker=worker)
+    assert len(asked) == 1 and patch["views"] == ["omnitexture/ot_001/views/0-front/answer.png"]
+    assert [call["cmd"] for call in worker.calls] == ["load", "view", "mask", "view", "mask", "project", "finish"]
+    assert [p.name for p in (tmp_path / "prop" / "omnitexture" / "ot_001" / "views").iterdir()] == ["0-front"]
+
+
+def test_a_picture_that_cannot_go_onto_the_model_fails_the_prop_and_leaves_nothing(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker fails while a picture goes on, behind the next one's drawing: the prop fails with the worker's
+    words, the commands asked after it are not run, and nothing half done is left."""
+    class Failing(FakeWorker):
+        def call(self, request: dict[str, Any]) -> dict[str, Any]:
+            if request["cmd"] == "project":
+                self.calls.append(request)
+                raise StageError("The computer ran out of memory while painting the texture.")
+            return super().call(request)
+
+    worker = Failing()
+    with pytest.raises(StageError, match="ran out of memory"):
+        _paint(tmp_path, monkeypatch, FakeAlbedo(), worker=worker)
+    cmds = [call["cmd"] for call in worker.calls]
+    assert cmds.count("project") == 1 and "finish" not in cmds
+    assert not list((tmp_path / "prop" / "omnitexture").glob("ot_*")), "nothing half done is left"
 
 
 def test_no_worker_waits_for_a_prop_that_does_not_take_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3254,9 +3347,11 @@ def test_a_cancel_during_the_last_albedo_saves_the_prop_and_stops_the_next_ones_
     assert ctx.completed is True and (a / patch["glb"]).is_file()
     assert len(made) == 2 and ("stopped", 1) in events and omnitexture._spare is None
 
-    # A cancel during the last view's worker call: no spare is started at all.
+    # A cancel just as the last view's turn has begun (the run asked at each of the two turns): no spare is
+    # started at all.
     events.clear()
-    late = dataclasses.replace(_st_ctx(a, upcoming=upcoming), cancelled=lambda: ("worker", 2, "view", 1) in events)
+    turns = iter((False, False))
+    late = dataclasses.replace(_st_ctx(a, upcoming=upcoming), cancelled=lambda: next(turns, True))
     asyncio.run(omnitexture.run(late, PROP, {}))
     assert late.completed is True and len(made) == 3 and omnitexture._spare is None
 
