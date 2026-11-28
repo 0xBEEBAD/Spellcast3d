@@ -64,6 +64,10 @@ const MASKED = {
 const WHAT = 'Qwen-Image 2.1 paints the 3D model from a few sides and the pictures are projected back onto it: a new, sharper '
   + 'colour texture. The shape stays the same, and Project bakes these colours.';
 const LIVE_LINGER_MS = 600;   // the last rough picture stays this long after its prop: the model arrives meanwhile
+// While the artist masks, the hub is asked this often to keep its worker ready for the repaint (it lets an unused
+// one go after two minutes) - and sooner again when it said no (a job was at work, memory was short).
+const READY_TO_MASK_MS = 60_000;
+const READY_RETRY_MS = 5_000;
 // While a whole Omni-Texture is being painted no prop's model shows (the card is the job's), its progress in its place.
 const HELD = 'The models show once the Omni-Texture is done';
 /** The whole Omni-Texture job that waits or runs (not a masked repaint: models show beside that), else null. */
@@ -331,6 +335,7 @@ function buildProp(prop) {
   const go = goButton({ before: () => mask.settle() });
   // The prop is being worked on (its job starting, a fade, a picture being taken off): nothing paints meanwhile.
   let maskChanged = () => {};       // (set once the side panel's button is there)
+  let readiedToMask = 0;            // when the hub was last asked to ready its worker for a repaint (syncAgain)
   const mask = createMaskBar({
     busy: () => !!jobFor('omnitexture', id) || starting || go.starting() || !!changing || fade.fading(),
     changed: () => maskChanged(),
@@ -628,6 +633,14 @@ function buildProp(prop) {
   const againRow = h('div', { class: 'ot-again' }, mask.side.facets, againBtn);
   function syncAgain() {
     const masking = mask.masking();
+    // The hub readies its worker for the repaint that follows (and keeps it while the artist goes on masking).
+    if (masking && onScreen?.step && !waits() && Date.now() - readiedToMask > READY_TO_MASK_MS) {
+      const asked = Date.now();
+      readiedToMask = asked;
+      fade.readyToMask().then((said) => {
+        if (!said?.ready && readiedToMask === asked) readiedToMask = asked - READY_TO_MASK_MS + READY_RETRY_MS;
+      });
+    }
     const says = masking ? MASKED : AGAIN;
     if (againWords.textContent !== says.words) {
       againWords.textContent = says.words;

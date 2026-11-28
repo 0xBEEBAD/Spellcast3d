@@ -43,10 +43,12 @@ FINISHED = {"done", "error", "cancelled"}
 
 
 @pytest.fixture(autouse=True)
-def _ram_to_spare(monkeypatch: pytest.MonkeyPatch) -> None:
+def _ram_to_spare(monkeypatch: pytest.MonkeyPatch) -> Any:
     """The tests' PC has the RAM to start a worker early, whatever the real one has free (a test of the budgets
-    says otherwise itself)."""
+    says otherwise itself); and no test leaves a worker kept for the next (a repaint keeps its own)."""
     monkeypatch.setattr(omnitexture, "free_ram_mb", lambda: 64_000)
+    yield
+    omnitexture.close_fades()
 
 
 def _give_omnitexture(store: ProjectStore, project: str, prop_id: str, number: int = 1, **patch: Any) -> str:
@@ -393,6 +395,8 @@ class FakeWorker:
         if cmd == "mirror":
             Path(request["out"]).write_bytes(b"mirrored " + Path(request["picture"]).read_bytes())
             return {"picture": request["out"]}
+        if cmd == "texture":
+            return {"texture": [4, 4]}
         if cmd == "blur":
             made = [Path(request["out"]) / f"{n}-{Path(p).stem}.png" for n, p in enumerate(request["pictures"], 3)]
             for path in made:
@@ -1362,7 +1366,11 @@ def test_a_repaint_shows_qwen_image_the_pages_view_and_makes_a_new_step(tmp_path
     assert [omnitexture.behind(side, [0.0, 0.0, 1.0]) for side in ("front", "back", "left", "top", None)] == [True, False, False, False, False]
     add_on = FakeAlbedo()
     patch, worker, asked, prop_dir = _retouch(tmp_path, monkeypatch, add_on, own=("0_back.png", "1_front.png"))
-    load, look, fit, left, repaint, finish = worker.calls
+    # (the example is made to fit before the look: its lighting comes off on the card while the worker looks; and
+    # the worker stays, reading the model it made in the place of what it painted)
+    load, fit, look, left, repaint, finish, kept = worker.calls
+    assert (kept["cmd"], Path(kept["glb"]).parent.name) == ("texture", "ot_002")
+    assert omnitexture._fading is not None and omnitexture._fading.model == patch["glb"] and worker.alive()
     # The add-on is asked once, for the example picture - never for the painting.
     (lit_off,) = add_on.calls
     assert lit_off[0].startswith("1_front-") and lit_off[0].endswith(".fit.png") and lit_off[2] == "turbo"
@@ -1433,6 +1441,120 @@ def test_a_repaint_shows_qwen_image_the_pages_view_and_makes_a_new_step(tmp_path
     assert not (prop_dir / "omnitexture" / "mask.png").exists(), "the mask went with its repaint"
 
 
+def test_a_repaint_runs_on_the_kept_worker_and_leaves_it_for_the_next(tmp_path: Path,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """The artist takes up the mask marker: the hub's worker reads the model shown (ready_to_repaint). The repaint's
+    job takes that worker - only the model's texture is read, whatever the worker held -, and after it the worker
+    stays, holding the model the repaint made: the next repaint, or a fade, loads nothing."""
+    from spellcast.adapters import qwen
+
+    async def generate(ctx: StageContext, body: dict[str, Any]) -> dict[str, Any]:
+        drawn = Path(body["out_dir"]) / "0001.png"
+        drawn.write_bytes(PNG)
+        return {"images": [str(drawn)]}
+
+    async def albedo_ready(ctx: StageContext) -> bool:
+        return False
+
+    workers: list[FakeLook] = []
+    monkeypatch.setattr(omnitexture, "Worker", lambda: workers.append(FakeLook()) or workers[-1])
+    monkeypatch.setattr(qwen, "generate", generate)
+    monkeypatch.setattr(qwen, "albedo_ready", albedo_ready)
+    prop_dir = tmp_path / "prop"
+    first = "omnitexture/ot_001/omnitexture.glb"
+    (prop_dir / first).parent.mkdir(parents=True)
+    (prop_dir / first).write_bytes(b"glTF st 1")
+    block: dict[str, Any] = {"glb": first, "views": ["omnitexture/ot_001/views/0-front/answer.png"], "steps": [],
+                             "stats": {"seconds": 60.0}}
+    # Short of memory, no worker is started ahead; with it, one reads the model shown and stays.
+    monkeypatch.setattr(omnitexture, "free_ram_mb", lambda: omnitexture.READY_MIN_RAM_MB - 1)
+    assert omnitexture.ready_to_repaint(prop_dir, block) is False and not workers
+    monkeypatch.setattr(omnitexture, "free_ram_mb", lambda: 64_000)
+    assert omnitexture.ready_to_repaint(prop_dir, block) is True
+    (worker,) = workers
+    assert [call["cmd"] for call in worker.calls] == ["load"] and worker.calls[0]["plan"] is False
+    assert omnitexture.ready_to_repaint(prop_dir, block) is True and len(worker.calls) == 1, "there already: kept"
+    assert omnitexture.ready_to_repaint(prop_dir, {**block, "glb": "omnitexture/ot_009/omnitexture.glb"}) is False
+
+    def repaint(block: dict[str, Any]) -> dict[str, Any]:
+        (prop_dir / "omnitexture" / "mask.png").write_bytes(PNG)
+        patch = asyncio.run(omnitexture.run(_st_ctx(prop_dir), {"mesh": {"glb": "mesh/mesh.glb"}, "omnitexture": block},
+                                             {"retouch": RETOUCH}))
+        return {**block, **patch}
+
+    block = repaint(block)
+    assert len(workers) == 1, "the worker that was ready: none started, nothing loaded again"
+    cmds = [(call["cmd"], Path(call["glb"]).parent.name if call["cmd"] == "texture" else None) for call in worker.calls]
+    assert cmds == [("load", None), ("texture", "ot_001"), ("look", None), ("left", None), ("repaint", None),
+                    ("finish", None), ("texture", "ot_002")], "the model shown read first, the one made after"
+    assert omnitexture._fading is not None and omnitexture._fading.model == block["glb"] and worker.alive()
+    block = repaint(block)
+    assert len(workers) == 1 and [call["cmd"] for call in worker.calls].count("load") == 1
+    assert [Path(call["glb"]).parent.name for call in worker.calls if call["cmd"] == "texture"] \
+        == ["ot_001", "ot_002", "ot_002", "ot_003"]
+    assert block["steps"] == [first, "omnitexture/ot_002/omnitexture.glb", "omnitexture/ot_003/omnitexture.glb"]
+    # Too little memory free once a repaint is done: its worker is let go instead of kept.
+    monkeypatch.setattr(omnitexture, "free_ram_mb", lambda: omnitexture.KEEP_MIN_RAM_MB - 1)
+    stopped: list[bool] = []
+    monkeypatch.setattr(worker, "stop", lambda: stopped.append(True))
+    repaint(block)
+    assert stopped and omnitexture._fading is None
+
+
+def test_a_repaint_that_fails_before_its_picture_goes_on_keeps_the_worker_for_the_next_try(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing of the mask in sight (the worker's word), or Qwen-Image failing: the worker still holds the model
+    shown and stays for the artist's next try. Failing with the picture half on the model, it is let go."""
+    from spellcast.adapters import qwen
+
+    class Unsighted(FakeLook):
+        fail = "look"
+
+        def call(self, request: dict[str, Any]) -> dict[str, Any]:
+            if request["cmd"] == self.fail:
+                self.calls.append(request)
+                raise StageError("Nothing of what you masked is in sight from here.")
+            return super().call(request)
+
+        def stop(self) -> None:
+            self.stopped = True
+
+    async def generate(ctx: StageContext, body: dict[str, Any]) -> dict[str, Any]:
+        drawn = Path(body["out_dir"]) / "0001.png"
+        drawn.write_bytes(PNG)
+        return {"images": [str(drawn)]}
+
+    async def albedo_ready(ctx: StageContext) -> bool:
+        return False
+
+    workers: list[Unsighted] = []
+    monkeypatch.setattr(omnitexture, "Worker", lambda: workers.append(Unsighted()) or workers[-1])
+    monkeypatch.setattr(qwen, "generate", generate)
+    monkeypatch.setattr(qwen, "albedo_ready", albedo_ready)
+    prop_dir = tmp_path / "prop"
+    shown = "omnitexture/ot_001/omnitexture.glb"
+    (prop_dir / shown).parent.mkdir(parents=True)
+    (prop_dir / shown).write_bytes(b"glTF st 1")
+    (prop_dir / "omnitexture" / "mask.png").write_bytes(PNG)
+    block = {"glb": shown, "views": ["omnitexture/ot_001/views/0-front/answer.png"], "steps": [], "stats": {}}
+
+    def repaint() -> None:
+        asyncio.run(omnitexture.run(_st_ctx(prop_dir), {"mesh": {"glb": "mesh/mesh.glb"}, "omnitexture": block},
+                                    {"retouch": RETOUCH}))
+
+    with pytest.raises(StageError, match="in sight"):
+        repaint()
+    (worker,) = workers
+    assert omnitexture._fading is not None and omnitexture._fading.model == shown and worker.alive(), "kept"
+    assert [call["cmd"] for call in worker.calls] == ["load", "look", "texture"]
+    assert not list((prop_dir / "omnitexture").glob("ot_002*")), "nothing half done is left"
+    worker.fail = "finish"
+    with pytest.raises(StageError):
+        repaint()
+    assert len(workers) == 1 and worker.stopped and omnitexture._fading is None, "its picture half on: let go"
+    assert not list((prop_dir / "omnitexture").glob("ot_002*"))
+
+
 def test_a_repaints_example_has_its_lighting_taken_off_once_per_picture(tmp_path: Path,
                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
     """The example a repaint is shown is the prop's own picture, lit as it was drawn, while the view it helps to
@@ -1461,7 +1583,10 @@ def test_a_repaints_example_has_its_lighting_taken_off_once_per_picture(tmp_path
     worker = FakeLook()
 
     def shown(picture: Path) -> tuple[Path, bool]:
-        return asyncio.run(omnitexture._example_delit(ctx, worker, picture, "turbo"))
+        async def asked() -> tuple[Path, bool]:
+            return await (await omnitexture._example_delit(ctx, omnitexture._Line(worker), picture, "turbo"))
+
+        return asyncio.run(asked())
 
     kept = prop_dir / "omnitexture" / "examples"
     first, delit = shown(front)
@@ -1583,6 +1708,7 @@ def test_a_repaint_through_the_pages_bent_lens_names_it_to_the_worker_and_keeps_
     assert (look["tan"], look["wide"]) == (-0.3, 0.8)
     record = json.loads((prop_dir / "omnitexture" / "ot_002" / "retouch" / "request.json").read_text(encoding="utf-8"))
     assert (record["retouch"]["tan"], record["retouch"]["wide"]) == (-0.3, 0.8)
+    omnitexture.close_fades()           # (the repaint's own worker, kept: this fade is another fake's)
     fading: list[FakeFades] = []
     monkeypatch.setattr(omnitexture, "Worker", lambda: fading.append(FakeFades()) or fading[-1])
     try:

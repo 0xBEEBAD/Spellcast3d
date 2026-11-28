@@ -555,6 +555,29 @@ test('while a whole Omni-Texture is painted no prop\'s model shows - the progres
   OMNI.unmount();
 });
 
+test('taking up the mask marker has the hub ready its worker for the repaint that follows, once while the artist masks', async () => {
+  (await mount([begun()])).tool('Discard the mask (Ctrl+Z brings it back)').click();   // (the tests' before)
+  await settle();
+  const stage = await mount([begun()]);
+  hub.calls.length = 0;
+  const readied = () => hub.calls.filter((c) => c.endsWith('(prepare)'));
+  stage.update();
+  await settle();
+  assert.deepEqual(readied(), [], 'a result without repaints on screen, nothing masked: nothing to ready');
+  stage.tool('Mask marker').click();
+  await settle();
+  assert.deepEqual(readied(), [`POST ${API}/omnitexture/fade (prepare)`]);
+  assert.deepEqual(hub.asked, { mask: true, prepare: true });
+  strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
+  await settle();
+  stage.tool('Mask marker').click();
+  stage.tool('Mask marker').click();
+  await settle();
+  assert.equal(readied().length, 1, 'asked once: the worker stays while the artist goes on');
+  assert.deepEqual(changes(), [], 'nothing changed by it');
+  OMNI.unmount();
+});
+
 test('a result with repaints on screen has the hub ready its worker at once, and the newest repaint is the edge fade\'s until another is clicked', async () => {
   const stage = await mount();
   const readied = () => hub.calls.filter((c) => c.startsWith('POST'));

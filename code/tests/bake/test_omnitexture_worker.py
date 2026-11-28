@@ -1560,6 +1560,34 @@ def test_a_repaint_goes_on_as_it_was_painted_whatever_its_tone(tmp_path: Path) -
         prop.close()
 
 
+def test_a_repaints_weights_are_worked_out_from_the_look_on_and_lay_the_same(tmp_path: Path) -> None:
+    """What a repaint's picture takes of each texel depends on the look alone: it is worked out on a thread from
+    the look on (Qwen-Image draws meanwhile), and the repaint lays what one that works it out itself lays - to the
+    byte, its kept picture and its layer there when it answers. Another fade, or a look since, is worked out anew."""
+    def run(ahead: bool, out: Path, fade: float = 1.0) -> tuple[bytes, bytes, bytes]:
+        work = out / "work"
+        work.mkdir(parents=True)
+        prop = w.Prop(box(out / "box.glb"), work, SIZE, 1, ahead=False)
+        try:
+            front = prop.texel[prop.point[:, 2] > 0.9]
+            asked, _ = lens_at_front(prop, front[: len(front) // 2], work)
+            prop.look(asked)
+            weighed = prop.repaints._weighed
+            assert weighed is not None and weighed[0] is prop.repaints.at, "under way from the look on"
+            if not ahead:
+                prop.repaints._weighed = None               # (a worker that works it out at the repaint)
+            noise = np.random.default_rng(7).integers(0, 256, (SIZE, SIZE, 3), dtype=np.uint8)
+            Image.fromarray(noise).save(work / "answer.png")
+            prop.repaint(work / "answer.png", keep=work / "kept.png", layer=work / "layer.webp", fade=fade)
+            assert prop.repaints._weighed is None, "used once"
+            return prop.paint.tobytes(), (work / "kept.png").read_bytes(), (work / "layer.webp").read_bytes()
+        finally:
+            prop.close()
+
+    for fade in (1.0, 2.0):                                 # (only a seam's own reach is worked out ahead)
+        assert run(True, tmp_path / f"early{fade}", fade) == run(False, tmp_path / f"late{fade}", fade), fade
+
+
 def test_a_repaints_edge_fades_out_where_the_camera_sees_on_and_in_where_it_does_not(tmp_path: Path) -> None:
     """The page's fade slider on a repaint: the repaint's kept picture is put on again - no pictures made for
     Qwen-Image, no tone read again - with its edge faded `fade` times as far. Where the camera can paint beyond the

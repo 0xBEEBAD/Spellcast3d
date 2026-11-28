@@ -231,9 +231,11 @@ class Hub:
             raise ProjectError("This prop's Omni-Texture is being painted on: your painting is being saved. Try "
                                "again in a moment.", 409)
 
-    async def ready_omnitexture(self, project: str, prop_id: str, glb: Any, every: bool) -> dict[str, Any]:
+    async def ready_omnitexture(self, project: str, prop_id: str, glb: Any, every: bool,
+                                mask: bool = False) -> dict[str, Any]:
         """The worker that puts the prop's repaints on again is made ready ahead of a change (adapters/omnitexture.py
-        make_ready: for a click on the newest repaint, on `every` one, or for the slider of the repaint `glb`) ->
+        make_ready: for a click on the newest repaint, on `every` one, or for the slider of the repaint `glb`), or -
+        `mask`: the artist took up the mask marker - ahead of a repaint of the model shown (ready_to_repaint) ->
         {"ready": whether it was}. Not while any job waits or runs: the memory and the processor are the tools'
         first, and a change then only takes as long as it did without."""
         from .adapters import omnitexture
@@ -242,8 +244,10 @@ class Hub:
         if self.jobs.active_projects():
             return {"ready": False}
         block = self.store.get_prop(project, prop_id)["omnitexture"]
-        return {"ready": await asyncio.to_thread(omnitexture.make_ready, self.store.prop_dir(project, prop_id),
-                                                 block, glb, every)}
+        prop_dir = self.store.prop_dir(project, prop_id)
+        if mask:
+            return {"ready": await asyncio.to_thread(omnitexture.ready_to_repaint, prop_dir, block)}
+        return {"ready": await asyncio.to_thread(omnitexture.make_ready, prop_dir, block, glb, every)}
 
     async def fade_omnitexture(self, project: str, prop_id: str, glb: Any, fade: Any) -> dict[str, Any]:
         """A repaint of the prop's Omni-Texture with its edge faded `fade` times as far (adapters/omnitexture.py
@@ -1076,12 +1080,14 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         that; the image generator is not needed -> {"prop", "renamed": {step as it was: step as it is now}} (the
         model it shows is a new file). With "prepare": true nothing changes: the worker is made ready, so that
         the change that follows is quick - for a click on the newest repaint (the page shows the model), with
-        "all": true on any of them (the pointer is at the pictures), with "glb" for that repaint's slider ->
+        "all": true on any of them (the pointer is at the pictures), with "glb" for that repaint's slider, with
+        "mask": true for a repaint of the model shown (the mask marker was taken up) ->
         {"ready": whether it was} (not beside a job, nor when memory is short). 409 while a
         Omni-Texture job of the prop waits or runs, another fade is being made, or what the repaint was made from
         is no longer kept; 422 another fade."""
         if body.get("prepare") is True:
-            return await hub.ready_omnitexture(project, prop_id, body.get("glb"), body.get("all") is True)
+            return await hub.ready_omnitexture(project, prop_id, body.get("glb"), body.get("all") is True,
+                                               mask=body.get("mask") is True)
         return await hub.fade_omnitexture(project, prop_id, body.get("glb"), body.get("fade"))
 
     @app.post("/api/projects/{project}/props/{prop_id}/omnitexture/hide")

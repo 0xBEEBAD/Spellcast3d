@@ -60,6 +60,12 @@ the job's next prop's 3D model (a Spare, when the PC has the RAM free), and once
 go of Qwen-Image (StageContext.release) so the next prop's first view is drawn while this one's last projection and
 its GLB are written.
 
+A repaint of what the artist masked (retouch) runs on the worker kept for the prop's repaints (FadeSession), which
+has the model's surface loaded already - from the repaint before, or since the page showed the model or the artist
+took up the mask marker (ready_to_repaint) - and stays for the next one: only the texture of the model shown is
+read. The first repaint from a side takes the lighting
+off its example picture on the card while the worker looks through the camera.
+
 On the result the artist may mask a part and have it painted again through the page's camera (retouch), fade
 such a repaint's edge further into what is around it or hide it for a while (refade), hide the painted views
 (show_views), take a painted view or a repaint off the model again (take_off), and paint on a step's model by
@@ -217,6 +223,7 @@ MAX_FADE = 8.0                  # the page's slider ends there, and the worker's
 FADE_IDLE = 120.0               # s the kept worker stays loaded after a change, for the next one (RAM: 1-2 GB)
 READY_MIN_RAM_MB = 4096         # free RAM it takes to start that worker ahead of a change (make_ready), for a 2048
 READY_HOLDS_MB = 450            # texture; of it, what grows with the texels (ram_needed: its peak 0.6 GB, 1.9 at 4096)
+KEEP_MIN_RAM_MB = 2048          # free RAM under which a repaint's worker is not kept for the next one (0.3-0.9 GB)
 NO_FADE = ("That repaint cannot be faded again: the model it was painted onto is no longer kept. Mask the place "
            "and render it again.")
 NO_HIDE = "That repaint cannot be hidden or shown again: the model it was painted onto is no longer kept."
@@ -259,8 +266,13 @@ class Worker:
         except OSError as e:
             raise StageError(f"Spellcast3D could not start the program that paints the texture ({e}). Run "
                              "tools/update.bat, or download Spellcast3D again.") from e
+        self._one = threading.Lock()            # a command and its answer: never two threads' at once
 
     def call(self, request: dict[str, Any]) -> dict[str, Any]:
+        with self._one:
+            return self._call(request)
+
+    def _call(self, request: dict[str, Any]) -> dict[str, Any]:
         assert self.proc.stdin is not None and self.proc.stdout is not None
         timer = threading.Timer(CALL_TIMEOUT, self.stop)
         timer.start()
@@ -343,6 +355,10 @@ class _Line:
         """Nothing asked is wanted any more (the run failed or was cancelled): what has not begun never does."""
         for answer in self._asked:
             answer.cancel()
+
+    async def call(self, request: dict[str, Any]) -> dict[str, Any]:
+        """A command asked and its answer waited for."""
+        return await self.ask(request)
 
 
 @dataclasses.dataclass
@@ -1268,6 +1284,48 @@ def _session_at(prop_dir: Path, line: list[str | None], base: int, was: str | No
             session.idle()
 
 
+def _session_taken(prop_dir: Path, line: list[str | None], model: str) -> FadeSession:
+    """The kept session out of keeping, for one repaint job of the prop, with `model` (the one shown, `line`'s
+    last) as its file holds it: the session that serves the line reads that model's texture in the place of
+    whatever it held, else one is made anew. Nobody else uses or stops it meanwhile - a job is long, and
+    _fade_lock is not held over it; _session_back keeps it again."""
+    global _fading
+    with _fade_lock:
+        if not _serves(prop_dir, line):
+            _drop_session()
+        if _fading is not None:
+            try:
+                _fading.retexture(model)
+            except StageError:
+                _drop_session()                 # (loaded anew below)
+        if _fading is None:
+            _fading = FadeSession(prop_dir, model)
+        session, _fading = _fading, None
+        session.busy()
+        return session
+
+
+def _session_back(session: FadeSession, model: str | None) -> None:
+    """A session taken for a repaint job kept again, with `model` read in the place of whatever its worker holds
+    (what it painted is in that model's file now, as any later reader finds it) - or let go: no model is named
+    (the job failed with its picture half on), another session was kept meanwhile, its worker stopped, or the PC
+    has under KEEP_MIN_RAM_MB of RAM free."""
+    global _fading
+    with _fade_lock:
+        free = free_ram_mb()
+        if model is None or _fading is not None or not session.worker.alive() or (
+                free is not None and free < KEEP_MIN_RAM_MB):
+            session.close()
+            return
+        try:
+            session.retexture(model)
+        except (StageError, OSError):
+            session.close()
+            return
+        _fading = session
+        session.idle()
+
+
 def _drop_session() -> None:
     """The kept session stopped, under _fade_lock."""
     global _fading
@@ -1480,6 +1538,30 @@ def make_ready(prop_dir: Path, block: Mapping[str, Any], glb: Any = None, every:
                                      "earlier": _earlier(prop_dir, line, base, how) if glb is None else [],
                                      "gently": not every,
                                      "ahead": first - base - 1 if on_slider else None})
+    except (StageError, OSError, ValueError, KeyError):
+        return False
+    return True
+
+
+def ready_to_repaint(prop_dir: Path, block: Mapping[str, Any]) -> bool:
+    """The kept worker made ready ahead of a repaint of the model shown (the artist took up the mask marker): the
+    repaint's job then finds the model's surface loaded (_session_taken) -> whether one is ready. One that serves
+    the prop already stays as it is, for FADE_IDLE more. Not when a worker would have to be started with less than
+    READY_MIN_RAM_MB of RAM free. As make_ready: whatever is in its way, this only answers False."""
+    line = line_of(block)
+    shown = line[-1]
+    if not _kept_model(prop_dir, shown):
+        return False
+    try:
+        with _fade_lock:
+            if _serves(prop_dir, line):
+                _fading.idle()
+                return True
+            free = free_ram_mb()
+            if free is not None and free < ram_needed(READY_MIN_RAM_MB, READY_HOLDS_MB, prop_dir / shown):
+                return False
+            with _session_at(prop_dir, line, len(line) - 1, changes=False):
+                pass
     except (StageError, OSError, ValueError, KeyError):
         return False
     return True
@@ -1818,9 +1900,13 @@ def hand_paint(prop_dir: Path, glb: str, patch: Path, width: int, height: int) -
     (the page shows it); the kept worker (FadeSession) is let go when that is the model it loaded."""
     model = prop_dir / glb
     unpainted = model.with_name(projects.UNPAINTED_MODEL)
-    with _fade_lock:
-        if _fading is not None and _fading.prop_dir == prop_dir and _fading.model == glb:
-            _drop_session()
+
+    def let_go() -> None:
+        with _fade_lock:
+            if _fading is not None and _fading.prop_dir == prop_dir and _fading.model == glb:
+                _drop_session()
+
+    let_go()
     if not unpainted.is_file():
         _link(model, unpainted)                 # (the painted model is written under a new name, then moved)
     worker = Worker()
@@ -1829,6 +1915,7 @@ def hand_paint(prop_dir: Path, glb: str, patch: Path, width: int, height: int) -
                      "height": height, "layer": str(model.with_name(projects.HAND_PAINT)), "out": str(model)})
     finally:
         worker.stop()
+        let_go()                                # (one that read the model meanwhile: a repaint's, kept again)
 
 
 def steps_after(block: Mapping[str, Any], glb: str) -> list[str]:
@@ -1870,24 +1957,41 @@ def _example_kept(prop_dir: Path, picture: Path) -> Path:
     return prop_dir / EXAMPLES / f"{picture.stem}-{stat.st_size:x}-{stat.st_mtime_ns:x}.png"
 
 
-async def _example_delit(ctx: StageContext, worker: Worker, picture: Path, model: str) -> tuple[Path, bool]:
+async def _example_delit(ctx: StageContext, line: _Line, picture: Path,
+                         model: str) -> asyncio.Future[tuple[Path, bool]]:
     """A repaint's example - the prop's own picture `picture` - with its lighting taken off, so that it shows
-    the prop as flat as the texture Qwen-Image restores -> (the picture to show, whether its lighting is off).
-    Made once per picture and kept (EXAMPLES): the next repaint from that side finds it, one from another side
-    makes that side's. Without the add-on, or when the pass fails, the picture goes as it is (the artist is told
-    of a failure; nothing is kept, so the next repaint tries again)."""
-    from .qwen import albedo, albedo_ready      # the Qwen adapter imports this module
+    the prop as flat as the texture Qwen-Image restores -> under way: (the picture to show, whether its lighting
+    is off). Made once per picture and kept (EXAMPLES): the next repaint from that side finds it, one from
+    another side makes that side's. Without the add-on, or when the pass fails, the picture goes as it is (the
+    artist is told of a failure; nothing is kept, so the next repaint tries again).
+    What the worker does for it is asked before this returns: the pass then runs on the card while the worker
+    takes the caller's next command."""
+    from .qwen import albedo_ready              # the Qwen adapter imports this module
 
+    answer: asyncio.Future[tuple[Path, bool]] = asyncio.get_running_loop().create_future()
     kept = _example_kept(ctx.prop_dir, picture)
     if kept.is_file():
-        return kept, True
-    if not await albedo_ready(ctx):
-        return picture, False
-    ctx.report(0.02, "Taking the lighting off the example picture…")
-    ready = kept.with_name(kept.stem + ".fit.png")
+        answer.set_result((kept, True))
+    elif not await albedo_ready(ctx):
+        answer.set_result((picture, False))
+    else:
+        ctx.report(0.02, "Taking the lighting off the example picture…")
+        ready = kept.with_name(kept.stem + ".fit.png")
+        fitted = line.ask({"cmd": "fit", "picture": str(picture.resolve()), "out": str(ready), "most": SIZE,
+                           "step": COPY_STEP})
+        answer = asyncio.ensure_future(_lighting_off_example(ctx, fitted, ready, kept, picture, model))
+        answer.add_done_callback(_quiet)        # (behind a look that failed, nobody reads it)
+    return answer
+
+
+async def _lighting_off_example(ctx: StageContext, fitted: asyncio.Future[dict[str, Any]], ready: Path, kept: Path,
+                                picture: Path, model: str) -> tuple[Path, bool]:
+    """_example_delit's pass: `ready` (the picture fitted, once `fitted` says so) through the albedo add-on into
+    `kept`."""
+    from .qwen import albedo
+
     try:
-        await asyncio.to_thread(worker.call, {"cmd": "fit", "picture": str(picture.resolve()), "out": str(ready),
-                                              "most": SIZE, "step": COPY_STEP})
+        await fitted
         made = kept.with_name(kept.stem + ".tmp.png")
         await albedo(ctx, ready, made, model)
         os.replace(made, kept)
@@ -1930,27 +2034,36 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
     # A seed of its own each time: masked and rendered again, the same place comes out another way.
     seed = int((params or {}).get("seed") or 0) or random.randrange(1, 2 ** 31)
     ctx.report(0.0, "Reading the 3D model…")
-    worker = await asyncio.to_thread(Worker)
     try:
-        await asyncio.to_thread(worker.call, _repaint_load(src, inputs))
+        session = await asyncio.to_thread(_session_taken, ctx.prop_dir, line_of(block), glb_rel)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    worker, line = session.worker, _Line(session.worker)
+    laid = False                        # (its picture on what the worker holds: no longer the model shown)
+    try:
         shutil.copyfile(mask, inputs / projects.REPAINT_MASK)
-        look = await asyncio.to_thread(worker.call, {"cmd": "look", "mask": str(inputs / projects.REPAINT_MASK),
-                                                     "size": SIZE, **camera, "smooth": "smooth" in ask})
+        # (a prop without pictures of its own: no example)
+        example = example_from(ctx, prop, camera["forward"]) or (None, None)
+        # The example's lighting comes off on the card - once per picture - while the worker looks.
+        showing = await _example_delit(ctx, line, example[1], model) if example[1] is not None else None
+        looking = line.ask({"cmd": "look", "mask": str(inputs / projects.REPAINT_MASK), "size": SIZE, **camera,
+                            "smooth": "smooth" in ask})
+        try:
+            look = await looking
+        finally:
+            if showing is not None:     # (a look that fails leaves no pass at work on the card behind it)
+                await asyncio.wait({showing})
         given = {}
         for key, kept in RETOUCH_PICTURES:
             os.replace(look[key], inputs / kept)
             given[key] = str((inputs / kept).resolve())
         os.replace(look["redrawn"], inputs / REDRAWN)
-        # (a prop without pictures of its own: no example)
-        example = example_from(ctx, prop, camera["forward"]) or (None, None)
-        shown = example[1]
-        delit = False
-        if shown is not None:
-            shown, delit = await _example_delit(ctx, worker, shown, model)
+        shown, delit = showing.result() if showing is not None else (None, False)
         mirrored = shown is not None and behind(example[0], camera["forward"])
         if mirrored:
-            flipped = await asyncio.to_thread(worker.call, {"cmd": "mirror", "picture": str(shown.resolve()),
-                                                            "out": str(inputs / EXAMPLE_MIRRORED)})
+            flipped = await line.call({"cmd": "mirror", "picture": str(shown.resolve()),
+                                       "out": str(inputs / EXAMPLE_MIRRORED)})
             shown = Path(flipped["picture"])
         body = _body(str((params or {}).get("prompt") or "").strip() or retouch_prompt(ask.get("words", "")),
                      [*given.values(), *([str(shown.resolve())] if shown else [])],
@@ -1977,15 +2090,20 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
         ctx.report(0.95, "Painting it onto the model…")
         if ctx.release is not None:
             ctx.release(FINISHING)          # the last answer is in: the next job may draw meanwhile
-        painted = await asyncio.to_thread(worker.call, project)
+        laid = True
+        painting = line.ask(project)
+        finishing = line.ask({"cmd": "finish", "out": str(work / "omnitexture.glb"), "tone": False})
+        painted = await painting
         ctx.report(0.98, FINISHING)
-        await asyncio.to_thread(worker.call, {"cmd": "finish", "out": str(work / "omnitexture.glb"), "tone": False})
+        await finishing
+        os.replace(work, folder)
     except BaseException:
-        await asyncio.to_thread(worker.stop)
+        line.drop()
+        # The worker stays for the artist's next try while it still holds the model shown (a mask out of sight,
+        # a cancel while Qwen-Image drew); with its picture half on, it goes.
+        await asyncio.to_thread(_session_back, session, None if laid else glb_rel)
         shutil.rmtree(work, ignore_errors=True)
         raise
-    await asyncio.to_thread(worker.stop)
-    os.replace(work, folder)
     mask.unlink(missing_ok=True)
     ctx.report(1.0, "Painted again.")
     if ctx.cancelled():                 # a cancel after the picture: made in full all the same, and saved
@@ -1998,6 +2116,11 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
                         "warning": warning}
     steps = steps_after(block, new_glb)
     held = [*_repaints(block).values(), projects.repaint_record(new_glb, under=glb_rel)]
+    # The worker stays for the next repaint or fade, holding the model it just made (read behind the answer).
+    kept_again = asyncio.get_running_loop().run_in_executor(None, _session_back, session, new_glb)
+    _stopping.add(kept_again)
+    kept_again.add_done_callback(_stopping.discard)
+    kept_again.add_done_callback(_quiet)
     return {"glb": new_glb, "steps": steps, **records_after(steps, held, block.get("bases") or []),
             "stats": stats, "stale": block.get("stale") is True}
 
