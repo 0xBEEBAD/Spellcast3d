@@ -53,7 +53,8 @@ Within a prop the card does not wait for the worker either (run): the first pict
 has read the model - what Qwen-Image is given shows the model as the 3D stage made it, never a painting, and needs
 no plan of which camera paints what; the mask does, and follows -, each next picture's inputs are made while the
 one before it is drawn, and a picture goes onto the model while the next is drawn. The worker's commands keep the
-order they are asked in (_Line), so the result is the same as one after the other.
+order they are asked in (_Line), so the result is the same as one after the other; a picture that cannot go onto
+the model stops the one being drawn behind it, and the prop fails with the worker's words.
 
 Between two props of a job the card does not wait for the CPU: while the last view is painted, a second worker reads
 the job's next prop's 3D model (a Spare, when the PC has the RAM free), and once the last answer is in the prop lets
@@ -314,21 +315,29 @@ class Worker:
 
 class _Line:
     """A worker's commands asked ahead of their answers: each begins when those asked before it are done (the
-    worker takes one at a time), so they run in the order they were asked in. One that fails fails those asked
-    after it the same way."""
+    worker takes one at a time), so they run in the order they were asked in. The first that fails breaks the
+    line (`failed`): those asked after it fail the same way, unrun - what they build on is not there. One asked
+    `apart` neither breaks it nor is anything built on: its failure is its asker's alone."""
 
     def __init__(self, worker: Worker) -> None:
         self.worker = worker
+        self.failed: BaseException | None = None
         self._asked: list[asyncio.Future[dict[str, Any]]] = []
 
-    def ask(self, request: dict[str, Any]) -> asyncio.Future[dict[str, Any]]:
+    def ask(self, request: dict[str, Any], apart: bool = False) -> asyncio.Future[dict[str, Any]]:
         before = self._asked[-1] if self._asked else None
 
         async def turn() -> dict[str, Any]:
             if before is not None:
                 await asyncio.wait({before})
-                before.result()                 # (its error is this one's too)
-            return await asyncio.to_thread(self.worker.call, request)
+            if self.failed is not None:
+                raise self.failed
+            try:
+                return await asyncio.to_thread(self.worker.call, request)
+            except Exception as exc:
+                if not apart and self.failed is None:
+                    self.failed = exc
+                raise
 
         answer = asyncio.ensure_future(turn())
         answer.add_done_callback(_quiet)        # (an error nobody waits for yet shows at check, or to who does)
@@ -346,10 +355,9 @@ class _Line:
         return answer
 
     def check(self) -> None:
-        """Raises what a command asked so far failed with, if one did."""
-        for answer in self._asked:
-            if answer.done() and not answer.cancelled():
-                answer.result()
+        """Raises what broke the line, if anything has."""
+        if self.failed is not None:
+            raise self.failed
 
     def drop(self) -> None:
         """Nothing asked is wanted any more (the run failed or was cancelled): what has not begun never does."""
@@ -401,11 +409,11 @@ def _arm_spare(seconds: float | None = None) -> None:
         return
     if _spare.timer is not None:
         _spare.timer.cancel()
-    _spare.timer = asyncio.get_running_loop().call_later(SPARE_SECONDS if seconds is None else seconds, _expire,
-                                                         _spare)
+    _spare.timer = asyncio.get_running_loop().call_later(SPARE_SECONDS if seconds is None else seconds,
+                                                         _expire_spare, _spare)
 
 
-def _expire(spare: Spare) -> None:
+def _expire_spare(spare: Spare) -> None:
     global _spare
     if _spare is spare:
         _spare = None
@@ -513,10 +521,17 @@ def _load(src: Path, work: Path, views: int, together: list[int] | None = None) 
     return load
 
 
-async def _start_spare(ctx: StageContext, views: int, together: list[int] | None = None) -> None:
+async def _start_spare(ctx: StageContext, views: int, together: list[int] | None = None,
+                       after: asyncio.Future[Any] | None = None) -> None:
     """A worker for the job's next prop (ctx.upcoming), loading its 3D model while this prop's last view is painted:
-    its run takes it (_take_spare). Not without the RAM free for two workers at once; never raises."""
+    its run takes it (_take_spare). Not without the RAM free for two workers at once; never raises.
+    after: what this prop's own worker answers once its plan is made (a mask): the next one starts then - two
+    workers planning at once are both at their peak of memory, which the RAM asked for does not count on."""
     global _spare
+    if after is not None:
+        await asyncio.wait({after})
+        if after.cancelled() or after.exception() is not None:
+            return
     if ctx.upcoming is None or ctx.cancelled():
         return
     try:
@@ -925,6 +940,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         raise
     let_go = False
     line = _Line(worker)
+    next_prop: asyncio.Future[None] | None = None       # the next prop's worker being started (_start_spare)
 
     def release() -> None:              # the last answer is in: the next prop may draw meanwhile
         nonlocal let_go
@@ -945,23 +961,35 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         # the model.
         ahead = _pictures_for(line, 0, sheets[0], asked.show) if sheets else None
         masks: list[tuple[asyncio.Future[dict[str, Any]], Path]] = []       # each kept picture's, and where
+        # A picture that cannot go onto the model stops the one drawn behind it, as a cancel would.
+        drawing = dataclasses.replace(ctx, cancelled=lambda: ctx.cancelled() or line.failed is not None)
         for j, sheet in enumerate(sheets):
             if ctx.cancelled():
                 raise StageError("Cancelled.")
-            line.check()
             last = j == total - 1
             given, mask = ahead
             made = await given
             ahead = None if last else _pictures_for(line, j + 1, sheets[j + 1], asked.show)
-            if last:
-                await _start_spare(ctx, count, together)    # the next prop's 3D model is read while this is painted
+            if last:                    # the next prop's 3D model is read while this is painted
+                reading = _start_spare(ctx, count, together, after=mask)
+                if j:                   # (this prop's plan was made a whole drawing ago)
+                    await reading
+                else:                   # its only picture: the plan is made behind the drawing
+                    next_prop = asyncio.ensure_future(reading)
             if len(made["views"]) == 1 and (await mask)["views"][0]["paint"] < MIN_PAINT:
                 continue
-            project, kept_in = await _draw(ctx, line, work, j, total, made, asked, painted)
+            try:
+                project, kept_in = await _draw(drawing, line, work, j, total, made, asked, painted)
+            except ToolNeedsRestart:
+                raise
+            except StageError:
+                line.check()            # (the worker's failure is the prop's: not the "Cancelled." it drew to)
+                raise
+            line.check()                # ... nor does the card go to the next prop past it
             masks.append((mask, kept_in / "2-mask.png"))
-            if last:
-                release()
             line.ask(project)           # onto the model, while the next picture is drawn
+        if next_prop is not None:
+            await next_prop             # (before release arms the spare's timer)
         ctx.report(0.98, FINISHING)
         release()
         for mask, kept_as in masks:
@@ -974,6 +1002,8 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         finished = await line.ask(finish)
     except BaseException as exc:
         line.drop()
+        if next_prop is not None:       # (a worker it has started is the spare dealt with below)
+            await asyncio.wait({next_prop})
         await asyncio.to_thread(worker.stop)
         shutil.rmtree(work, ignore_errors=True)
         if ctx.cancelled() or isinstance(exc, asyncio.CancelledError):
@@ -1222,14 +1252,16 @@ class FadeSession:
     def idle(self) -> None:
         """Unused from now: stopped after FADE_IDLE seconds, unless used again meanwhile."""
         self.busy()
-        self.timer = threading.Timer(FADE_IDLE, _expire, args=(self,))
+        self.timer = threading.Timer(FADE_IDLE, _expire_session, args=(self,))
         self.timer.daemon = True
         self.timer.start()
 
-    def close(self) -> None:
+    def close(self, scratch: bool = True) -> None:
+        """Stopped. scratch False: its folder stays - another session of the prop writes there by now."""
         self.busy()
         self.worker.stop()
-        shutil.rmtree(self.scratch, ignore_errors=True)
+        if scratch:
+            shutil.rmtree(self.scratch, ignore_errors=True)
 
 
 # One session is kept, and one refade runs at a time: under this lock the session is chosen, used and left, so
@@ -1284,14 +1316,22 @@ def _session_at(prop_dir: Path, line: list[str | None], base: int, was: str | No
             session.idle()
 
 
-def _session_taken(prop_dir: Path, line: list[str | None], model: str) -> FadeSession:
-    """The kept session out of keeping, for one repaint job of the prop, with `model` (the one shown, `line`'s
-    last) as its file holds it: the session that serves the line reads that model's texture in the place of
-    whatever it held, else one is made anew. Nobody else uses or stops it meanwhile - a job is long, and
+def _one_surface(block: Mapping[str, Any]) -> list[str | None]:
+    """The models of the prop's result that have one surface: the steps kept for Ctrl+Z and the line of the one
+    shown (last). A worker that has any of them loaded serves a repaint of the one shown: it reads that one's
+    texture (after a step back, the one shown is not in the line of the model the worker painted last)."""
+    line = line_of(block)
+    return [*(step for step in block.get("steps") or [] if step and step not in line), *line]
+
+
+def _session_taken(prop_dir: Path, models: list[str | None], model: str) -> FadeSession:
+    """The kept session out of keeping, for one repaint job of the prop, with `model` (the one shown) as its
+    file holds it: the session that holds one of `models` (_one_surface) reads that model's texture in the place
+    of whatever it held, else one is made anew. Nobody else uses or stops it meanwhile - a job is long, and
     _fade_lock is not held over it; _session_back keeps it again."""
     global _fading
     with _fade_lock:
-        if not _serves(prop_dir, line):
+        if not _serves(prop_dir, models):
             _drop_session()
         if _fading is not None:
             try:
@@ -1315,7 +1355,8 @@ def _session_back(session: FadeSession, model: str | None) -> None:
         free = free_ram_mb()
         if model is None or _fading is not None or not session.worker.alive() or (
                 free is not None and free < KEEP_MIN_RAM_MB):
-            session.close()
+            # (a session of this prop kept meanwhile was given the same folder: FadeSession.scratch)
+            session.close(scratch=_fading is None or _fading.scratch != session.scratch)
             return
         try:
             session.retexture(model)
@@ -1334,7 +1375,7 @@ def _drop_session() -> None:
         session.close()
 
 
-def _expire(session: FadeSession) -> None:
+def _expire_session(session: FadeSession) -> None:
     """A session's idle time is over: stopped, unless a refade is at work (it leaves the session idle again)."""
     if _fading is session and _fade_lock.acquire(blocking=False):
         try:
@@ -1548,19 +1589,19 @@ def ready_to_repaint(prop_dir: Path, block: Mapping[str, Any]) -> bool:
     repaint's job then finds the model's surface loaded (_session_taken) -> whether one is ready. One that serves
     the prop already stays as it is, for FADE_IDLE more. Not when a worker would have to be started with less than
     READY_MIN_RAM_MB of RAM free. As make_ready: whatever is in its way, this only answers False."""
-    line = line_of(block)
-    shown = line[-1]
+    models = _one_surface(block)
+    shown = models[-1]
     if not _kept_model(prop_dir, shown):
         return False
     try:
         with _fade_lock:
-            if _serves(prop_dir, line):
+            if _serves(prop_dir, models):
                 _fading.idle()
                 return True
             free = free_ram_mb()
             if free is not None and free < ram_needed(READY_MIN_RAM_MB, READY_HOLDS_MB, prop_dir / shown):
                 return False
-            with _session_at(prop_dir, line, len(line) - 1, changes=False):
+            with _session_at(prop_dir, models, len(models) - 1, changes=False):
                 pass
     except (StageError, OSError, ValueError, KeyError):
         return False
@@ -1976,23 +2017,26 @@ async def _example_delit(ctx: StageContext, line: _Line, picture: Path,
         answer.set_result((picture, False))
     else:
         ctx.report(0.02, "Taking the lighting off the example picture…")
-        ready = kept.with_name(kept.stem + ".fit.png")
+        # Scratch files of this pass alone: one left at work behind a look that failed may still run when the
+        # artist's next try asks for the same picture.
+        own = f"{kept.stem}.{random.randrange(16 ** 8):08x}"
+        ready, made = kept.with_name(own + ".fit.png"), kept.with_name(own + ".tmp.png")
+        # (apart: a picture that cannot be fitted costs the repaint its example's lighting, not its look)
         fitted = line.ask({"cmd": "fit", "picture": str(picture.resolve()), "out": str(ready), "most": SIZE,
-                           "step": COPY_STEP})
-        answer = asyncio.ensure_future(_lighting_off_example(ctx, fitted, ready, kept, picture, model))
+                           "step": COPY_STEP}, apart=True)
+        answer = asyncio.ensure_future(_lighting_off_example(ctx, fitted, ready, made, kept, picture, model))
         answer.add_done_callback(_quiet)        # (behind a look that failed, nobody reads it)
     return answer
 
 
-async def _lighting_off_example(ctx: StageContext, fitted: asyncio.Future[dict[str, Any]], ready: Path, kept: Path,
-                                picture: Path, model: str) -> tuple[Path, bool]:
+async def _lighting_off_example(ctx: StageContext, fitted: asyncio.Future[dict[str, Any]], ready: Path, made: Path,
+                                kept: Path, picture: Path, model: str) -> tuple[Path, bool]:
     """_example_delit's pass: `ready` (the picture fitted, once `fitted` says so) through the albedo add-on into
-    `kept`."""
+    `made`, which becomes `kept`."""
     from .qwen import albedo
 
     try:
         await fitted
-        made = kept.with_name(kept.stem + ".tmp.png")
         await albedo(ctx, ready, made, model)
         os.replace(made, kept)
     except ToolNeedsRestart:
@@ -2004,7 +2048,7 @@ async def _lighting_off_example(ctx: StageContext, fitted: asyncio.Future[dict[s
             ctx.warn(words)
         return picture, False
     finally:
-        for scratch in (ready, kept.with_name(kept.stem + ".tmp.png")):
+        for scratch in (ready, made):
             scratch.unlink(missing_ok=True)
     return kept, True
 
@@ -2035,7 +2079,7 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
     seed = int((params or {}).get("seed") or 0) or random.randrange(1, 2 ** 31)
     ctx.report(0.0, "Reading the 3D model…")
     try:
-        session = await asyncio.to_thread(_session_taken, ctx.prop_dir, line_of(block), glb_rel)
+        session = await asyncio.to_thread(_session_taken, ctx.prop_dir, _one_surface(block), glb_rel)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
         raise
@@ -2045,21 +2089,17 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
         shutil.copyfile(mask, inputs / projects.REPAINT_MASK)
         # (a prop without pictures of its own: no example)
         example = example_from(ctx, prop, camera["forward"]) or (None, None)
-        # The example's lighting comes off on the card - once per picture - while the worker looks.
+        # The example's lighting comes off on the card - once per picture - while the worker looks. A look that
+        # fails is told at once: the pass ends behind it, and what it made is kept for the next try.
         showing = await _example_delit(ctx, line, example[1], model) if example[1] is not None else None
-        looking = line.ask({"cmd": "look", "mask": str(inputs / projects.REPAINT_MASK), "size": SIZE, **camera,
-                            "smooth": "smooth" in ask})
-        try:
-            look = await looking
-        finally:
-            if showing is not None:     # (a look that fails leaves no pass at work on the card behind it)
-                await asyncio.wait({showing})
+        look = await line.call({"cmd": "look", "mask": str(inputs / projects.REPAINT_MASK), "size": SIZE, **camera,
+                                "smooth": "smooth" in ask})
         given = {}
         for key, kept in RETOUCH_PICTURES:
             os.replace(look[key], inputs / kept)
             given[key] = str((inputs / kept).resolve())
         os.replace(look["redrawn"], inputs / REDRAWN)
-        shown, delit = showing.result() if showing is not None else (None, False)
+        shown, delit = await showing if showing is not None else (None, False)
         mirrored = shown is not None and behind(example[0], camera["forward"])
         if mirrored:
             flipped = await line.call({"cmd": "mirror", "picture": str(shown.resolve()),
@@ -2097,6 +2137,7 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
         ctx.report(0.98, FINISHING)
         await finishing
         os.replace(work, folder)
+        new_glb = ctx.rel(folder / "omnitexture.glb")
     except BaseException:
         line.drop()
         # The worker stays for the artist's next try while it still holds the model shown (a mask out of sight,
@@ -2104,11 +2145,15 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
         await asyncio.to_thread(_session_back, session, None if laid else glb_rel)
         shutil.rmtree(work, ignore_errors=True)
         raise
+    # The worker stays for the next repaint or fade, holding the model it just made (read behind the answer).
+    kept_again = asyncio.get_running_loop().run_in_executor(None, _session_back, session, new_glb)
+    _stopping.add(kept_again)
+    kept_again.add_done_callback(_stopping.discard)
+    kept_again.add_done_callback(_quiet)
     mask.unlink(missing_ok=True)
     ctx.report(1.0, "Painted again.")
     if ctx.cancelled():                 # a cancel after the picture: made in full all the same, and saved
         ctx.completed = True
-    new_glb = ctx.rel(folder / "omnitexture.glb")
     stats = dict(block.get("stats") or {})
     stats["retouch"] = {"folder": ctx.rel(folder / projects.RETOUCH_FOLDER), "painted": painted.get("painted"),
                         "masked": look["masked"], "seen": look["seen"], "seed": seed,
@@ -2116,11 +2161,6 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
                         "warning": warning}
     steps = steps_after(block, new_glb)
     held = [*_repaints(block).values(), projects.repaint_record(new_glb, under=glb_rel)]
-    # The worker stays for the next repaint or fade, holding the model it just made (read behind the answer).
-    kept_again = asyncio.get_running_loop().run_in_executor(None, _session_back, session, new_glb)
-    _stopping.add(kept_again)
-    kept_again.add_done_callback(_stopping.discard)
-    kept_again.add_done_callback(_quiet)
     return {"glb": new_glb, "steps": steps, **records_after(steps, held, block.get("bases") or []),
             "stats": stats, "stale": block.get("stale") is True}
 

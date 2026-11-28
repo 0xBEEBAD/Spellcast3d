@@ -575,6 +575,39 @@ test('taking up the mask marker has the hub ready its worker for the repaint tha
   await settle();
   assert.equal(readied().length, 1, 'asked once: the worker stays while the artist goes on');
   assert.deepEqual(changes(), [], 'nothing changed by it');
+  // A minute on, still masking: asked again (the hub lets an unused worker go after two). A hub that says a job
+  // is at work is asked again a few seconds later; one that only says no, not before the minute is over.
+  const now = Date.now;
+  let clock = now();
+  Date.now = () => clock;
+  try {
+    const again = async (later) => {
+      clock += later;
+      stage.update();
+      await settle();
+      return readied().length;
+    };
+    assert.equal(await again(59_000), 1);
+    hub.answer = () => ({ ready: false, busy: true });
+    assert.equal(await again(2_000), 2);
+    assert.deepEqual([await again(4_000), await again(2_000)], [2, 3], 'a job was at work: asked again soon');
+    hub.answer = () => ({ ready: false });
+    assert.deepEqual([await again(6_000), await again(6_000), await again(56_000)], [4, 4, 5], 'no: a minute');
+    // Nothing is asked while a job of the prop waits or runs, nor with the 3D model itself on screen.
+    store.jobs = [hubJob({ id: 'j_9', stage: 'omnitexture', status: 'running', prop_ids: ['p_1'], retouch: true,
+      progress: { fraction: 0.2, message: 'Painting what you masked' }, errors: {} })];
+    assert.equal(await again(120_000), 5, 'its own job at work: the worker is the job\'s');
+    store.jobs = [];
+    stage.host.all((e) => e.tagName === 'BUTTON' && e.textContent === 'Original')[0].click();
+    await settle();
+    assert.equal(await again(120_000), 5, 'the 3D model on screen: nothing of the result to repaint');
+  } finally {
+    Date.now = now;
+    hub.answer = null;
+    store.jobs = [];
+  }
+  (await mount([begun()])).tool('Discard the mask (Ctrl+Z brings it back)').click();   // (for the tests after)
+  await settle();
   OMNI.unmount();
 });
 

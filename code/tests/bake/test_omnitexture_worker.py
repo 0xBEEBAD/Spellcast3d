@@ -1571,11 +1571,16 @@ def test_a_repaints_weights_are_worked_out_from_the_look_on_and_lay_the_same(tmp
         try:
             front = prop.texel[prop.point[:, 2] > 0.9]
             asked, _ = lens_at_front(prop, front[: len(front) // 2], work)
+            other, _ = lens_at_front(prop, front[len(front) // 2:], work)
+            prop.look({**other, "mask": Image.open(other["mask"]).save(work / "other.png") or work / "other.png"})
+            stale, working_ahead = prop.repaints._weighed, prop.repaints._stop_ahead
             prop.look(asked)
             weighed = prop.repaints._weighed
             assert weighed is not None and weighed[0] is prop.repaints.at, "under way from the look on"
-            if not ahead:
-                prop.repaints._weighed = None               # (a worker that works it out at the repaint)
+            assert working_ahead.is_set() and prop.repaints._stop_ahead is not working_ahead, \
+                "a repaint begins: what the fades work out ahead gives way"
+            if not ahead:                                   # a worker that works it out at the repaint: none
+                prop.repaints._weighed = stale              # ready, or only an earlier look's (never used)
             noise = np.random.default_rng(7).integers(0, 256, (SIZE, SIZE, 3), dtype=np.uint8)
             Image.fromarray(noise).save(work / "answer.png")
             prop.repaint(work / "answer.png", keep=work / "kept.png", layer=work / "layer.webp", fade=fade)

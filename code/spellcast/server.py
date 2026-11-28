@@ -236,13 +236,13 @@ class Hub:
         """The worker that puts the prop's repaints on again is made ready ahead of a change (adapters/omnitexture.py
         make_ready: for a click on the newest repaint, on `every` one, or for the slider of the repaint `glb`), or -
         `mask`: the artist took up the mask marker - ahead of a repaint of the model shown (ready_to_repaint) ->
-        {"ready": whether it was}. Not while any job waits or runs: the memory and the processor are the tools'
-        first, and a change then only takes as long as it did without."""
+        {"ready": whether it was}. Not while any job waits or runs ("busy": true with it): the memory and the
+        processor are the tools' first, and a change then only takes as long as it did without."""
         from .adapters import omnitexture
 
         self.check_omnitexture_idle(project, prop_id)
         if self.jobs.active_projects():
-            return {"ready": False}
+            return {"ready": False, "busy": True}       # (worth asking again once the job is done)
         block = self.store.get_prop(project, prop_id)["omnitexture"]
         prop_dir = self.store.prop_dir(project, prop_id)
         if mask:

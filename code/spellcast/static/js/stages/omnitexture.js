@@ -65,7 +65,7 @@ const WHAT = 'Qwen-Image 2.1 paints the 3D model from a few sides and the pictur
   + 'colour texture. The shape stays the same, and Project bakes these colours.';
 const LIVE_LINGER_MS = 600;   // the last rough picture stays this long after its prop: the model arrives meanwhile
 // While the artist masks, the hub is asked this often to keep its worker ready for the repaint (it lets an unused
-// one go after two minutes) - and sooner again when it said no (a job was at work, memory was short).
+// one go after two minutes) - and sooner again when it said a job was at work.
 const READY_TO_MASK_MS = 60_000;
 const READY_RETRY_MS = 5_000;
 // While a whole Omni-Texture is being painted no prop's model shows (the card is the job's), its progress in its place.
@@ -638,7 +638,7 @@ function buildProp(prop) {
       const asked = Date.now();
       readiedToMask = asked;
       fade.readyToMask().then((said) => {
-        if (!said?.ready && readiedToMask === asked) readiedToMask = asked - READY_TO_MASK_MS + READY_RETRY_MS;
+        if (said?.busy && readiedToMask === asked) readiedToMask = asked - READY_TO_MASK_MS + READY_RETRY_MS;
       });
     }
     const says = masking ? MASKED : AGAIN;
