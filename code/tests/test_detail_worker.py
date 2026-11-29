@@ -142,6 +142,18 @@ def test_the_program_answers_one_line_a_request_and_says_what_it_cannot_do() -> 
     assert not torch.cuda.is_initialized(), "nothing of it is on the card"
 
 
+def test_the_bolder_the_smaller_the_picture_seedvr2_draws_a_figure_from() -> None:
+    """At 0 the figure as it is; at 1 half its size (BOLDEST), in between in proportion - what it draws from that is
+    as large as ever."""
+    import numpy as np
+
+    crop = np.random.default_rng(6).integers(0, 255, (96, 160, 3), dtype=np.uint8)
+    assert dw.lessened(crop, 0.0) is crop and dw.lessened(crop, -1.0) is crop
+    assert dw.lessened(crop, 1.0).shape == (48, 80, 3) and dw.lessened(crop, 7.0).shape == (48, 80, 3)
+    assert dw.lessened(crop, 0.5).shape == (72, 120, 3) and dw.lessened(crop, 0.25).shape == (84, 140, 3)
+    assert abs(float(dw.lessened(crop, 1.0).mean()) - float(crop.mean())) < 1.0, "the same picture, smaller"
+
+
 def test_as_many_of_the_dits_blocks_stay_on_the_card_as_it_has_room_for() -> None:
     """One at least is swapped (the runner then leaves the model where it is), a few stay whatever the card."""
     assert dw.resident_blocks(11.0) == dw.BLOCKS - 1

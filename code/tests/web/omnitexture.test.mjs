@@ -1147,6 +1147,21 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   });
   stage.update();
   assert.equal(row(), 'Upscaled, 42 s more');
+  // Under it while it is "Detailed": how boldly SeedVR2 redraws, the prop's own too, in quarters.
+  const [boldRow] = box.byClass('ot-fade');
+  const [slider] = boldRow.all((e) => e.tagName === 'INPUT');
+  assert.equal(boldRow.hidden, true, 'nothing to set for Upscaled');
+  store.status.omnitexture_details[2].ready = true;
+  store.project.props[0].omnitexture.settings.detail = 'detailed';
+  stage.update();
+  assert.deepEqual([boldRow.hidden, slider.value, boldRow.textContent], [false, 0, 'Boldness0 %']);
+  slider.value = 75;
+  slider.fire('input');
+  assert.equal(boldRow.textContent, 'Boldness75 %');
+  slider.fire('change');
+  assert.equal(store.project.props[0].omnitexture.settings.detail_boldness, 0.75);
+  stage.update();
+  assert.equal(slider.value, 75);
   // A prop that is not chosen is not painted: nothing to set.
   store.project.props[0].omnitexture.settings.chosen = false;
   stage.update();

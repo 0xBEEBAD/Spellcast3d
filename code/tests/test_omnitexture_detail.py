@@ -48,7 +48,8 @@ class Pass:
         self.fail: set[str] = set()         # the props whose pictures the network cannot make larger
         self.broken: set[str] = set()       # ... whose results cannot be composed again
         self.cancel_after: int | None = None    # the job is cancelled once this many pictures are larger
-        events, fail = self.events, self.fail
+        self.bold: list[float] = []             # the boldness each picture was made larger with
+        events, fail, bold = self.events, self.fail, self.bold
 
         class Network:
             def __init__(self) -> None:
@@ -57,6 +58,8 @@ class Pass:
             def call(self, request: dict[str, Any]) -> dict[str, Any]:
                 picture = Path(request.get("picture", ""))
                 events.append((request["cmd"], request.get("kind") or "/".join(picture.parts[-6:])))
+                if "boldness" in request:
+                    bold.append(request["boldness"])
                 if request["cmd"] == "enlarge":
                     if picture.parts[-6] in fail:
                         raise StageError("The graphics card ran out of memory.")
@@ -117,6 +120,10 @@ def test_a_job_takes_the_painted_props_that_ask_for_more_detail_through_the_pass
     assert projects.OMNITEXTURE_DETAILS[0] == "original" and set(omnitexture_detail.NETWORKS) == set(
         projects.OMNITEXTURE_DETAILS[1:])
     assert projects.check_omnitexture_settings({"detail": "upscaled"}) == {"detail": "upscaled"}
+    assert projects.check_omnitexture_settings({"detail_boldness": 0.5}) == {"detail_boldness": 0.5}
+    for wrong in (1.5, -0.1, "0.5", True, None):
+        with pytest.raises(projects.ProjectError, match="boldness"):
+            projects.check_omnitexture_settings({"detail_boldness": wrong})
     with pytest.raises(projects.ProjectError, match="not a detail"):
         projects.check_omnitexture_settings({"detail": "8k"})
 
@@ -183,6 +190,17 @@ def test_the_passes_program_is_started_while_the_job_paints_and_the_pass_takes_i
     assert omnitexture_detail.ahead([repaint]) is None
     monkeypatch.setattr(omnitexture, "free_ram_mb", lambda: omnitexture_detail.AHEAD_RAM_MB - 1)
     assert omnitexture_detail.ahead(items) is None
+
+
+def test_each_props_pictures_are_made_larger_with_its_own_boldness(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    made = Pass(monkeypatch)
+    plain, bolder = _item(tmp_path, "a"), _item(tmp_path, "b")
+    bolder.params["detail_boldness"] = 0.75
+    made.run([plain, bolder])
+    assert made.bold == [0.0, 0.0, 0.75, 0.75], "two pictures a prop"
+    assert [omnitexture.detail_boldness(p) for p in (None, {}, {"detail_boldness": 2}, {"detail_boldness": "1"})] \
+        == [0.0, 0.0, 1.0, 0.0]
 
 
 def test_a_prop_the_pass_cannot_improve_keeps_its_result_and_the_others_go_on(

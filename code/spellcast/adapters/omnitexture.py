@@ -15,9 +15,11 @@ For each picture - a view, or a sheet of several - Qwen-Image is given:
 
 - picture 1, the model's depth map from there (white near) on black, also the picture a view alone starts from
   (strength STRENGTH over all of it);
-- picture 2, the example: the prop's own picture of its front, one of those its 3D model was made from, and after
-  it its pictures of its back, left and right, as far as it has them (examples_of: EXAMPLES_MOST in all; a job's
-  "examples" - the settings' test - shows fewer). Not the model with the texture the 3D stage gave it: shown
+- picture 2, the example: the prop's own picture of its front, one of those its 3D model was made from, and as
+  picture 3 its pictures of its back, left and right, as far as it has them (examples_of: EXAMPLES_MOST in all; a
+  job's "examples" - the settings' test - shows fewer) - together in one picture (EXAMPLES_SHARED) when there are
+  several: every picture more makes Qwen-Image's steps longer, and on a sheet of 2048 px a fourth and a fifth
+  nearly doubled them on a 12 GB card. Not the model with the texture the 3D stage gave it: shown
   that, Qwen-Image copies it instead of painting a better one. A prop without pictures of its own, and a job's "example":
   "model" (the settings' test), still get that one;
 - no mask: its job is a good render of the model. The mask is the worker's, which picks what of the painting
@@ -154,6 +156,7 @@ ALONE = ("front", "back")       # the views painted first, with nothing painted 
 # them at most; a picture of any other side (from above, from below) only when it has none of these.
 EXAMPLE_SIDES = ("front", "back", "left", "right")
 EXAMPLES_MOST = 4
+EXAMPLES_SHARED = "3-examples.png"      # the examples after the first, together in one picture (the worker's "together")
 # How large Qwen-Image's own copies of a sheet's pictures are (the launcher's ref_sides). Left to the launcher they
 # are alike, 427 px for a 2048 sheet: a figure of 200 px in the depth map's, too small to paint detail from, while
 # the example can be small.
@@ -519,6 +522,12 @@ def detail_asked(params: Mapping[str, Any] | None) -> str | None:
     return kind if isinstance(kind, str) and kind in projects.OMNITEXTURE_DETAILS[1:] else None
 
 
+def detail_boldness(params: Mapping[str, Any] | None) -> float:
+    """How freely the "detailed" kind redraws a prop's views: its settings' detail_boldness, 0 .. 1 (0 unless set)."""
+    bold = (params or {}).get("detail_boldness")
+    return min(1.0, max(0.0, float(bold))) if isinstance(bold, (int, float)) and not isinstance(bold, bool) else 0.0
+
+
 def view_count(params: Mapping[str, Any] | None) -> int:
     """The views a job paints: its "views" (the settings' Omni-Texture test), else VIEW_COUNT."""
     try:
@@ -815,6 +824,7 @@ class _Asked:
     blur: int | None                    # ... blurred to this longest side
     preview: bool
     from_model: bool = False            # the pictures are the model's own texture as the cameras see it (FROM_MODEL)
+    shared: asyncio.Future[dict[str, Any]] | None = None    # `more` in one picture, asked of the worker (several)
 
 
 @dataclasses.dataclass
@@ -914,7 +924,11 @@ async def _draw(ctx: StageContext, line: _Line, work: Path, j: int, total: int, 
         sub = dataclasses.replace(ctx, report=lambda f, m: ctx.report(
             (j + 0.9 * max(0.0, min(1.0, f))) / total, f"{start}{turn}: {m}"))
         example = asked.example or (None, None)
-        body = _request(made, [*(path for _side, path in asked.more), *given], out_dir, asked.model, asked.seed + k,
+        more = [path for _side, path in asked.more]
+        if asked.shared is not None:        # (kept with this picture's other inputs, as the page shows them)
+            shutil.copyfile((await asked.shared)["picture"], inputs / EXAMPLES_SHARED)
+            more = [inputs / EXAMPLES_SHARED]
+        body = _request(made, [*more, *given], out_dir, asked.model, asked.seed + k,
                         asked.preview, asked.strength, asked.prompt, asked.show, example[1])
         # (the page's captions follow "shown", "example" - the side picture 2 shows -, "examples" - the sides the
         # pictures after it show - and "pictures_size")
@@ -1019,6 +1033,9 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         # The pictures Qwen-Image paints: a view each, or several views together in a sheet (the worker's layout).
         sheets = loaded.get("sheets") or [{"size": SIZE, "views": [k]} for k in range(len(loaded["views"]))]
         total = len(sheets)
+        if len(asked.more) > 1 and not asked.from_model:        # (ahead: the first picture's request finds it made)
+            asked.shared = line.ask({"cmd": "together", "pictures": [str(path) for _side, path in asked.more],
+                                     "out": str(work / EXAMPLES_SHARED)})
         if detail_asked(params):        # (apart: without it the pass's worker makes the plan itself)
             line.ask({"cmd": "keep_plan", "out": str(work / PLAN)}, apart=True)     # (beside the model: kept_plan)
         # The worker beside Qwen-Image (the module doc): while a picture is drawn it makes that picture's mask
@@ -1055,6 +1072,9 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
             line.ask(project)           # onto the model, while the next picture is drawn
         if next_prop is not None:
             await next_prop             # (before release arms the spare's timer)
+        if asked.shared is not None:    # (every picture's folder holds its own copy)
+            await asyncio.wait({asked.shared})
+            (work / EXAMPLES_SHARED).unlink(missing_ok=True)
         ctx.report(0.98, FINISHING)
         release()
         for mask, kept_as in masks:

@@ -431,6 +431,11 @@ export const OMNI_DETAILS = ['original', 'upscaled', 'detailed'];
 /** The detail a prop asks for, the next time it is painted (omnitexture.settings.detail). */
 export const omniDetailAsked = (box) => (OMNI_DETAILS.includes(box?.omnitexture?.settings?.detail)
   ? box.omnitexture.settings.detail : OMNI_DETAILS[0]);
+/** How freely "Detailed" redraws the prop's views, 0 .. 1 (omnitexture.settings.detail_boldness; 0 unless set). */
+export const omniBoldness = (box) => {
+  const bold = Number(box?.omnitexture?.settings?.detail_boldness);
+  return Number.isFinite(bold) ? Math.min(1, Math.max(0, bold)) : 0;
+};
 /** The detail the result shown was composed with ("upscaled", "detailed"), or null: as Qwen-Image painted it. */
 export const omniDetailMade = (block) => (block?.glb && baseOf(block)?.detail) || null;
 

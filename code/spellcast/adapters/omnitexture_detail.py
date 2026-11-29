@@ -262,7 +262,8 @@ async def _enlarge(ctx: AfterContext, worker: DetailWorker, item: BatchItem, kin
         made = picture.with_name(f"{kind}.tmp.png")
         try:
             await asyncio.to_thread(worker.call, {"cmd": "enlarge", "picture": str(picture), "out": str(made),
-                                                  "depth": str(picture.with_name("1-render.png"))})
+                                                  "depth": str(picture.with_name("1-render.png")),
+                                                  "boldness": omnitexture.detail_boldness(item.params)})
             os.replace(made, picture.with_name(f"{kind}.png"))
         finally:
             made.unlink(missing_ok=True)

@@ -34,7 +34,7 @@ import {
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  TAKEN_OFF, omniBatch, omniChosen, omniDetailAsked, omniDetailMade, omniOwn, omniRepaints, omniStatus, omniTakeOff,
+  TAKEN_OFF, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniOwn, omniRepaints, omniStatus, omniTakeOff,
   omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
@@ -90,6 +90,10 @@ const DETAILS = [
 ];
 const DETAIL_HINT = 'For this prop, from the next time it is painted. Ctrl+Z shows it as Qwen-Image painted it.';
 const DETAIL_COMING = 'Its network is not on this PC yet: Spellcast3D downloads it at its next start.';
+// Under the Detail while it is "Detailed": how freely SeedVR2 redraws (the prop's detail_boldness, in quarters).
+const BOLD = 'How freely SeedVR2 redraws the views. At 0 it keeps closest to what was painted. Higher, it is given a '
+  + 'smaller picture to draw from and invents more: finer grain and wear on hard surfaces - but smooth ones (skin, '
+  + 'flat cartoon colours) can come out mottled. It takes no longer.';
 /** Whether the hub can make that kind of detail here (status.omnitexture_details). */
 const detailReady = (kind) => kind === 'original'
   || (Array.isArray(store.status?.omnitexture_details)
@@ -207,6 +211,8 @@ async function showInputs(prop, shown) {
         : !own && name === record.mask_image ? ', the mask: white is painted'
           : own && n === 2 && record.example ? `, the example: the prop’s own picture of its ${record.example}`
             : own && record.examples?.[n - 3] ? `, an example too: the prop’s own picture of its ${record.examples[n - 3]}`
+              : !own && name === '3-examples.png' ? `, more examples in one picture: the prop’s own pictures of its ${
+                (record.examples || []).join(', ')}`
             : `: the prop’s own picture${!own && record.pictures_size
               ? `, blurred (shrunk to ${record.pictures_size} px and enlarged back)` : ''}`);
   // How large Qwen-Image's own copy of a picture is, when the request said (request.json's ref_sides).
@@ -738,12 +744,28 @@ function buildProp(prop) {
       d.note ? h('small', { class: 'sv-model-note' }, d.note) : null),
   })), omniDetailAsked(prop), (v) => queueSettings(id, 'omnitexture', { detail: v }));
   detail.setAttribute('aria-label', 'Detail');
+  const bold = h('input', {
+    type: 'range', class: 'range', min: 0, max: 100, step: 25, value: 0, title: BOLD, 'aria-label': 'Boldness',
+  });
+  const boldValue = h('span', { class: 'ot-fade-value' });
+  const showBold = () => {
+    boldValue.textContent = `${bold.value} %`;
+    bold.style.setProperty('--fill', `${bold.value}%`);
+  };
+  bold.addEventListener('input', showBold);
+  bold.addEventListener('change', () => queueSettings(id, 'omnitexture', { detail_boldness: bold.value / 100 }));
+  bold.addEventListener('pointerup', () => bold.blur());      // (the keys belong to the viewer again)
+  const boldRow = h('div', { class: 'ot-fade', hidden: true, title: BOLD },
+    h('span', { class: 'ot-fade-label' }, 'Boldness'), bold, boldValue);
   const detailBox = h('div', { class: 'ot-detail' },
-    field('Detail', h('div', { class: 'sv-model' }, detail), DETAIL_HINT));
+    field('Detail', h('div', null, h('div', { class: 'sv-model' }, detail), boldRow), DETAIL_HINT));
   /** The choice as the prop has it; a kind the hub cannot make is dimmed and says why. */
   function syncDetail(p) {
     const asked = omniDetailAsked(p);
     detail.set(asked);
+    boldRow.hidden = asked !== 'detailed';
+    bold.value = Math.round(omniBoldness(p) * 100);
+    showBold();
     for (const [i, button] of detail.buttons.entries()) {
       const { value, title } = DETAILS[i];
       const ready = detailReady(value);

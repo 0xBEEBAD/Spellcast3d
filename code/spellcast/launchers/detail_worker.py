@@ -9,7 +9,8 @@ on stdout ({"ok": true, ...} or {"error", "kind"}); its log goes to stderr.
            (optional, ahead of "load": while Qwen-Image still paints)
     {"cmd": "load", "kind": "upscaled" | "detailed", "models": <paths.MODELS_DETAIL>}
         -> that kind's network on the card -> {"kind", "half": whether it computes in half precision}
-    {"cmd": "enlarge", "picture": <.png>, "depth": <the sheet's depth picture, black where no model>, "out": <.png>}
+    {"cmd": "enlarge", "picture": <.png>, "depth": <the sheet's depth picture, black where no model>, "out": <.png>,
+     "boldness": <optional, 0 .. 1: how freely the "detailed" kind redraws (lessened); 0 unless given>}
         -> the picture at twice its size, held to the one given (held) -> {"picture": out, "size": [w, h]}
     {"cmd": "quit"}
 
@@ -156,7 +157,8 @@ class Upscaled:
                     part[:, :, (top - t) * SCALE:(bottom - t) * SCALE, (left - l) * SCALE:(right - l) * SCALE]
         return made.float()
 
-    def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None) -> torch.Tensor:
+    def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None,
+               boldness: float = 0.0) -> torch.Tensor:
         return held(small, self.enlarge(small))
 
 
@@ -183,6 +185,18 @@ VAE_TILE, VAE_OVERLAP = 512, 64
 # The packages the runner is made of that take seconds to read from a disk and need no graphics card (prepare).
 SEEDVR2_READS = ("diffusers.models.autoencoders.vae", "diffusers.loaders.single_file_utils", "torch._dynamo",
                  "torch.distributed.fsdp", "einops", "omegaconf", "rotary_embedding_torch", "safetensors.torch")
+BOLDEST = 0.5           # the share of its size a figure is shrunk to before SeedVR2 draws it, at boldness 1
+
+
+def lessened(crop: np.ndarray, boldness: float) -> np.ndarray:
+    """What SeedVR2 is given of a figure for `boldness` (0 .. 1): the crop itself at 0, smaller the bolder (BOLDEST
+    of its size at 1). It draws the same size from less, so it invents more: finer grain and wear on hard surfaces,
+    but mottling on smooth ones - which is why 0 is the stage's own. It takes no longer."""
+    scale = 1.0 - (1.0 - BOLDEST) * min(1.0, max(0.0, boldness))
+    if scale >= 1.0:
+        return crop
+    h, w = crop.shape[:2]
+    return cv2.resize(crop, (max(16, round(w * scale)), max(16, round(h * scale))), interpolation=cv2.INTER_AREA)
 
 
 def resident_blocks(free_gb: float) -> int:
@@ -244,7 +258,8 @@ class Detailed:
         self.cache: dict[str, Any] = {}                      # the runner's models, loaded at the first figure
         print(f"SeedVR2: {BLOCKS - swapped} of its {BLOCKS} blocks stay on the card", file=sys.stderr)
 
-    def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None) -> torch.Tensor:
+    def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None,
+               boldness: float = 0.0) -> torch.Tensor:
         """Each figure of the sheet through SeedVR2, laid over the sheet enlarged smoothly, in its tone."""
         h, w = given.shape[:2]
         fine = F.interpolate(small, scale_factor=SCALE, mode="bicubic", align_corners=False)
@@ -258,7 +273,7 @@ class Detailed:
                 print(f"a figure of {crop.shape[1]}x{crop.shape[0]} px is more than the card takes in one piece: "
                       f"left as it is", file=sys.stderr)
                 continue
-            made = self._figure(crop)
+            made = self._figure(crop, boldness)
             share = cv2.GaussianBlur(cv2.resize(mask.astype(np.float32), (made.shape[3], made.shape[2]),
                                                 interpolation=cv2.INTER_LINEAR), (0, 0), FIGURE_FEATHER)
             share = torch.from_numpy(share).to("cuda")[None, None]
@@ -266,9 +281,9 @@ class Detailed:
             part.mul_(1 - share).add_(made * share)
         return toned(small, fine)
 
-    def _figure(self, crop: np.ndarray) -> torch.Tensor:
+    def _figure(self, crop: np.ndarray, boldness: float = 0.0) -> torch.Tensor:
         """A figure's crop (h x w x 3 bytes) through SeedVR2 -> 1 x 3 x 2h x 2w on the card, 0..1."""
-        frames = torch.from_numpy(crop.astype(np.float32) / 255.0)[None].to(torch.float16)
+        frames = torch.from_numpy(lessened(crop, boldness).astype(np.float32) / 255.0)[None].to(torch.float16)
         self.args.resolution, self.args.max_resolution = min(crop.shape[:2]) * SCALE, 0
         with contextlib.redirect_stdout(sys.stderr):
             made = self.cli._process_frames_core(frames, self.args, "0", self.cli.debug, self.cache)
@@ -325,14 +340,15 @@ def toned(small: torch.Tensor, fine: torch.Tensor, reach: float = TONE_REACH) ->
 
 
 @torch.inference_mode()
-def enlarge(network: Any, picture: Path, out: Path, depth: Path | None = None) -> dict[str, Any]:
+def enlarge(network: Any, picture: Path, out: Path, depth: Path | None = None,
+            boldness: float = 0.0) -> dict[str, Any]:
     with Image.open(picture) as opened:
         given = np.array(opened.convert("RGB"))
     h, w = given.shape[:2]
     if h % SCALE or w % SCALE:                       # (a sheet's sides are multiples of 32)
         given = np.pad(given, ((0, h % SCALE), (0, w % SCALE), (0, 0)), mode="edge")
     small = torch.from_numpy(given).to("cuda").permute(2, 0, 1)[None].float() / 255.0
-    fine = network.larger(small, given, depth)
+    fine = network.larger(small, given, depth, boldness)
     made = (fine[0, :, :h * SCALE, :w * SCALE].clamp_(0, 1) * 255.0).round_().to(torch.uint8)
     out.parent.mkdir(parents=True, exist_ok=True)
     # (the one wait for the card: the picture is needed now)
@@ -375,7 +391,8 @@ def main(stdin=sys.stdin, stdout=sys.stdout) -> int:
                 if network is None:
                     raise RequestError("'enlarge' before 'load'")
                 answer = enlarge(network, Path(request["picture"]), Path(request["out"]),
-                                 Path(request["depth"]) if request.get("depth") else None)
+                                 Path(request["depth"]) if request.get("depth") else None,
+                                 float(request.get("boldness") or 0.0))
             else:
                 raise RequestError(f"unknown command {cmd!r}")
             _answer(stdout, {"ok": True, "seconds": round(time.perf_counter() - started, 2), **answer})

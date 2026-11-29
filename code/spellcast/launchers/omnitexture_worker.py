@@ -113,6 +113,9 @@ paints them in one go and they agree in colour. A view's camera then looks at it
            are read, the surface and what is kept of the repaints stay (the painted views hidden, or shown
            again: the repaints go onto the other texture) -> {"texture": [w, h]}
     {"cmd": "blur", "pictures": [paths], "side": px, "out": <folder>, "size": 1024}   (needs no "load")
+    {"cmd": "together", "pictures": [paths], "out": <.png>}   (needs no "load")
+        -> the pictures beside each other in one square picture, on white, each as large as its place lets it
+           (the prop's own pictures of its other sides, as one example) -> {"picture": out}
         -> the pictures with their details blurred away (blur(): the settings' test) -> {"pictures": [paths]}
     {"cmd": "mirror", "picture": <path>, "out": <path>}   (needs no "load")
         -> the picture flipped left to right, saved as "out" (a repaint's example seen from behind) -> {"picture"}
@@ -1066,6 +1069,35 @@ def _load(request: dict[str, Any]) -> Prop:
                 _path(request, "kept_plan"))
 
 
+def together(pictures: list[Path], out: Path, side: int = 1024, gap: int = 16) -> str:
+    """The pictures beside each other in one square picture of `side` px, on white (how the engine shows what is
+    see-through): each cut to what it shows, all at one scale, in the rows and columns that leave them largest
+    (three tall figures stand in a row, three wide ones lie in a column), `gap` between them."""
+    from PIL import ImageOps
+
+    cut = []
+    for src in pictures:
+        with Image.open(src) as opened:
+            picture = ImageOps.exif_transpose(opened).convert("RGBA")
+        cut.append(picture.crop(picture.getchannel("A").getbbox() or (0, 0, *picture.size)))
+
+    def laid(rows: int) -> tuple[float, int]:
+        cols = -(-len(cut) // rows)
+        return min(min((side / cols - gap) / p.width, (side / rows - gap) / p.height) for p in cut), cols
+
+    rows = max(range(1, len(cut) + 1), key=lambda r: laid(r)[0])
+    scale, cols = laid(rows)
+    sheet = Image.new("RGB", (side, side), "white")
+    for i, picture in enumerate(cut):
+        small = picture.resize((max(1, round(picture.width * scale)), max(1, round(picture.height * scale))),
+                               Image.Resampling.LANCZOS)
+        middle = ((i % cols + 0.5) * side / cols, (i // cols + 0.5) * side / rows)
+        sheet.paste(small, (round(middle[0] - small.width / 2), round(middle[1] - small.height / 2)), small)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out, compress_level=3)
+    return str(out)
+
+
 def mirror(picture: Path, out: Path) -> str:
     """The picture flipped left to right, saved as `out`, its transparency kept: the prop as its other side shows it."""
     from PIL import ImageOps
@@ -1115,6 +1147,8 @@ def _hand_paint(request: dict[str, Any]) -> dict[str, Any]:
 
 # What is asked without a loaded prop: command -> its answer.
 WITHOUT_LOAD = {"blur": _blur, "hand_paint": _hand_paint,
+                "together": lambda request: {"picture": together([Path(p) for p in request["pictures"]],
+                                                                 Path(request["out"]))},
                 "mirror": lambda request: {"picture": mirror(Path(request["picture"]), Path(request["out"]))},
                 "fit": lambda request: fit(Path(request["picture"]), Path(request["out"]), int(request["most"]),
                                            int(request["step"]))}

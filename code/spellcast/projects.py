@@ -555,6 +555,8 @@ def _step_before(steps: list[str], step: str) -> str | None:
 # How much detail a prop's Omni-Texture gets (omnitexture.settings.detail): as Qwen-Image paints it, the first, or
 # its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
 OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
+# omnitexture.settings.detail_boldness, 0 .. 1 (0 unless set): how freely the "detailed" kind redraws the views
+# (launchers/detail_worker.py lessened).
 
 
 def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
@@ -564,6 +566,11 @@ def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
         raise ProjectError("A prop is either chosen for Omni-Texture or not. Reload the page and click it again.")
     if "detail" in out and out["detail"] not in OMNITEXTURE_DETAILS:
         raise ProjectError("That is not a detail Omni-Texture knows. Reload the page and pick one again.")
+    if "detail_boldness" in out:
+        bold = out["detail_boldness"]
+        if isinstance(bold, bool) or not isinstance(bold, (int, float)) or not 0 <= bold <= 1:
+            raise ProjectError("That is not a boldness Omni-Texture knows. Reload the page and set it again.")
+        out["detail_boldness"] = round(float(bold), 2)
     return out
 
 

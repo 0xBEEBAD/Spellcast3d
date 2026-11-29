@@ -417,6 +417,10 @@
 	                edges, flat panels, real bevels where the painting was smeared. About a minute
 	                and a half more per prop on an RTX 3060. It keeps as much of its network on the
 	                graphics card as the card has free: about 6 GB of an 8 GB card.
+	             With "Detailed", a "Boldness" slider shows under it: at 0 SeedVR2 keeps closest to
+	             what was painted; higher, it invents more of its own - finer grain and wear, good on
+	             hard surfaces, while smooth ones (skin, flat cartoon colours) can come out mottled.
+	             It takes no longer.
 	             At the bottom of the right panel, "OmniTex it again" has Qwen-Image paint the prop
 	             anew. Beside it, with Detail on Upscaled or Detailed, stands "Upscale its original" or
 	             "Detail its original": that leaves Qwen-Image out. The texture the 3D stage gave the

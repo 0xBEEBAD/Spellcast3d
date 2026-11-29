@@ -2416,6 +2416,40 @@ def test_a_picture_is_mirrored_without_a_model(tmp_path: Path) -> None:
     assert (tmp_path / "front.png").read_bytes() == before
 
 
+def test_the_props_other_pictures_stand_together_in_one_without_a_model(tmp_path: Path) -> None:
+    """The examples after the front share one picture: each cut to what it shows, all at one scale, on white - tall
+    figures side by side in a row, wide ones one above the other -, none over another."""
+    def figure(name: str, width: int, height: int, colour: tuple[int, int, int]) -> Path:
+        pixels = np.zeros((300, 300, 4), np.uint8)              # see-through around what it shows
+        pixels[20:20 + height, 30:30 + width] = (*colour, 255)
+        Image.fromarray(pixels, "RGBA").save(tmp_path / name)
+        return tmp_path / name
+
+    colours = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
+    for case, (width, height) in (("tall", (60, 240)), ("wide", (240, 60))):
+        pictures = [figure(f"{case}{n}.png", width, height, colour) for n, colour in enumerate(colours)]
+        out = tmp_path / case / "3-examples.png"
+        stdout = io.StringIO()
+        asked = {"cmd": "together", "pictures": [str(path) for path in pictures], "out": str(out)}
+        assert w.main(io.StringIO(json.dumps(asked) + "\n"), stdout) == 0
+        assert json.loads(stdout.getvalue())["picture"] == str(out)
+        with Image.open(out) as made:
+            assert (made.mode, made.size) == ("RGB", (1024, 1024))
+            sheet = np.asarray(made).astype(int)
+        boxes = []
+        for colour in colours:
+            ys, xs = np.nonzero(np.abs(sheet - colour).sum(2) < 60)
+            boxes.append((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+        sizes = {(x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes}
+        assert len(sizes) == 1, "all at one scale"
+        (wide, high), = sizes
+        assert max(wide, high) > 900 and abs(wide / high - width / height) < 0.02, "as large as a third of it lets"
+        along = 0 if case == "tall" else 1                      # tall ones in a row, wide ones in a column
+        starts = sorted(box[along] for box in boxes)
+        assert all(b - a >= (wide, high)[along] for a, b in zip(starts, starts[1:])), "none over another"
+        assert tuple(sheet[2, 2]) == (255, 255, 255)
+
+
 def test_the_settings_test_blurs_the_props_pictures_without_a_model(tmp_path: Path) -> None:
     """The settings' test may blur the prop's own pictures: shrunk to the side asked, enlarged back smoothly to
     Qwen-Image's size (sent small, the engine would enlarge them into pixel blocks), transparency kept, numbered
