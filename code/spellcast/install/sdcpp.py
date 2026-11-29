@@ -472,9 +472,9 @@ def link_cuda_dlls(folder: Path, log: Log) -> list[str]:
     if linked:
         where = ", ".join(sorted({_rel(_venv_of(lib)) for _name, lib in linked}))
         size = sum(CUDA_DLLS[name][0] for name, _lib in linked)
-        log(f"NVIDIA's CUDA files for stable-diffusion.cpp ({size / 1e9:.2f} GB) are the same as "
-            f"{'PyTorch' if WINDOWS else 'the packages'}'s in {where}: linked from there, which takes no extra disk "
-            f"space.")
+        whose = "PyTorch's" if WINDOWS else "the pip packages'"
+        log(f"NVIDIA's CUDA files for stable-diffusion.cpp ({size / 1e9:.2f} GB) are the same as {whose} in "
+            f"{where}: linked from there, which takes no extra disk space.")
     return cuda_missing(folder)
 
 
