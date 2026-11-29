@@ -694,7 +694,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         page = static_dir / "index.html"
         if not page.is_file():
             return HTMLResponse("<h1>Spellcast3D</h1><p>The web page files are missing "
-                                "(code/spellcast/static/index.html). Run tools/update.bat, or download "
+                                f"(code/spellcast/static/index.html). Run tools/{paths.UPDATER}, or download "
                                 "Spellcast3D again.</p>", status_code=500)
         return FileResponse(page, media_type="text/html", headers={"Cache-Control": "no-store"})
 

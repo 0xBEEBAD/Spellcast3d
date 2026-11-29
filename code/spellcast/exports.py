@@ -219,7 +219,7 @@ def _run_worker(request: dict[str, Any], request_file: Path, task: str, program:
         finally:
             timer.cancel()
     except OSError as e:
-        raise ProjectError(f"Spellcast3D could not start {program} ({e}). Run tools/update.bat, or download "
+        raise ProjectError(f"Spellcast3D could not start {program} ({e}). Run tools/{paths.UPDATER}, or download "
                            f"Spellcast3D again.", 500) from e
     finally:
         request_file.unlink(missing_ok=True)

@@ -630,7 +630,8 @@ class WorkerOutcome:
 
 def _spawn_worker(worker: Path, request_file: Path) -> subprocess.Popen[str]:
     if not worker.is_file():
-        raise HTTPException(500, f"The bake program is missing ({worker}). Run tools/update.bat or download "
+        updater = "tools/update.bat" if os.name == "nt" else "tools/update.sh"
+        raise HTTPException(500, f"The bake program is missing ({worker}). Run {updater} or download "
                                  f"Spellcast3D again.")
     # stderr is inherited: it lands in this tool's log. Off Windows the worker leads a process group of its own,
     # which _kill_tree kills whole.

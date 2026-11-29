@@ -67,6 +67,10 @@ import pixal3d_guard
 import pixal3d_mv
 from _loopback_guard import LoopbackGuard, is_loopback
 
+# How the artist starts Spellcast3D again, as the hub names it on this system (paths.START_AGAIN, handed down in the
+# environment); Windows' words when the tool is started by hand.
+START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcast3d.bat")
+
 ATTN_BACKENDS = ("flash_attn", "sdpa", "xformers")
 RESOLUTIONS = (1024, 1536)
 GEOMETRIES = ("pixal3d", "hi3d")    # whose networks make a prop's shape; the texture is Pixal3D's either way
@@ -1176,7 +1180,7 @@ def failure_words(kind: str, detail: str) -> str:
     short = detail if len(detail) <= 300 else detail[:300] + "..."
     if kind == "missing_file":
         return (f"A file Pixal3D needs is missing: {short}. If it is one of Pixal3D's model files, close "
-                "Spellcast3D and double-click run-spellcast3d.bat again (it downloads what is missing).")
+                f"Spellcast3D and {START_AGAIN} again (it downloads what is missing).")
     if kind == "restart":
         return f"Pixal3D lost the graphics card and has to start again ({short})."
     low = detail.lower()
@@ -2296,7 +2300,7 @@ def startup_hint(exc: BaseException, repo: Path) -> str:
     low = str(exc).lower()
     if isinstance(exc, ImportError):
         return ("Pixal3D's Python environment is incomplete (" + str(exc) + "). "
-                "Close Spellcast3D and double-click run-spellcast3d.bat again to repair it.")
+                f"Close Spellcast3D and {START_AGAIN} again to repair it.")
     if type(exc).__name__ == "error" and type(exc).__module__.startswith("cv2") and not str(repo).isascii():
         return (f"Pixal3D could not read its own files because the Spellcast3D folder path ({repo.parents[1]}) "
                 "has letters other than English ones. Move the Spellcast3D folder to a path with only English "
@@ -2312,7 +2316,7 @@ def startup_hint(exc: BaseException, repo: Path) -> str:
     if isinstance(exc, FileNotFoundError):
         return MODELS_MISSING
     return ("Pixal3D could not start (the error is above). Start it again; if it keeps failing, "
-            "close Spellcast3D and double-click run-spellcast3d.bat again to repair it.")
+            f"close Spellcast3D and {START_AGAIN} again to repair it.")
 
 
 WARM_IMPORTS = ("kornia.filters", "timm")
@@ -2546,8 +2550,7 @@ def main() -> int:
     args = parse_args()
     repo = Path(args.repo).resolve()
     if not (repo / "app.py").is_file():
-        print(f"[spellcast] Pixal3D was not found in {repo}. Close Spellcast3D and double-click "
-              f"run-spellcast3d.bat again.", flush=True)
+        print(f"[spellcast] Pixal3D was not found in {repo}. Close Spellcast3D and {START_AGAIN} again.", flush=True)
         return 2
     low_vram = args.low_vram == "on"
     models = models_folder(repo)

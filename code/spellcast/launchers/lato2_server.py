@@ -76,6 +76,10 @@ import lato2_prepare
 import lato2_render
 from _loopback_guard import LoopbackGuard, is_loopback
 
+# How the artist starts Spellcast3D again, as the hub names it on this system (paths.START_AGAIN, handed down in the
+# environment); Windows' words when the tool is started by hand.
+START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcast3d.bat")
+
 # Keep in sync with adapters/lato2.py.
 MIN_VERTICES = 200
 MAX_VERTICES = 10_000          # the trained range (vflow max_vertex_num, tflow max_vertices)
@@ -813,8 +817,8 @@ def build_app(engine: Any, gpu: GpuWorker, progress: Progress, projects_root: Pa
 def startup_hint(exc: BaseException) -> str:
     low = str(exc).lower()
     if isinstance(exc, ImportError):
-        return ("LATO.2's Python environment is incomplete (" + str(exc) + "). Close Spellcast3D and double-click "
-                "run-spellcast3d.bat again to repair it.")
+        return ("LATO.2's Python environment is incomplete (" + str(exc) + "). Close Spellcast3D and "
+                f"{START_AGAIN} again to repair it.")
     if type(exc).__name__ == "OutOfMemoryError" or "out of memory" in low:
         return ("LATO.2 ran out of GPU memory while loading. Close other programs that use the graphics card "
                 "(games, video tools, other AI apps), then start LATO.2 again.")
@@ -824,7 +828,7 @@ def startup_hint(exc: BaseException) -> str:
     if isinstance(exc, FileNotFoundError):
         return MODELS_MISSING
     return ("LATO.2 could not start (the error is above). Start it again; if it keeps failing, close Spellcast3D "
-            "and double-click run-spellcast3d.bat again to repair it.")
+            f"and {START_AGAIN} again to repair it.")
 
 
 def missing_weights(models: Path) -> list[str]:
@@ -837,8 +841,7 @@ def main() -> int:
     args = parse_args()
     repo, models = Path(args.repo).resolve(), Path(args.models).resolve()
     if not (repo / "models" / "__init__.py").is_file():
-        print(f"[spellcast] LATO.2 was not found in {repo}. Close Spellcast3D and double-click run-spellcast3d.bat "
-              "again.", flush=True)
+        print(f"[spellcast] LATO.2 was not found in {repo}. Close Spellcast3D and {START_AGAIN} again.", flush=True)
         return 2
     missing = missing_weights(models)
     if missing:

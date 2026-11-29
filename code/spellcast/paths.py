@@ -299,6 +299,7 @@ def clean_env(venv_id: str | None = None, extra: dict[str, str] | None = None) -
         "GRADIO_ANALYTICS_ENABLED": "False",
         "HF_HUB_DISABLE_TELEMETRY": "1",
         "DO_NOT_TRACK": "1",
+        "SPELLCAST_START_AGAIN": START_AGAIN,     # the tools' messages name this system's start script with it
         # gradio probes its own local URL at startup; a system proxy must not intercept it
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",

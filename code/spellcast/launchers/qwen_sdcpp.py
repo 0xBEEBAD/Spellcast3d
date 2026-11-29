@@ -42,6 +42,12 @@ from pathlib import Path
 from typing import Any
 
 PINNED_TAG = "spellcast-perf-25d4127"
+# How the artist starts Spellcast3D again, as the hub names it on this system (paths.START_AGAIN, handed down in the
+# environment); Windows' words when the tool is started by hand.
+START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcast3d.bat")
+# What the engine's libraries need from the system besides Spellcast3D's own files.
+NEEDS_ON_THIS_SYSTEM = ("The Microsoft Visual C++ Redistributable or the NVIDIA driver" if os.name == "nt"
+                        else "NVIDIA's driver")
 PINNED_COMMIT = "25d412700bd616e4a9118abe6c5b42498de038f4"       # sd_commit() answers its first 7 characters
 DLL_NAME = "stable-diffusion.dll"
 CUDA_DLLS = ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")
@@ -509,12 +515,12 @@ def describe_failure(exc: BaseException) -> str:
     """Plain English for a load() / check_layout() failure."""
     if isinstance(exc, LayoutError):
         return ("Qwen-Image's runtime (stable-diffusion.cpp in code\\venvs\\qwen\\sdcpp) is not the version this "
-                f"Spellcast3D was made for ({PINNED_TAG}): {exc}. Close Spellcast3D and double-click "
-                "run-spellcast3d.bat again to repair it.")
+                f"Spellcast3D was made for ({PINNED_TAG}): {exc}. Close Spellcast3D and {START_AGAIN} again to "
+                "repair it.")
     if isinstance(exc, OSError):
         return ("Qwen-Image's runtime (stable-diffusion.cpp in code\\venvs\\qwen\\sdcpp) could not be loaded "
-                f"({exc}). The Microsoft Visual C++ Redistributable or the NVIDIA driver may be missing. Close "
-                "Spellcast3D and double-click run-spellcast3d.bat again to repair it.")
+                f"({exc}). {NEEDS_ON_THIS_SYSTEM} may be missing. Close "
+                f"Spellcast3D and {START_AGAIN} again to repair it.")
     return f"Qwen-Image's runtime could not be checked ({type(exc).__name__}: {exc})."
 
 

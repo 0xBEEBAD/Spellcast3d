@@ -426,3 +426,12 @@ def test_the_scripts_are_valid_bash() -> None:
     for name in SCRIPTS:
         done = subprocess.run([bash, "-n", str(ROOT / name)], capture_output=True, text=True)
         assert done.returncode == 0, f"{name}: {done.stderr}"
+
+
+def test_a_tools_messages_name_the_start_script_as_the_hub_does() -> None:
+    """The hub hands its words down in the tool's environment; a tool started by hand says Windows' words."""
+    assert paths.clean_env()["SPELLCAST_START_AGAIN"] == paths.START_AGAIN
+    for launcher in ("lato2_server.py", "pixal3d_server.py", "qwen_sdcpp.py", "triflow_server.py"):
+        source = (paths.LAUNCHERS / launcher).read_text(encoding="utf-8")
+        assert 'START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcast3d.bat")' in source
+        assert source.count("run-spellcast3d.bat") == 1, f"{launcher} names the Windows script in a message"
