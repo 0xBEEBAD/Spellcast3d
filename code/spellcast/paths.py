@@ -58,9 +58,10 @@ PACKAGE: Path = CODE / "spellcast"
 
 PORTABLE_PYTHON_DIR: Path = TOOLS / "python"
 PORTABLE_PYTHON: Path = PORTABLE_PYTHON_DIR / "python.exe" if os.name == "nt" else PORTABLE_PYTHON_DIR / "bin" / "python3"
-# The scripts an artist starts, as messages name them.
+# The scripts an artist starts, as messages name them, and how one is started.
 LAUNCHER = "run-spellcast3d.bat" if os.name == "nt" else "run-spellcast3d.sh"
 UPDATER = "update.bat" if os.name == "nt" else "update.sh"
+START_AGAIN = f"double-click {LAUNCHER}" if os.name == "nt" else f"run {LAUNCHER}"
 PORTABLE_GIT_DIR: Path = TOOLS / "git"
 PORTABLE_GIT: Path = PORTABLE_GIT_DIR / "cmd" / "git.exe"
 

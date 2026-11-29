@@ -824,7 +824,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         """Run the installer again (after a failed download, say): it installs only what is missing."""
         if hub.install is None:
             raise ToolError("Spellcast3D was started without its installer. Close it and start it with "
-                            "run-spellcast3d.bat to install what is missing.")
+                            f"{paths.LAUNCHER} to install what is missing.")
         hub.install.restart()
         return hub.install.snapshot()
 
@@ -835,7 +835,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         wait while it measures (procman.install_wait). 409 while the installer runs."""
         if hub.install is None:
             raise ToolError("Spellcast3D was started without its installer, which does the measuring. Close it and "
-                            "start it with run-spellcast3d.bat.")
+                            f"start it with {paths.LAUNCHER}.")
         from .install.components import drop_pixal3d_calibration
 
         hub.install.restart()       # (409 first, before the record goes, while an installer already runs)

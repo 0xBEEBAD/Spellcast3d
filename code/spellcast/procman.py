@@ -442,7 +442,7 @@ def _not_installed(tp: ToolProcess, reason: str) -> str:
     if reason.endswith("."):
         return f"{tp.name} is not installed. {reason}"
     return (f"{tp.name} is not installed" + (f" ({reason})" if reason else "") +
-            ". Close Spellcast3D and double-click run-spellcast3d.bat again to finish the installation.")
+            f". Close Spellcast3D and {paths.START_AGAIN} again to finish the installation.")
 
 
 _EXIT_CODE_MEANINGS = {
@@ -834,7 +834,7 @@ class ProcessManager:
         except Exception as e:
             log.exception("Starting %s failed", tp.tool_id)
             self._fail(tp, f"{tp.name} could not be started: {e}. If this keeps happening, close Spellcast3D "
-                           f"and run run-spellcast3d.bat again to repair the installation.")
+                           f"and run {paths.LAUNCHER} again to repair the installation.")
 
     async def _install_settled(self, tp: ToolProcess) -> None:
         """Wait until the background installer has said what it installs (a tool must not start while its
@@ -875,7 +875,7 @@ class ProcessManager:
         except OSError as e:
             log_file.close()
             raise ToolError(f"{tp.name} could not be started ({e}). Close Spellcast3D and run "
-                            f"run-spellcast3d.bat again to repair the installation.", 503) from e
+                            f"{paths.LAUNCHER} again to repair the installation.", 503) from e
         assert proc.stdout is not None
         tp.proc, tp.port, tp.gpu_claimed = proc, port, False
         _OutputPump(tp, proc.stdout, log_file).start()

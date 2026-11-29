@@ -688,7 +688,7 @@ export async function toggleTool(tool) {
   if (st.state === 'not_installed' || st.state === 'unsupported' || st.supported === false || st.installed === false) {
     await confirmDialog({
       title: `${name} can't start`,
-      message: st.reason || st.message || `${name} is not installed. Close Spellcast3D and run run-spellcast3d.bat again to finish the installation.`,
+      message: st.reason || st.message || `${name} is not installed. Close Spellcast3D and start it again to finish the installation.`,
       ok: 'OK', cancel: null,
     });
     return false;

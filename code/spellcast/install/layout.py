@@ -20,12 +20,15 @@ from .. import paths
 # What the repository puts into the folder an artist opens (the tracked entries of its root that they use).
 SHOWN: tuple[str, ...] = ("code", "models", "run-browser", "tools",
                           "HOW TO USE - INSTRUCTIONS.txt", "README - LICENSE.txt")
-# What a release's working tree leaves out, repo-relative (a folder ends with "/"): the tests, git's own files, and
-# what is written for GitHub's pages and for developers (the licence's text is in code/LICENSE too). Still in git,
+# What a release's working tree leaves out, repo-relative (a folder ends with "/"): the tests, git's own files,
+# what is written for GitHub's pages and for developers (the licence's text is in code/LICENSE too), and Linux'
+# scripts (a release's folder is Windows'; Linux runs from a plain git clone, which has every file). Still in git,
 # so an update never trips on them. Every tracked entry of the root is named here or in SHOWN.
 LEAVES_OUT: tuple[str, ...] = ("code/tests/", ".gitattributes", ".gitignore", ".gitmodules",
                                "DEVELOPERS.md", "LICENSE", "README.md", "prepare_release.py",
-                               "spellcast_yt_video_demo_banner.jpg", "spellcast3d-stage-by-stage.gif")
+                               "spellcast_yt_video_demo_banner.jpg", "spellcast3d-stage-by-stage.gif",
+                               "run-browser/run-spellcast3d.sh", "tools/environment.sh",
+                               "tools/spellcast-internal.sh", "tools/update.sh")
 SPARSE_PATTERNS: tuple[str, ...] = ("/*", *(f"!/{entry}" for entry in LEAVES_OUT))      # git sparse-checkout --no-cone
 
 

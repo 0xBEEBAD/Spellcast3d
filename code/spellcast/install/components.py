@@ -57,13 +57,18 @@ CU126 = TorchBuild("https://download.pytorch.org/whl/cu126", ("torch==2.8.0+cu12
 CU126_BELOW = 7.0       # compute capability
 
 
+def linux_torch_build(compute_cap: float | None) -> TorchBuild:
+    """Linux' PyTorch build for a card of that compute capability (None: no card found)."""
+    return CU126 if compute_cap is not None and compute_cap < CU126_BELOW else CU128
+
+
 @functools.cache
 def torch_build() -> TorchBuild:
     """The PyTorch build this PC's tools get (Linux asks the card, once a process)."""
     if os.name == "nt":
         return CU128
     card = _card()
-    return CU126 if card is not None and card.compute_cap < CU126_BELOW else CU128
+    return linux_torch_build(card.compute_cap if card is not None else None)
 
 
 def cuda_over(ctx: Ctx, venv_id: str, title: str) -> None:
@@ -77,19 +82,27 @@ def cuda_over(ctx: Ctx, venv_id: str, title: str) -> None:
 # Packages that exist for Windows alone: a requirements file is installed without them elsewhere (a Linux PyTorch
 # brings its own triton).
 WINDOWS_ONLY = ("triton-windows", "pyreadline3")
+# ... and what a requirement brings along only off Windows, pinned like everything else: {what asks for it: its pin}.
+ELSEWHERE_ALSO = {"uvicorn[standard]": "uvloop==0.23.0"}
 
 
 def _windows_only(requirement: str) -> bool:
     return _package_key(re.split(r"[=<>!~\[; ]", requirement.strip(), maxsplit=1)[0]) in WINDOWS_ONLY
 
 
+def requirements_elsewhere(lines: list[str]) -> list[str]:
+    """A requirements file's lines as a system other than Windows installs them: without WINDOWS_ONLY's, with
+    ELSEWHERE_ALSO's pins."""
+    kept = [line for line in lines if line.lstrip().startswith("#") or not _windows_only(line)]
+    return kept + [pin for asks, pin in ELSEWHERE_ALSO.items() if any(line.startswith(asks) for line in kept)]
+
+
 def requirements_here(ctx: Ctx, file: Path) -> Path:
     """A requirements (or constraints) file as this system installs it: the file itself on Windows, elsewhere a copy
-    in code/tmp without WINDOWS_ONLY's lines."""
+    in code/tmp (requirements_elsewhere)."""
     if os.name == "nt" or not file.is_file():
         return file
-    kept = [line for line in file.read_text(encoding="utf-8").splitlines()
-            if line.lstrip().startswith("#") or not _windows_only(line)]
+    kept = requirements_elsewhere(file.read_text(encoding="utf-8").splitlines())
     here = paths.INSTALL_TMP / file.name
     if not ctx.dry_run:
         here.parent.mkdir(parents=True, exist_ok=True)
