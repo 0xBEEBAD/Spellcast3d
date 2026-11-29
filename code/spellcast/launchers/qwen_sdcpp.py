@@ -53,8 +53,9 @@ DLL_NAME = "stable-diffusion.dll"
 CUDA_DLLS = ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")
 GGML_DLLS = ("ggml.dll", "ggml-base.dll", "ggml-cuda.dll")
 if os.name != "nt":
-    # A Linux build of the same engine (a test pod, code/devtools/pod): its shared objects in the sdcpp folder; the
-    # CUDA runtime and cuBLAS come from the library path (PyTorch's copies there), not from that folder.
+    # The Linux build of the same engine: its shared objects in the sdcpp folder. The CUDA runtime and cuBLAS are
+    # found through the library path (the installer links NVIDIA's pip packages' copies beside the engine and the
+    # hub puts that folder on the path), so they are not among the files checked here.
     DLL_NAME = "libstable-diffusion.so"
     CUDA_DLLS = ()
     GGML_DLLS = ("libggml.so", "libggml-base.so", "libggml-cuda.so")

@@ -153,8 +153,33 @@ SDCPP_WINDOWS = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zi
                     "vcruntime140.dll": 124_544,
                     "vcruntime140_1.dll": 49_792,
                 })
-# LINUX-ENGINE-PIN (written from the built zip's own listing)
-SDCPP_LINUX = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-linux-cuda12-x64.zip", 0, "", {})
+SDCPP_LINUX = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-linux-cuda12-x64.zip", 358_157_369,
+                      "4a145942b5bf05e97ebc59d4995dc9ec392efb27903c82dd7a3f95b2dfccba78", {
+                    "SPELLCAST-BUILD.txt": 1_090,
+                    "ggml.txt": 1_078,
+                    "libggml-base.so": 932_856,
+                    "libggml-cpu-alderlake.so": 1_134_112,
+                    "libggml-cpu-cannonlake.so": 1_199_752,
+                    "libggml-cpu-cascadelake.so": 1_191_560,
+                    "libggml-cpu-cooperlake.so": 1_191_560,
+                    "libggml-cpu-haswell.so": 1_138_208,
+                    "libggml-cpu-icelake.so": 1_191_560,
+                    "libggml-cpu-ivybridge.so": 1_080_680,
+                    "libggml-cpu-piledriver.so": 1_080_680,
+                    "libggml-cpu-sandybridge.so": 1_088_872,
+                    "libggml-cpu-sapphirerapids.so": 1_457_944,
+                    "libggml-cpu-skylakex.so": 1_199_752,
+                    "libggml-cpu-sse42.so": 1_006_824,
+                    "libggml-cpu-x64.so": 1_002_904,
+                    "libggml-cpu-zen4.so": 1_191_560,
+                    "libggml-cuda.so": 358_855_400,
+                    "libggml.so": 55_184,
+                    "libstable-diffusion.so": 39_918_816,
+                    "sageattention.txt": 11_357,
+                    "sd-cli": 1_323_208,
+                    "sd-server": 1_921_520,
+                    "stable-diffusion.cpp.txt": 1_062,
+                })
 SDCPP = SDCPP_WINDOWS if WINDOWS else SDCPP_LINUX
 CUDART_WINDOWS = Archive(OFFICIAL, "cudart-sd-bin-win-cu12-x64.zip", 563_452_046,
                          "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", {
