@@ -18,7 +18,7 @@ import {
   afterMove, boxFile, boxHeading, busyLayer, discordCorner, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine, gateOpen,
   jobState, rowAction, statsBlock, thumbUrl, toolGate,
 } from './common.js';
-import { bakeFresh, highPoly, omniChosen, omniOwn, omniTextured, omnitextureUsed } from './rules.js';
+import { bakeFresh, highPoly, omniChosen, omniOwn, omniTextured, omnitextureUsed, retopoSkipped } from './rules.js';
 import { createPaintBar } from './paintbar.js';
 import { DEFAULT_VIEW, exportButtons, modelPane, rememberWireframe, toastSaved, wireframeOn } from './preview.js';
 
@@ -77,7 +77,12 @@ const STALE = 'Retopo, 3D model or Omni-Texture changed: bake again';
 const awaitsOmniTexture = (p) => omniChosen(p) && !omniTextured(p);
 
 /** Why this prop can't be baked yet, or ''. */
+// A prop whose retopology the artist skipped (rules.retopoSkipped): nothing to bake.
+const SKIPPED = 'Skipped: its retopology is skipped (its boxes in Retopo are empty), so it is not baked. Export all '
+  + 'saves its detailed model.';
+
 function notReady(p) {
+  if (retopoSkipped(p)) return SKIPPED;
   if (!p.mesh?.glb) return 'This prop has no 3D model yet.';
   if (!p.retopo?.obj) return 'This prop has no clean mesh yet: retopologize it first.';
   if (p.retopo.stats?.has_uv === false) return 'The clean mesh has no UVs. Retopologize it again, then bake.';
@@ -356,6 +361,7 @@ function buildEmpty() {
 function status(prop) {
   const job = jobState('projection', prop);
   if (job) return job;
+  if (retopoSkipped(prop)) return { state: 'skipped', message: SKIPPED };
   if (prop.projection?.glb) {
     return bakeFresh(prop) ? { state: 'done', message: 'Has its baked textures' } : { state: 'stale', message: STALE };
   }

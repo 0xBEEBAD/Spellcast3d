@@ -121,6 +121,7 @@ def test_a_job_takes_the_painted_props_that_ask_for_more_detail_through_the_pass
         projects.OMNITEXTURE_DETAILS[1:])
     assert projects.check_omnitexture_settings({"detail": "upscaled"}) == {"detail": "upscaled"}
     assert projects.check_omnitexture_settings({"detail_boldness": 0.5}) == {"detail_boldness": 0.5}
+    assert projects.check_omnitexture_settings({"detail_boldness": 0.8}) == {"detail_boldness": 0.5}, "50 % at most"
     for wrong in (1.5, -0.1, "0.5", True, None):
         with pytest.raises(projects.ProjectError, match="boldness"):
             projects.check_omnitexture_settings({"detail_boldness": wrong})
@@ -198,9 +199,9 @@ def test_each_props_pictures_are_made_larger_with_its_own_boldness(tmp_path: Pat
     plain, bolder = _item(tmp_path, "a"), _item(tmp_path, "b")
     bolder.params["detail_boldness"] = 0.75
     made.run([plain, bolder])
-    assert made.bold == [0.0, 0.0, 0.75, 0.75], "two pictures a prop"
-    assert [omnitexture.detail_boldness(p) for p in (None, {}, {"detail_boldness": 2}, {"detail_boldness": "1"})] \
-        == [0.0, 0.0, 1.0, 0.0]
+    assert made.bold == [0.25, 0.25, 0.5, 0.5], "two pictures a prop: 25 % unless set, 50 % at most"
+    assert [omnitexture.detail_boldness(p) for p in (None, {}, {"detail_boldness": 0}, {"detail_boldness": 2},
+                                                     {"detail_boldness": "1"})] == [0.25, 0.25, 0.0, 0.5, 0.25]
 
 
 def test_a_prop_the_pass_cannot_improve_keeps_its_result_and_the_others_go_on(

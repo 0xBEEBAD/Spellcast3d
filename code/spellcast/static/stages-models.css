@@ -109,9 +109,20 @@
 .mk-lens .range::-webkit-slider-thumb { width: 14px; height: 14px; margin-top: -4px; }
 /* The panel's "Faster image generation": apart from what is above it, by the panel's own gap once more. */
 .ot-faster { margin-top: 16px; }
-/* The panel's Detail (Original | Upscaled | Detailed, each with its word under it: the Images stage's .sv-model). */
-.ot-detail { margin-top: 16px; }
+/* The settings the next painting takes, apart from the result above them under a heading of their own. */
+.ot-general { margin-top: 40px; display: flex; flex-direction: column; gap: 6px; }
+.ot-general[hidden] { display: none; }
+.ot-general-title { font-size: 14px; font-weight: 650; color: var(--text); }
+.ot-general .ot-fade-label { min-width: 64px; }
+/* The panel's Detail (Original | Upscaled | Detailed, each with its word under it: the Images stage's .sv-model),
+   its name on its left as Boldness has it under it. */
+.ot-detail { margin-top: 10px; }
 .ot-detail[hidden] { display: none; }
+.ot-setting { display: flex; align-items: center; gap: 10px; }
+.ot-setting > .sv-model { flex: 1; min-width: 0; }
+/* The Detail row of the result's numbers: the switch between it and the result as painted. */
+.ot-detail-switch { gap: 8px; }
+.ot-detail-switch .switch-title { font-weight: inherit; }
 /* The panel's foot as "Render Masked": the mask's words above it (their label and field as the Images stage's
    Smart Mask box has them: .mk-ask-label, .mk-ask-input), "No Facets" on its left (maskbar.js side). */
 .ot-mask-words { display: flex; flex-direction: column; gap: 6px; }

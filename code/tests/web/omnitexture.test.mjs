@@ -1148,21 +1148,30 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   });
   stage.update();
   assert.equal(row(), 'Upscaled, 42 s more');
-  // Under it while it is "Detailed": how boldly SeedVR2 redraws, the prop's own too, in quarters.
+  // Under it while it is "Detailed": how boldly SeedVR2 redraws, the prop's own too: 0 .. 50 %, 25 % unless set.
   const [boldRow] = box.byClass('ot-fade');
   const [slider] = boldRow.all((e) => e.tagName === 'INPUT');
   assert.equal(boldRow.hidden, true, 'nothing to set for Upscaled');
   store.status.omnitexture_details[2].ready = true;
   store.project.props[0].omnitexture.settings.detail = 'detailed';
   stage.update();
-  assert.deepEqual([boldRow.hidden, slider.value, boldRow.textContent], [false, 0, 'Boldness0 %']);
-  slider.value = 75;
+  assert.deepEqual([boldRow.hidden, slider.value, slider.getAttribute('max'), boldRow.textContent],
+    [false, 25, '50', 'Boldness25 %']);
+  slider.value = 50;
   slider.fire('input');
-  assert.equal(boldRow.textContent, 'Boldness75 %');
+  assert.equal(boldRow.textContent, 'Boldness50 %');
   slider.fire('change');
-  assert.equal(store.project.props[0].omnitexture.settings.detail_boldness, 0.75);
+  assert.equal(store.project.props[0].omnitexture.settings.detail_boldness, 0.5);
   stage.update();
-  assert.equal(slider.value, 75);
+  assert.equal(slider.value, 50);
+  store.project.props[0].omnitexture.settings.detail_boldness = 1;     // (an older page's 100 %)
+  stage.update();
+  assert.equal(slider.value, 50, 'no bolder than 50 %');
+  // Under a heading of their own, apart from the result: the settings the next painting takes.
+  const [general] = stage.host.byClass('ot-general');
+  assert.ok(general.textContent.startsWith('General Render SettingsUsed the next time props are painted'));
+  assert.ok(general.byClass('ot-detail')[0] === box && general.byClass('ot-faster').length === 1);
+  assert.doesNotMatch(general.textContent, /Ctrl\+Z/);
   // A prop that is not chosen is not painted: nothing to set.
   store.project.props[0].omnitexture.settings.chosen = false;
   stage.update();
@@ -1171,28 +1180,50 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   OMNI.unmount();
 });
 
-test('a result a job made from its views made larger is Ctrl+Z\'s, although no model showed while the job ran: Ctrl+Z shows the result as painted, Ctrl+Y the larger one again', async () => {
+test('a result with its Detail has a switch in its Detail row to show it as painted; Ctrl+Z and Ctrl+Y do not go between them', async () => {
   const larger = 'omnitexture/ot_002/omnitexture.glb';
   const made = (glb) => {
     const p = prop(glb, [RESULT, larger]);
     p.omnitexture.repaints = [];
     p.omnitexture.bases = [{ glb: larger, detail: 'upscaled', views: [] }];
+    p.omnitexture.stats = { detail_seconds: 42 };
     return p;
   };
   const stage = await mount([made(larger)]);
   stage.release();
   hub.answer = (path, body) => ({ prop: (store.project.props[0] = made(body.glb)) });
+  const detailRow = () => {
+    const cells = stage.host.byClass('sv-stats')[0].children;
+    return cells[cells.findIndex((cell) => cell.tagName === 'DT' && cell.textContent === 'Detail') + 1];
+  };
+  const switchOf = () => detailRow().all((e) => e.tagName === 'INPUT')[0];
+  assert.deepEqual([detailRow().textContent, switchOf().checked], ['Upscaled, 42 s more', true]);
+  hub.calls = [];
   keyDown('z', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(changes(), [], 'Ctrl+Z leaves the Detail on');
+  switchOf().checked = false;
+  switchOf().fire('change');
   await settle();
   assert.deepEqual([changes().at(-1), hub.asked], [`POST ${API}/omnitexture/step`, { glb: RESULT }]);
   stage.update();
   await settle();
   assert.ok(viewer.shown.at(-1).includes('ot_001'), 'the result as Qwen-Image painted it');
+  assert.deepEqual([detailRow().textContent, !!switchOf().checked], ['Upscaled: off', false]);
+  hub.calls = [];
   keyDown('y', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(changes(), [], 'nor Ctrl+Y the Detail');
+  switchOf().checked = true;
+  switchOf().fire('change');
   await settle();
   assert.deepEqual([changes().at(-1), hub.asked], [`POST ${API}/omnitexture/step`, { glb: larger }]);
   stage.update();
   await settle();
+  hub.calls = [];
+  keyDown('z', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(changes(), [], 'switched on again: still none of Ctrl+Z\'s');
   OMNI.unmount();
   // A result composed again without larger pictures (a view taken off on another visit) stays as before: not this
   // visit's change, so Ctrl+Z leaves it.

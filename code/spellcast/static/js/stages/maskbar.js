@@ -385,7 +385,7 @@ export function createMaskBar({ busy: stageBusy = () => false, changed: told = (
       return true;
     }
     const s = bar.session();
-    if (after == null || (s && diverged.has(s))) return false;
+    if (after == null || (s && diverged.has(s)) || after === binding.pair?.larger) return false;
     step(after, true);
     return true;
   }
@@ -407,12 +407,12 @@ export function createMaskBar({ busy: stageBusy = () => false, changed: told = (
     seen = binding.viewer;
     aim();
     // A step seen for the first time after the one before it (a repaint, a picture taken off): the newest change
-    // on the page, so Ctrl+Z takes it back first. So is a result whose views a job made larger after painting it
-    // (omnitexture.js `enlarged`): the job showed no model on its way, so the step before was never seen.
+    // on the page, so Ctrl+Z takes it back first. Not a result's Detail (omnitexture.js `pair`): the panel's switch
+    // shows it or the result as painted.
     const shown = key(stepShown());
     const prop = `${binding.project}/${binding.propId}`;
     const { before } = around();
-    if (before && (lastShown.get(prop) === before || binding.enlarged) && !stamps.has(shown)) {
+    if (before && lastShown.get(prop) === before && binding.pair?.larger !== stepShown() && !stamps.has(shown)) {
       stamps.set(shown, undoStamp());
     }
     lastShown.set(prop, stepShown());

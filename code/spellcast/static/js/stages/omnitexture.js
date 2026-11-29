@@ -34,7 +34,7 @@ import {
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  TAKEN_OFF, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniOwn, omniRepaints, omniStatus, omniTakeOff,
+  OMNI_BOLDNESS, TAKEN_OFF, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniOwn, omniRepaints, omniStatus, omniTakeOff,
   omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
@@ -88,12 +88,15 @@ const DETAILS = [
       + 'more per prop.',
   },
 ];
-const DETAIL_HINT = 'For this prop, from the next time it is painted. Ctrl+Z shows it as Qwen-Image painted it.';
+// Over the settings the next painting takes: they change nothing of the model shown.
+const GENERAL = 'General Render Settings';
+const GENERAL_HINT = 'Used the next time props are painted: the model shown stays as it is.';
+// The result's Detail row: its switch shows the result as painted, or with its Detail.
+const DETAIL_SWITCH = 'Switch between the result with its Detail and as it was painted, before the Detail';
 const DETAIL_COMING = 'Its network is not on this PC yet: Spellcast3D downloads it at its next start.';
-// Under the Detail while it is "Detailed": how freely SeedVR2 redraws (the prop's detail_boldness, in quarters).
+// Under the Detail while it is "Detailed": how freely SeedVR2 redraws (the prop's detail_boldness, 0 .. 50 %).
 const BOLD = 'How freely SeedVR2 redraws the views. At 0 it keeps closest to what was painted. Higher, it is given a '
-  + 'smaller picture to draw from and invents more: new plates, rivets and wear on hard surfaces; near 100 % it also '
-  + 'redraws faces a little (a mouth, the eyes). It takes no longer.';
+  + 'smaller picture to draw from and invents more: new plates, rivets and wear on hard surfaces. It takes no longer.';
 // What the window of a view's inputs calls the picture the Detail pass made of it (the prop's result was made so).
 const LARGER = {
   upscaled: 'Made twice as large by the upscaler (“Upscaled”): what went onto the model',
@@ -548,8 +551,8 @@ function buildProp(prop) {
     mask.bind({
       viewer, project: projectId(), propId: id, glb: step || model, step: off ? TAKEN_OFF : null,
       steps: step || off ? p.omnitexture.steps || [] : [],
-      // (the result shown is the one a job composed from its views made larger: that step is Ctrl+Z's, seen or not)
-      enlarged: !!step && (p.omnitexture.bases || []).some((b) => b?.glb === step && b.detail),
+      // (a result and the same with its Detail: the panel's switch goes between them, Ctrl+Z does not)
+      pair: step ? omniDetailPair(p.omnitexture) : null,
       select: (mode) => pane.maps.select(mode, true), begin: step ? null : begin,
     });
   }
@@ -757,12 +760,13 @@ function buildProp(prop) {
   });
   detail.setAttribute('aria-label', 'Detail');
   const bold = h('input', {
-    type: 'range', class: 'range', min: 0, max: 100, step: 25, value: 0, title: BOLD, 'aria-label': 'Boldness',
+    type: 'range', class: 'range', min: 0, max: Math.round(OMNI_BOLDNESS.most * 100), step: 5,
+    value: Math.round(OMNI_BOLDNESS.unset * 100), title: BOLD, 'aria-label': 'Boldness',
   });
   const boldValue = h('span', { class: 'ot-fade-value' });
   const showBold = () => {
     boldValue.textContent = `${bold.value} %`;
-    bold.style.setProperty('--fill', `${bold.value}%`);
+    bold.style.setProperty('--fill', `${(100 * bold.value) / bold.max}%`);
   };
   bold.addEventListener('input', showBold);
   bold.addEventListener('change', () => queueSettings(id, 'omnitexture', { detail_boldness: bold.value / 100 }));
@@ -770,7 +774,12 @@ function buildProp(prop) {
   const boldRow = h('div', { class: 'ot-fade', hidden: true, title: BOLD },
     h('span', { class: 'ot-fade-label' }, 'Boldness'), bold, boldValue);
   const detailBox = h('div', { class: 'ot-detail' },
-    field('Detail', h('div', null, h('div', { class: 'sv-model' }, detail), boldRow), DETAIL_HINT));
+    h('div', { class: 'ot-setting' }, h('span', { class: 'ot-fade-label' }, 'Detail'), h('div', { class: 'sv-model' }, detail)),
+    boldRow);
+  // The settings the next painting takes, under a heading of their own: the artist reads them as those of the model
+  // shown otherwise, and is surprised when it does not change.
+  const general = h('div', { class: 'ot-general' },
+    h('div', { class: 'ot-general-title' }, GENERAL), h('div', { class: 'hint' }, GENERAL_HINT), detailBox, fasterBox);
   /** The choice as the prop has it; a kind the hub cannot make is dimmed and says why. */
   function syncDetail(p) {
     const asked = omniDetailAsked(p);
@@ -786,7 +795,7 @@ function buildProp(prop) {
     }
   }
   const sidePanel = h('div', { class: 'sv-side' },
-    h('div', { class: 'sv-side-scroll' }, heading, stats, picturesBox, detailBox, fasterBox), foot);
+    h('div', { class: 'sv-side-scroll' }, heading, stats, picturesBox, general), foot);
   const el = h('div', { class: 'sv sv-omnitexture' }, media, sidePanel);
 
   let shownViews = null;
@@ -851,11 +860,42 @@ function buildProp(prop) {
     syncFade();
   }
 
-  /** The Detail the result shown was made with, and the time that took; nothing for one as painted. */
+  /**
+   * The Detail the result shown was made with, and the time that took; nothing for one as painted - but a switch
+   * with it when the same result as painted is the step before (omniDetailPair), to show either.
+   */
   function detailMade(block, st) {
-    const made = DETAILS.find((d) => d.value === omniDetailMade(block));
+    const pair = omniDetailPair(block);
+    const made = DETAILS.find((d) => d.value === (pair?.kind || omniDetailMade(block)));
     if (!made) return null;
-    return typeof st.detail_seconds === 'number' ? `${made.name}, ${duration(st.detail_seconds)} more` : made.name;
+    const words = typeof st.detail_seconds === 'number' ? `${made.name}, ${duration(st.detail_seconds)} more` : made.name;
+    if (!pair) return words;
+    const input = h('input', {
+      type: 'checkbox', checked: pair.on, disabled: switching || !!jobFor('omnitexture', id) || !canRun(),
+      'aria-label': DETAIL_SWITCH,
+    });
+    input.addEventListener('change', () => showStep(input.checked ? pair.larger : pair.painted));
+    return h('label', { class: 'switch ot-detail-switch', title: DETAIL_SWITCH }, input,
+      h('span', { class: 'switch-track' }, h('span', { class: 'switch-thumb' })),
+      h('span', { class: 'switch-title' }, pair.on ? words : `${made.name}: off`));
+  }
+
+  let switching = false;    // the Detail switch's step is on its way
+  /** The prop shows another of its steps (the Detail switch). */
+  async function showStep(glb) {
+    if (switching) return;
+    switching = true;
+    const project = projectId();
+    try {
+      await mask.settle();
+      const prop = await api('POST', `${propApi(project, id)}/omnitexture/step`, { glb });
+      if (projectId() === project) replaceProp(prop);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      switching = false;
+      renderResult(cur());
+    }
   }
 
   /** A painted view's picture (its tile takes the clicks): pointed at, the model shows the view alone. */
@@ -896,6 +936,7 @@ function buildProp(prop) {
     detailBox.hidden = !chosen || !canRun();
     syncDetail(p);
     fasterBox.hidden = !faster.applies();
+    general.hidden = detailBox.hidden && fasterBox.hidden;
     faster.sync();
   }
 

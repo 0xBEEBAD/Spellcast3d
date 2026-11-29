@@ -523,9 +523,12 @@ def detail_asked(params: Mapping[str, Any] | None) -> str | None:
 
 
 def detail_boldness(params: Mapping[str, Any] | None) -> float:
-    """How freely the "detailed" kind redraws a prop's views: its settings' detail_boldness, 0 .. 1 (0 unless set)."""
+    """How freely the "detailed" kind redraws a prop's views: its settings' detail_boldness, 0 ..
+    projects.OMNITEXTURE_BOLDEST (projects.OMNITEXTURE_BOLDNESS unless set)."""
     bold = (params or {}).get("detail_boldness")
-    return min(1.0, max(0.0, float(bold))) if isinstance(bold, (int, float)) and not isinstance(bold, bool) else 0.0
+    if not isinstance(bold, (int, float)) or isinstance(bold, bool):
+        return projects.OMNITEXTURE_BOLDNESS
+    return min(projects.OMNITEXTURE_BOLDEST, max(0.0, float(bold)))
 
 
 def view_count(params: Mapping[str, Any] | None) -> int:

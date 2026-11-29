@@ -28,9 +28,15 @@ import {
 } from './common.js';
 import { modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
-  RETOPO_SIZES, planCount, planSummary, retopoFresh, retopoMethod, retopoMissing, retopoPlan, retopoReady,
-  retopoSizeName, retopoSizes, retopoSwitched, retopoUsed, retopoVariant, retopoVertices, tileable,
+  RETOPO_SIZES, planCount, planSummary, retopoBoxes, retopoFresh, retopoMethod, retopoMissing, retopoPlan, retopoReady,
+  retopoSizeName, retopoSizes, retopoSkipped, retopoSwitched, retopoUsed, retopoVariant, retopoVertices, tileable,
 } from './rules.js';
+
+// A prop whose boxes on its tile are all empty: the artist skips its retopology (rules.retopoSkipped).
+const SKIPPED = 'Skipped: no clean mesh, no bake - Export all saves its detailed model';
+const SKIPPED_NOTE = 'Its boxes on its tile on the left are empty, so its retopology is skipped: no clean mesh is made, '
+  + 'Projection leaves it out, and Export all saves its detailed model. Type how many thousand vertices a clean mesh '
+  + 'gets in one of them to make one.';
 
 // The methods, in the picker's order: TriFlow, the one a prop starts with, first. Their hints say what each
 // is like (on hover).
@@ -481,8 +487,7 @@ function buildProp(prop) {
   const madeNote = h('div', { class: 'sv-warning', hidden: true }, icon('alert'), h('span'));
   const infoNote = h('p', { class: 'hint rt-info', hidden: true });   // what the tool says about a result, no alarm
   const changedNote = h('p', { class: 'hint rt-changed', hidden: true }, 'Settings changed: make it again to use them.');
-  const sizesNote = h('p', { class: 'hint rt-sizes', hidden: true },
-    'Type how many thousand vertices its clean meshes get in the boxes on its tile on the left.');
+  const sizesNote = h('p', { class: 'hint rt-sizes', hidden: true }, SKIPPED_NOTE);
 
   let starting = false;    // until the job is queued: a double click must not queue it twice
   const makeLabel = h('span');
@@ -803,6 +808,7 @@ function buildEmpty() {
 function status(prop) {
   const job = jobState('retopo', prop);
   if (job) return job;
+  if (retopoSkipped(prop)) return { state: 'skipped', message: SKIPPED };
   const method = retopoMethod(prop);
   if (prop.retopo?.obj && !retopoFresh(prop)) {
     if (madeWith(prop) !== method && !prop.retopo.stale && (!prop.retopo.source || prop.retopo.source === prop.mesh?.glb)) {
@@ -822,7 +828,6 @@ function status(prop) {
   }
   const gate = toolGate('retopo', method);
   if (!gateOpen(gate)) return { state: 'unreachable', message: gate.text };
-  if (!retopoSizes(prop).length) return { state: 'idle', message: 'Type a size in the boxes on its picture' };
   return { state: 'idle', message: 'Not retopologized yet' };
 }
 
@@ -894,11 +899,17 @@ export default {
    * The unit is short: three boxes as wide as "12.25" and "k vertices" did not fit the tile.
    */
   tileSizes: (prop) => (prop.draft || tileable(prop) ? null
-    : { values: retopoSizes(prop), ...RETOPO_SIZES, unit: 'k verts', title: SIZES_TITLE }),
+    : { values: retopoBoxes(prop), ...RETOPO_SIZES, unit: 'k verts', title: SIZES_TITLE }),
 
-  /** What was typed in them: the prop's sizes, each once, saved like any setting. */
-  sizeTile(id, numbers) {
-    queueSettings(id, 'retopo', { sizes: [...new Set(numbers)].slice(0, RETOPO_SIZES.count) });
+  /**
+   * What was typed in them: the prop's sizes, each once, saved like any setting - and what each box holds in its
+   * place (`places`, null for an empty box), so a size typed into the second box stays there.
+   */
+  sizeTile(id, numbers, _ctx, places = null) {
+    const sizes = [...new Set(numbers)].slice(0, RETOPO_SIZES.count);
+    queueSettings(id, 'retopo', {
+      sizes, ...(places ? { size_boxes: places.slice(0, RETOPO_SIZES.count).map((v) => v ?? null) } : {}),
+    });
   },
 
   /** The tool of "Retopo All"'s first job starts as the stage opens, taking the card from a tool idling on it. */

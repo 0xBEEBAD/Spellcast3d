@@ -550,6 +550,8 @@ pre.log {
 /* The check is the one mark the artist looks for across the list: twice the size of the others. */
 .tile[data-badge="done"] .tile-badge { display: grid; width: 40px; height: 40px; background: var(--ok); color: #05281a; cursor: help; }
 .tile[data-badge="done"] .tile-badge .icon { width: 26px; height: 26px; }
+.tile[data-badge="skipped"] .tile-badge { display: grid; width: 40px; height: 40px; background: var(--warn); color: #2b1d02; }
+.tile[data-badge="skipped"] .tile-badge .icon { width: 26px; height: 26px; }
 .tile[data-badge="waiting"] .tile-badge { display: grid; background: rgba(35, 40, 52, 0.92); color: var(--text); }
 .tile[data-badge="error"] .tile-badge { display: grid; background: var(--bad); color: #fff; }
 .tile[data-badge="stale"] .tile-badge { display: block; width: 12px; height: 12px; top: 10px; right: 10px; background: var(--warn); box-shadow: 0 0 0 2px rgba(12, 14, 18, 0.55); }

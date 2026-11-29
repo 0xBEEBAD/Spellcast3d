@@ -43,7 +43,7 @@ from typing import Any
 
 from . import paths
 from .procman import kill_tree, spawn_in_job
-from .projects import VIEWPORT_FILE, ProjectError, ProjectStore, safe_name, omnitexture_used
+from .projects import VIEWPORT_FILE, ProjectError, ProjectStore, safe_name, omnitexture_used, retopo_skipped
 
 log = logging.getLogger(__name__)
 
@@ -305,7 +305,8 @@ class Exporter:
     def save_all(self, project: str) -> Saved:
         """Every prop's best result, each prop in its own folder: the bake (GLB, FBX, OBJ + MTL + maps), else
         the retopo OBJ, else the 3D model (GLB, FBX, OBJ; its Omni-Texture instead while that is used:
-        projects.omnitexture_used). A prop with a picture only has nothing to save. A
+        projects.omnitexture_used) - always the latter for a prop whose retopology is skipped
+        (projects.retopo_skipped). A prop with a picture only has nothing to save. A
         prop whose FBX or OBJ cannot be made keeps what could be saved, and a warning says why."""
         data = self.store.get_project(project)
         stems = file_stems(data["props"])
@@ -317,13 +318,14 @@ class Exporter:
             stem, before = stems[prop["id"]], len(saved.files)
             saved.into = folder / stem
             try:
+                skipped = retopo_skipped(prop)
                 try:
-                    baked = self.store.projection_files(project, prop)
+                    baked = None if skipped else self.store.projection_files(project, prop)
                 except ProjectError:
                     baked = None
                 if baked is not None:
                     self._save_bake(project, prop, baked, stem, EXPORT_FORMATS, saved)
-                elif (low := self.store.result_file(project, prop, "retopo", "obj")) is not None:
+                elif not skipped and (low := self.store.result_file(project, prop, "retopo", "obj")) is not None:
                     self._write(saved, f"{stem}_retopo.obj", lambda tmp: _copy_obj(low, tmp, None, prop.get("placement")))
                 elif omnitexture_used(prop) and (high := self.store.result_file(
                         project, prop, "omnitexture", "glb")) is not None:

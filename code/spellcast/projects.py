@@ -348,6 +348,23 @@ def check_retopo_sizes(value: Any) -> list[int | float]:
     return list(dict.fromkeys(sizes))
 
 
+def check_size_boxes(value: Any) -> list[int | float | None]:
+    """retopo.settings.size_boxes checked: what each box on the prop's tile holds, in its place (None: empty), so a
+    size typed into the second box stays there; `sizes` is what they ask for. ProjectError (400)."""
+    boxes = value if isinstance(value, list) and len(value) <= RETOPO_MAX_SIZES else None
+    checked = None if boxes is None else [None if v is None else _retopo_size(v) for v in boxes]
+    if checked is None or any(c is None and v is not None for c, v in zip(checked, boxes)):
+        raise ProjectError("The boxes on a prop's tile hold sizes or nothing. Type them again.")
+    return checked
+
+
+def retopo_skipped(prop: dict[str, Any]) -> bool:
+    """The artist emptied every box on the prop's tile in Retopo: no clean mesh is made of it, it is not baked, and
+    Export all saves its detailed model. rules.js retopoSkipped says the same."""
+    sizes = ((prop.get("retopo") or {}).get("settings") or {}).get("sizes")
+    return isinstance(sizes, list) and not sizes
+
+
 def retopo_sizes(settings: Any) -> list[int | float]:
     """The sizes retopo.settings ask for, in the order of the prop's boxes ([] when they are not valid)."""
     try:
@@ -417,6 +434,8 @@ def check_retopo_settings(changes: dict[str, Any]) -> dict[str, Any]:
                            f"Reload the page and pick it again.")
     if "sizes" in out:
         out["sizes"] = check_retopo_sizes(out["sizes"])
+    if "size_boxes" in out:
+        out["size_boxes"] = check_size_boxes(out["size_boxes"])
     for key in [key for key in RETOPO_NUMBERS if key in out]:
         out[key] = _setting_number(key, out[key])
     return out
@@ -435,6 +454,11 @@ def _normalize_retopo_settings(settings: dict[str, Any], old_uv_default: bool = 
         settings["sizes"] = check_retopo_sizes(settings.get("sizes"))
     except ProjectError:
         settings["sizes"] = list(defaults["sizes"])
+    if "size_boxes" in settings:
+        try:
+            settings["size_boxes"] = check_size_boxes(settings["size_boxes"])
+        except ProjectError:
+            del settings["size_boxes"]
     for key in RETOPO_NUMBERS:
         try:
             settings[key] = _setting_number(key, settings.get(key))
@@ -555,8 +579,10 @@ def _step_before(steps: list[str], step: str) -> str | None:
 # How much detail a prop's Omni-Texture gets (omnitexture.settings.detail): as Qwen-Image paints it, the first, or
 # its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
 OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
-# omnitexture.settings.detail_boldness, 0 .. 1 (0 unless set): how freely the "detailed" kind redraws the views
-# (launchers/detail_worker.py lessened).
+# omnitexture.settings.detail_boldness: how freely the "detailed" kind redraws the views (launchers/detail_worker.py
+# lessened), up to OMNITEXTURE_BOLDEST - bolder redraws faces - and OMNITEXTURE_BOLDNESS unless set. rules.js
+# OMNI_BOLDNESS says the same.
+OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST = 0.25, 0.5
 
 
 def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
@@ -570,7 +596,7 @@ def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
         bold = out["detail_boldness"]
         if isinstance(bold, bool) or not isinstance(bold, (int, float)) or not 0 <= bold <= 1:
             raise ProjectError("That is not a boldness Omni-Texture knows. Reload the page and set it again.")
-        out["detail_boldness"] = round(float(bold), 2)
+        out["detail_boldness"] = round(min(float(bold), OMNITEXTURE_BOLDEST), 2)
     return out
 
 
@@ -1122,6 +1148,7 @@ def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry
     prop["omnitexture"]["settings"]["chosen"] = False
     prop["retopo"]["settings"]["method"] = retopo
     prop["retopo"]["settings"]["sizes"] = list(DEFAULT_STAGE_SETTINGS["retopo"]["sizes"])
+    prop["retopo"]["settings"].pop("size_boxes", None)
     prop["mesh"]["settings"]["geometry"] = geometry
     for stage, _tool in paths.STAGES:
         prop.setdefault(stage, {})   # stages without a tool yet (rig)

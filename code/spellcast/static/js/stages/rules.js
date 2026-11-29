@@ -217,6 +217,25 @@ export function retopoVertices(method, size) {
 /** The sizes the prop asks for, in the order of its boxes. */
 export const retopoSizes = (box) => (Array.isArray(box?.retopo?.settings?.sizes) ? box.retopo.settings.sizes : []);
 
+/**
+ * What each box on the prop's tile holds, in its place (null: empty): retopo.settings.size_boxes while it asks for the
+ * prop's sizes, else the sizes from the first box on.
+ */
+export function retopoBoxes(box) {
+  const sizes = retopoSizes(box);
+  const boxes = box?.retopo?.settings?.size_boxes;
+  const asked = Array.isArray(boxes) ? [...new Set(boxes.filter((v) => typeof v === 'number'))] : null;
+  const same = asked && asked.length === sizes.length && asked.every((v, i) => v === sizes[i]);
+  return same ? boxes.slice(0, RETOPO_SIZES.count) : sizes;
+}
+
+/**
+ * The artist emptied every box on the prop's tile: no clean mesh is made of it, it is not baked, and Export all saves
+ * its detailed model (projects.retopo_skipped).
+ */
+export const retopoSkipped = (box) => !tileable(box) && Array.isArray(box?.retopo?.settings?.sizes)
+  && box.retopo.settings.sizes.length === 0;
+
 /** The prop's clean mesh of `size` (one of retopo.variants: {size, obj, stats}), or null. */
 export const retopoVariant = (box, size) => (box?.retopo?.variants || []).find((v) => v.size === size) || null;
 
@@ -431,11 +450,29 @@ export const OMNI_DETAILS = ['original', 'upscaled', 'detailed'];
 /** The detail a prop asks for, the next time it is painted (omnitexture.settings.detail). */
 export const omniDetailAsked = (box) => (OMNI_DETAILS.includes(box?.omnitexture?.settings?.detail)
   ? box.omnitexture.settings.detail : OMNI_DETAILS[0]);
-/** How freely "Detailed" redraws the prop's views, 0 .. 1 (omnitexture.settings.detail_boldness; 0 unless set). */
+/** Boldness: unless set, and at most (projects.OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST: bolder redraws faces). */
+export const OMNI_BOLDNESS = { unset: 0.25, most: 0.5 };
+/** How freely "Detailed" redraws the prop's views (omnitexture.settings.detail_boldness), 0 .. OMNI_BOLDNESS.most. */
 export const omniBoldness = (box) => {
-  const bold = Number(box?.omnitexture?.settings?.detail_boldness);
-  return Number.isFinite(bold) ? Math.min(1, Math.max(0, bold)) : 0;
+  const bold = box?.omnitexture?.settings?.detail_boldness;
+  return typeof bold === 'number' && Number.isFinite(bold) ? Math.min(OMNI_BOLDNESS.most, Math.max(0, bold))
+    : OMNI_BOLDNESS.unset;
 };
+/**
+ * A result and the same result with its Detail, while one of them is the model shown (no repaint on it): {kind,
+ * painted: the step as painted, larger: the step after it composed from its views made larger, on: the larger one
+ * is shown}, or null. The side panel's switch goes between them; Ctrl+Z does not.
+ */
+export function omniDetailPair(block) {
+  const steps = Array.isArray(block?.steps) ? block.steps : [];
+  const at = block?.glb ? steps.indexOf(block.glb) : -1;
+  if (at < 0) return null;
+  const detailOf = (glb) => (Array.isArray(block.bases) ? block.bases : []).find((b) => b && b.glb === glb)?.detail || null;
+  const [before, shown, after] = [steps[at - 1], steps[at], steps[at + 1]];
+  if (before && detailOf(shown) && !detailOf(before)) return { kind: detailOf(shown), painted: before, larger: shown, on: true };
+  if (after && detailOf(after) && !detailOf(shown)) return { kind: detailOf(after), painted: shown, larger: after, on: false };
+  return null;
+}
 /** The detail the result shown was composed with ("upscaled", "detailed"), or null: as Qwen-Image painted it. */
 export const omniDetailMade = (block) => (block?.glb && baseOf(block)?.detail) || null;
 
@@ -509,7 +546,8 @@ const CARRIES = { mesh: 'mesh', retopo: 'mesh', projection: 'projection' };
 // the Omni-Texture; a bake reads the clean mesh the prop uses, with UVs.
 const READY = {
   mesh: (b) => !!b.images?.chosen,
-  projection: (b, pending) => pending('retopo', b) || (retopoFresh(b) && b.retopo.stats?.has_uv !== false),
+  projection: (b, pending) => !retopoSkipped(b)
+    && (pending('retopo', b) || (retopoFresh(b) && b.retopo.stats?.has_uv !== false)),
 };
 
 /**

@@ -937,6 +937,33 @@ def test_saved_triflow_results_carry_no_warning(tmp_path: Path) -> None:
     assert exporter.save_prop("Demo", ids["Crate"], "projection", "glb").warnings == []
 
 
+def test_a_prop_whose_boxes_are_all_empty_skips_retopology_and_is_saved_as_its_detailed_model(tmp_path: Path) -> None:
+    """Every box on its tile emptied: Export all saves its 3D model even when a clean mesh and a bake are still
+    there; the boxes keep their places (size_boxes), checked like the sizes."""
+    from spellcast.projects import check_retopo_settings, retopo_skipped
+
+    store = ProjectStore(tmp_path / "projects")
+    ids = props_with_methods(store, {"Lamp": "triflow"})
+    obj = store.prop_dir("Demo", ids["Lamp"]) / "retopo" / "triflow.obj"
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    obj.write_text("v 0 0 0\nvt 0 0\n", encoding="utf-8")
+    store.apply_stage_patch("Demo", ids["Lamp"], "retopo", {"obj": "retopo/triflow.obj", "method": TRIFLOW,
+                                                            "source": "mesh/mesh.glb"})
+    exporter = Exporter(store, FakeConverter(), lambda fmt: None)
+    assert "Lamp\\Lamp_retopo.obj" in exporter.save_all("Demo").files
+    store.patch_prop("Demo", ids["Lamp"], {"retopo": {"settings": check_retopo_settings(
+        {"sizes": [], "size_boxes": [None, None, None]})}})
+    prop = store.get_prop("Demo", ids["Lamp"])
+    assert retopo_skipped(prop) and prop["retopo"]["settings"]["size_boxes"] == [None, None, None]
+    files = exporter.save_all("Demo").files
+    assert not any(name.endswith("_retopo.obj") for name in files) and any("Lamp_high" in name for name in files)
+    assert check_retopo_settings({"sizes": [1], "size_boxes": [None, 1, None]})["size_boxes"] == [None, 1, None]
+    for wrong in ([None, "x"], [1, 2, 3, 4], "1", [None, 500]):
+        with pytest.raises(ProjectError):
+            check_retopo_settings({"size_boxes": wrong})
+    assert not retopo_skipped({"retopo": {"settings": {"sizes": [2]}}}) and not retopo_skipped({})
+
+
 # ---- one prop's unwrap beside the next prop's turn; the next stage's tool started early ------------------------
 
 def test_a_props_uv_unwrap_overlaps_the_next_props_turn_on_the_card(tmp_path: Path) -> None:

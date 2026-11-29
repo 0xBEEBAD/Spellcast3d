@@ -152,8 +152,10 @@ const { on, store, TOOL_NAMES, TOOL_ROLES, STAGE_TOOLS, stageTool } = await load
 const { flushSettings } = await load('actions.js');
 const { carryDown, jobState, liveDeps, toolGate } = await load('stages/common.js');
 const {
-  RETOPO_KEEP_VERTICES, RETOPO_SIZES, RETOPO_VERTICES, retopoFresh, retopoSizeName, retopoSwitched, retopoVertices,
+  RETOPO_KEEP_VERTICES, RETOPO_SIZES, RETOPO_VERTICES, retopoFresh, retopoSizeName, retopoSkipped, retopoSwitched,
+  retopoVertices, rowPlan,
 } = await load('stages/rules.js');
+const { default: PROJECTION } = await load('stages/projection.js');
 const { licenseOf, nonCommercial } = await load('licenses.js');
 const { default: RETOPO, methodFollowers, pickMethod, settingsChanged, waitingHint } = await load('stages/retopo.js');
 const { default: EXPORT } = await load('stages/rig.js');
@@ -161,7 +163,7 @@ const { placementOrNone } = await load('stages/placebar.js');
 const { toastSaved } = await load('stages/preview.js');
 const { TOOLS: DIAGNOSTICS } = await load('shell/settings.js');
 const { NAMES: INSTALL_NAMES, ORDER: INSTALL_ORDER } = await load('shell/install.js');
-const { boxNumber, boxNumbers, boxText } = await load('shell/proplist.js');
+const { badgeOf, boxNumber, boxNumbers, boxText } = await load('shell/proplist.js');
 const { hubJob } = await import('./hub_job.mjs');
 
 const IDS = ['qwen', 'forge', 'pixal3d', 'imesh', 'lato2', 'triflow'];
@@ -293,6 +295,28 @@ test('the boxes on a prop\'s tile hold its sizes; what is typed there is saved, 
   RETOPO.sizeTile('a', []);
   assert.deepEqual(store.project.props[0].retopo.settings.sizes, [], 'every box erased');
   await flushSettings();
+  // A size typed into the second box stays there: each box's own number is kept beside the sizes.
+  RETOPO.sizeTile('a', [1], null, [null, 1, null]);
+  assert.deepEqual(store.project.props[0].retopo.settings, { ...store.project.props[0].retopo.settings, sizes: [1],
+    size_boxes: [null, 1, null] });
+  assert.deepEqual(RETOPO.tileSizes(store.project.props[0]).values, [null, 1, null]);
+  await flushSettings();
+  assert.deepEqual(hub.bodies.at(-1), { retopo: { settings: { sizes: [1], size_boxes: [null, 1, null] } } });
+  // Boxes that no longer ask for the sizes (changed elsewhere): the sizes from the first box on.
+  store.project.props[0].retopo.settings.sizes = [3];
+  assert.deepEqual(RETOPO.tileSizes(store.project.props[0]).values, [3]);
+});
+
+test('a prop whose boxes are all empty skips its retopology: a yellow check in Retopo and Projection, nothing baked', () => {
+  const skipped = prop('a', 'triflow', {}, []);
+  skipped.mesh = { glb: 'mesh/mesh.glb' };
+  assert.equal(retopoSkipped(skipped), true);
+  assert.equal(retopoSkipped(prop('b', 'triflow', {}, [2])), false);
+  assert.equal(badgeOf('retopo', 'skipped'), 'skipped');
+  assert.equal(PROJECTION.status(skipped).state, 'skipped');
+  assert.match(PROJECTION.status(skipped).message, /Export all saves its detailed model/);
+  assert.deepEqual(rowPlan('projection', [{ ...skipped, retopo: { ...skipped.retopo, obj: 'r.obj', source: 'mesh/mesh.glb',
+    method: 'triflow', stats: {} } }], { pending: () => false, open: () => true }), [], 'not baked, clean mesh or not');
 });
 
 test('a size is typed with up to two decimals after a dot or a comma: ".3", ",3", "0.3" and "0,3" are 300 vertices', () => {
@@ -558,7 +582,8 @@ test('a prop\'s status in Retopo follows the method it is set to and the pick', 
     ['stale', 'Made from an older 3D model: make it again']);
   assert.deepEqual(st(prop('a', 'triflow')), ['unreachable', 'TriFlow needs a newer graphics card.'], 'its tool can\'t run here');
   assert.deepEqual(st(prop('a', 'lato2')), ['idle', 'Not retopologized yet']);
-  assert.deepEqual(st(prop('a', 'lato2', {}, [])), ['idle', 'Type a size in the boxes on its picture']);
+  assert.deepEqual(st(prop('a', 'lato2', {}, [])),
+    ['skipped', 'Skipped: no clean mesh, no bake - Export all saves its detailed model'], 'every box emptied');
 });
 
 test('a clean mesh made with other settings than the prop has now says so; an older result without them does not', () => {

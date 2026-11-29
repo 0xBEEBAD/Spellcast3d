@@ -201,10 +201,10 @@ function check(id) {
  * The artist typed in the boxes on a prop's tile (view.tileSizes): the view on screen keeps the numbers
  * (view.sizeTile), and the page is drawn again with them.
  */
-function sizes(id, values) {
+function sizes(id, values, places) {
   const view = state.views?.[state.stage];
   if (!view?.sizeTile || state.mounted !== state.stage) return;
-  guard(() => view.sizeTile(id, values, makeCtx()));
+  guard(() => view.sizeTile(id, values, makeCtx(), places));
   refresh();
 }
 
