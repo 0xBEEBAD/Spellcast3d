@@ -28,10 +28,11 @@ For each picture - a view, or a sheet of several - Qwen-Image is given:
   test): "{view}" in it becomes that phrase, "{side}" the view's side. That test may also have picture 1 show the
   model in lit clay grey, with its own texture or as a normal map (a job's "show"), and send the prop's other
   pictures after picture 2, as they are or blurred (a job's "pictures").
-Every picture is drawn from noise (STRENGTH), a sheet of several views like a view alone: Qwen-Image goes by its
-pictures alone, and its own copy of the depth map is large enough to place a sheet's figures by (copy_sides). The
-model with its own texture is never what a painting starts from: started from it one step in, as sheets once
-were, the painting kept its broad colours and shapes - a model made without its texture came out grey.
+A sheet of several views of a model with its own texture starts from that model, one step in (SHEET_STRENGTH):
+the Turbo runs one step fewer, and the painting keeps the broad colours and shapes of a texture made from the same
+pictures. A model made without its texture (projects.mesh_textured) is plain grey, which would stay in the
+painting: its sheets are drawn from noise (STRENGTH), as every view painted alone is - Qwen-Image's own copy of
+the depth map is large enough to place a sheet's figures by (copy_sides).
 
 Each answer goes onto the model as albedo: the albedo add-on takes its lighting and shading off first (Qwen-Image's
 server, POST /spellcast/albedo), so the next views are painted next to flat colour, not next to an earlier view's
@@ -46,7 +47,8 @@ reports a "paint" under MIN_PAINT and is skipped. The result is a copy of the 3D
 omnitexture/ot_NNN/omnitexture.glb, and beside it:
 
 - sheets/<n>/ for a sheet of several views: 1-render.png (picture 1), model.png (the model with its own texture
-  from there: picture 2 of a prop without pictures, a "from_model" job's painting; else only kept),
+  from there: the start of a textured model's sheet, picture 2 of a prop without pictures, a "from_model" job's
+  painting),
   2-mask.png (where the painting went onto the model, its weight in grey; never sent), request.json (the prompt,
   the settings, the pictures in the order Qwen-Image got them, each view's window), answer.png, and with the
   add-on albedo.png and projected.png (what went onto the model);
@@ -125,10 +127,11 @@ VIEW_COUNT = MAX_VIEWS          # the views painted, of the worker's in their or
 # the drawing starts from pure noise and the start picture does nothing; from 0.87 down it starts one step in and
 # the start shows.
 STRENGTH = 0.9
-# A sheet of several views is drawn from noise as well. With copies of 427 px a 2048 sheet's figures missed the
-# model's outline, and sheets started from the textured model for it; with the depth map's copy as large as
-# copy_sides asks, noise fits as well (a robot's 2048 sheet of six: 0.4-4.0 % of a figure outside the outline,
-# 0.3-3.7 % from the textured model), and nothing of the model's texture is in the painting.
+# A sheet of a model with its own texture starts from it, one step in (with the Turbo anything from 0.87 down to
+# 0.75 is that step): 6 steps of 8 instead of 7 (a 2048 sheet 100 -> 89 s, a 1664 one 58 -> 49 s on an RTX 3060),
+# its figures on the model's outline as from noise (a robot's 2048 sheet of six: 0.3-3.7 % of a figure outside it,
+# 0.4-4.0 % from noise).
+SHEET_STRENGTH = 0.85
 MIN_PAINT = 0.01                # a view whose mask covers less of the model than this is skipped
 MAX_PICTURES = 8                # the prop's own pictures the test may send along (Qwen-Image takes 10 with pictures 1-2)
 CALL_TIMEOUT = 10 * 60.0        # one worker command: loading a big model takes the longest
@@ -811,17 +814,19 @@ def _body(prompt: str, pictures: list[str], start: str, size: int, out_dir: Path
 
 def _request(view: Mapping[str, Any], refs: list[Path], out_dir: Path, model: str, seed: int,
              preview: bool, strength: float | None = None, prompt: str | None = None,
-             show: str = SHOWN[0], example: Path | None = None) -> dict[str, Any]:
+             show: str = SHOWN[0], example: Path | None = None, own_texture: bool = False) -> dict[str, Any]:
     """The request for one picture: `view` holds its render (showing `show`), model and mask, and for a sheet its
     "size" and the "views" in it. example: picture 2 (None: the view's textured model); refs: the pictures after
-    it. strength: a job's own; None: the stage's, STRENGTH - every picture from noise (its render is the start
-    picture in name alone)."""
+    it. own_texture: the 3D model has a texture of its own (projects.mesh_textured). strength: a job's own; None:
+    the stage's - a sheet of several views of such a model from that model at SHEET_STRENGTH, any other picture
+    from noise at STRENGTH (its render the start picture in name alone)."""
     pictures = [view["render"], *(str(p.resolve()) for p in (example, *refs) if p is not None)]
     if example is None:
         pictures.insert(1, view["model"])
+    from_texture = own_texture and len(view.get("views") or []) > 1
     return _body(words(view.get("views") or view, prompt, view.get("mask") in pictures, show), pictures,
-                 view["render"], int(view.get("size") or SIZE), out_dir, model, seed,
-                 preview, strength if strength is not None else STRENGTH,
+                 view["model"] if from_texture else view["render"], int(view.get("size") or SIZE), out_dir, model,
+                 seed, preview, strength if strength is not None else SHEET_STRENGTH if from_texture else STRENGTH,
                  copy_sides(view, len(pictures)) if example is not None else None)
 
 
@@ -839,6 +844,7 @@ class _Asked:
     blur: int | None                    # ... blurred to this longest side
     preview: bool
     from_model: bool = False            # the pictures are the model's own texture as the cameras see it (FROM_MODEL)
+    own_texture: bool = True            # the 3D model has a texture of its own: its sheets start from it (_request)
     shared: asyncio.Future[dict[str, Any]] | None = None    # `more` in one picture, asked of the worker (several)
 
 
@@ -944,7 +950,7 @@ async def _draw(ctx: StageContext, line: _Line, work: Path, j: int, total: int, 
             shutil.copyfile((await asked.shared)["picture"], inputs / EXAMPLES_SHARED)
             more = [inputs / EXAMPLES_SHARED]
         body = _request(made, [*more, *given], out_dir, asked.model, asked.seed + k,
-                        asked.preview, asked.strength, asked.prompt, asked.show, example[1])
+                        asked.preview, asked.strength, asked.prompt, asked.show, example[1], asked.own_texture)
         # (the page's captions follow "shown", "example" - the side picture 2 shows -, "examples" - the sides the
         # pictures after it show - and "pictures_size")
         record = {**_record(body, inputs, ctx.prop_dir), "shown": asked.show, "example": example[0],
@@ -1007,7 +1013,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
                        strength=float((params or {}).get("strength") or 0) or None,
                        example=examples[0] if examples else None, more=examples[1:],
                        refs=others if send else [], blur=blur, preview=ctx.preview is not None,
-                       from_model=from_model)
+                       from_model=from_model, own_texture=projects.mesh_textured(prop))
         started = time.monotonic()
         before = _signature(src)
         for used_up in (ctx.prop_dir / FOLDER).glob(f"ot_*/{PLAN}"):    # (of a job whose pass never ran)
