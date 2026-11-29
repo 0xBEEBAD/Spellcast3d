@@ -174,7 +174,12 @@ def _system(monkeypatch: pytest.MonkeyPatch, machine: str, libc: tuple[str, str]
     monkeypatch.setattr(preflight, "system_libraries", lambda: libraries)
 
 
+SAMPLE_LIBRARIES = (("libGL.so.1", "libgl1", (paths.PIXAL3D, paths.TRIFLOW)),
+                    ("libGLU.so.1", "libglu1-mesa", (paths.TRIFLOW,)))
+
+
 def test_linux_needs_an_x86_64_processor_and_a_c_library_as_new_as_the_builds(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(preflight, "SYSTEM_LIBRARIES", SAMPLE_LIBRARIES)
     everything = {library for library, _package, _tools in preflight.SYSTEM_LIBRARIES}
     todo = [_Tool(tool) for tool in paths.ALL_VENV_IDS]
     _system(monkeypatch, "x86_64", ("glibc", "2.35"), everything)
@@ -190,6 +195,7 @@ def test_linux_needs_an_x86_64_processor_and_a_c_library_as_new_as_the_builds(mo
 
 
 def test_a_missing_system_library_blocks_only_the_tools_that_load_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(preflight, "SYSTEM_LIBRARIES", SAMPLE_LIBRARIES)
     everything = {library for library, _package, _tools in preflight.SYSTEM_LIBRARIES}
     todo = [_Tool(tool) for tool in paths.ALL_VENV_IDS]
     _system(monkeypatch, "x86_64", ("glibc", "2.39"), everything - {"libGLU.so.1"})
@@ -201,7 +207,11 @@ def test_a_missing_system_library_blocks_only_the_tools_that_load_it(monkeypatch
     report = preflight.Report()
     preflight._check_system(report, todo)       # type: ignore[arg-type]
     assert not report.fatal and not report.blocked
-    assert paths.HUB not in {tool for _library, _package, tools in preflight.SYSTEM_LIBRARIES for tool in tools}
+
+
+def test_the_real_table_of_system_libraries_never_blocks_the_hub() -> None:
+    for library, package, tools in preflight.SYSTEM_LIBRARIES:
+        assert ".so" in library and package and tools and paths.HUB not in tools, library
 
 
 @posix_only

@@ -35,15 +35,10 @@ VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 DRIVER_URL = "https://www.nvidia.com/drivers"
 # Linux: the prebuilt programs and wheels are built on Ubuntu 22.04, whose C library this is.
 GLIBC_MIN = (2, 35)
-# Linux: shared libraries the tools' packages load and a minimal system may lack - the library, the Debian / Ubuntu
-# package that brings it, the tools that cannot start without it.
-SYSTEM_LIBRARIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("libGL.so.1", "libgl1", (paths.PIXAL3D, paths.IMESH, paths.LATO2, paths.TRIFLOW, paths.FORGE)),
-    ("libEGL.so.1", "libegl1", (paths.IMESH, paths.LATO2, paths.TRIFLOW)),
-    ("libGLU.so.1", "libglu1-mesa", (paths.TRIFLOW,)),
-    ("libgomp.so.1", "libgomp1", (paths.QWEN, paths.PIXAL3D, paths.IMESH, paths.LATO2, paths.TRIFLOW)),
-    ("libglib-2.0.so.0", "libglib2.0-0", (paths.PIXAL3D, paths.IMESH, paths.LATO2, paths.TRIFLOW, paths.FORGE)),
-)
+# Linux: shared libraries a tool's packages load and a minimal system (a server image) lacks - the library, the
+# Debian / Ubuntu package that brings it, the tools that cannot work without it. Only what a tool was SEEN to fail
+# for on such a system belongs here: a library named on a guess keeps a tool from installing for nothing.
+SYSTEM_LIBRARIES: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
