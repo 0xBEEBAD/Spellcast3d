@@ -1410,7 +1410,8 @@ def test_a_bent_lens_places_what_its_own_lines_of_sight_meet_and_faces_a_shapes_
         px, py, z = lens.place(origins + rays * (depth / (rays @ lens.forward))[:, None])
         assert np.allclose(px, cols, atol=1e-6) and np.allclose(py, rows, atol=1e-6) and np.allclose(z, depth)
     assert np.allclose(origins + rays * (4.5 / (rays @ lens.forward))[:, None], [0.0, 0.0, -1.5]), "where they meet"
-    assert (lens.place(np.array([[0.0, 0.0, -1.0], [0.0, 0.0, 3.5]]))[2] == -1).all(), "too deep, and behind it"
+    assert (lens.place(np.array([[0.0, 0.0, -1.3], [0.0, 0.0, 3.5]]))[2] == -1).all(), "too deep, and behind it"
+    assert lens.place(np.array([[0.0, 0.0, -1.0]]))[2][0] == pytest.approx(4.0), "within its reach"
     (near,), (far,) = lens.place(np.array([[1.0, 0.0, 2.0]]))[0], lens.place(np.array([[1.0, 0.0, 0.0]]))[0]
     assert far > near > 31.5, "the farther of two points beside the axis lies further out in the picture"
     assert lens.step(np.array([2.0]))[0] == pytest.approx((4.5 - 2.0) * 2 / 64)
@@ -1503,11 +1504,12 @@ def test_what_an_inverse_lens_shows_larger_takes_its_picture_at_more_of_a_slant(
 
 def test_an_inverse_lens_sees_no_deeper_than_its_reach_and_paints_nothing_beside_the_models_outline(
         tmp_path: Path) -> None:
-    """A thin box whose sides run on beyond the lens's reach, all of it masked: the look's picture ends where the
+    """A thin box whose sides run on beyond the lens's reach (it is narrower there than the lens's picture, so the
+    rays would still meet its sides), all of it masked: the look's picture ends where the
     reach cuts the box, though the rays would meet it deeper. That cut is an outline the surface is seen squarely
     at, and beside every outline a slanted surface takes the picture too: no texel reads a pixel within SNAP_REACH
     of the model's outline, where Qwen-Image's painting may be the background's."""
-    prop, _ = through_an_inverse_lens(tmp_path, (0.3, 0.3, 1.0), None, tan=-1.4)
+    prop, _ = through_an_inverse_lens(tmp_path, (0.2, 0.2, 1.0), None, tan=-1.4)
     try:
         look = prop.repaints.at
         lens = look.lens
@@ -1515,7 +1517,8 @@ def test_an_inverse_lens_sees_no_deeper_than_its_reach_and_paints_nothing_beside
         met = ot_views.cast(prop.scene, prop.mesh.faces, lens.origins(), rays)        # however deep
         depth = np.full(SIZE * SIZE, np.inf)
         depth[met.hit] = met.t * (rays @ lens.forward)[met.hit]
-        assert 2.0 < lens.reach < 3.0 and (look.model.reshape(-1) == (depth <= lens.reach)).all()
+        # (the box's front is 2 deep and its back 4: the reach lies between them)
+        assert 2.0 < lens.reach < 4.0 and (look.model.reshape(-1) == (depth <= lens.reach)).all()
         assert (np.isfinite(depth) & (depth > lens.reach)).sum() > 100, "the box runs on behind the cut"
         away = ot_masks.shrink(look.model, ot_masks.SNAP_REACH + 1)
         col, row = w.nearest(look.px, look.py, SIZE, SIZE)

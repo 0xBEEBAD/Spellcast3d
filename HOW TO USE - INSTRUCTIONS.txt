@@ -474,12 +474,14 @@
 	             A part that turns away from you - the cheeks of a face seen from the front - can be
 	             brought into sight with "Inverse perspective", the button under the mask marker. It
 	             bends the view round the model: what is farther shows larger, and the sides turn
-	             towards you. The slider to its left says how far (an eighth of the way there is no
+	             towards you. The slider to its left says how far (a quarter of the way there is no
 	             perspective left; beyond that it is inverse). "Render Masked" paints
 	             through that same bent view: the sides it shows you take the paint, down to what you
 	             see nearly edge on. A click on the button brings the usual view back, and
-	             the slider keeps its place for the next time. Turned far up, what lies close behind
-	             the part you look at grows very large or is cut away: turn it down a little then.
+	             the slider keeps its place for the next time. The view bends only as far as leaves
+	             every part of the model in view whole: with much of the model behind what you look
+	             at, the end of the slider changes nothing more. Turned far up, what lies deep in the
+	             view grows very large: turn it down a little then.
 	             Each such repaint joins the list on the right, with its own x and its own eye; click
 	             it beside the eye and the "Edge fade" slider sets how far its edge blends into what
 	             is around it.

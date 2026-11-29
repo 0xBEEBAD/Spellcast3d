@@ -20,7 +20,7 @@ FACING = 0.5
 # How deep an inverse lens sees, of the way from its own plane to where its lines of sight meet: nearer to that
 # point a surface would fill the picture many times over. The page's viewer shows nothing beyond it either
 # (viewer3d.js LENS_REACH; a test holds the two together).
-LENS_REACH = 0.875
+LENS_REACH = 0.94
 MARGIN = 1.08                # the model's box fills the picture but this much
 RING_ELEVATION = 0.0         # degrees the six cameras around the model look down at it
 # From above and below at a slant, not straight down or up: the rest of the figure stays in sight, so Qwen-Image

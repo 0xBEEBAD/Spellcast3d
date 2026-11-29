@@ -36,8 +36,16 @@ const OFFLOAD_AFTER = 5000;
 const ANISOTROPY = 8;
 // How deep an inverse lens shows the model, of the way from the camera's own plane to where its lines of sight
 // meet: nearer to that point a surface would fill the picture many times over. Omni-Texture's worker looks no
-// deeper either (launchers/omnitexture_views.py LENS_REACH; a test holds the two together).
-export const LENS_REACH = 0.875;
+// deeper either (launchers/omnitexture_views.py LENS_REACH; a test holds the two together). The view keeps the
+// model's deepest part in the picture this side of it (LensCamera.held), so it is also how large that part may
+// show: 1 / (1 - LENS_REACH) times what lies at the camera's own plane.
+export const LENS_REACH = 0.94;
+// An inverse lens is held back for what its picture holds of the model (LensCamera.held, the viewer's deepBehind).
+// The model's surface is known there as the middles of the cells it crosses, of a grid CLOUD_CELLS a side over its
+// box (surfaceCloud). A part outside the picture counts the less the further out it lies, down to nothing LENS_EDGE
+// of the picture's half size outside it: the lens changes smoothly as the view brings a part into the picture.
+const CLOUD_CELLS = 64;
+const LENS_EDGE = 0.25;
 
 const { ROTATE, DOLLY, PAN } = THREE.MOUSE;
 const BUTTONS = ['LEFT', 'MIDDLE', 'RIGHT'];
@@ -485,6 +493,7 @@ class Viewer {
     this.scene.add(this.root);
 
     this.camera = new LensCamera(32, 1, 0.01, 1000);
+    this.camera.deepest = (halfHeight) => this.deepBehind(halfHeight);
     const controls = new OrbitControls(this.camera, r.domElement);
     this.camera.about = controls.target;
     controls.enableDamping = true;
@@ -967,6 +976,35 @@ class Viewer {
   }
 
   /**
+   * How far behind the point the artist orbits the model reaches, along the view, where the view's picture holds
+   * it (LensCamera.deepest; 0: nothing of it lies behind that point). halfHeight: the picture's, at that point's
+   * depth. Every part in the picture counts, whatever stands before it.
+   */
+  deepBehind(halfHeight) {
+    const object = this.current?.children[0];
+    if (!object || !(halfHeight > 0)) return 0;
+    const cloud = (this.current.userData.cloud ||= surfaceCloud(object));
+    const m = toView.multiplyMatrices(this.camera.matrixWorldInverse, object.matrixWorld).elements;
+    const pad = cloud.pad * Math.hypot(m[0], m[1], m[2]);
+    const halfWidth = halfHeight * this.camera.aspect;
+    const about = this.camera.position.distanceTo(this.camera.about);
+    const { points } = cloud;
+    let deep = 0;
+    for (let i = 0; i < points.length; i += 3) {
+      const x = points[i];
+      const y = points[i + 1];
+      const z = points[i + 2];
+      const behind = -(m[2] * x + m[6] * y + m[10] * z + m[14]) - about + pad;
+      if (behind <= deep) continue;
+      // How far outside the picture it lies, of the picture's half size (0 or less: in it).
+      const out = Math.max((Math.abs(m[0] * x + m[4] * y + m[8] * z + m[12]) - pad) / halfWidth,
+        (Math.abs(m[1] * x + m[5] * y + m[9] * z + m[13]) - pad) / halfHeight) - 1;
+      if (out < LENS_EDGE) deep = Math.max(deep, out > 0 ? behind * (1 - out / LENS_EDGE) : behind);
+    }
+    return deep;
+  }
+
+  /**
    * How much perspective the view has (LensCamera.perspective): 1, a camera's, is what every stage shows; the stage
    * that turns it down or inside out sets it back when it goes.
    */
@@ -982,13 +1020,16 @@ class Viewer {
  * The viewer's camera: a perspective camera whose perspective can be turned down, or inside out, about the point the
  * artist orbits (`about`), what lies at that point's depth keeping its size. `perspective`: 1 as a camera sees, 0
  * none (orthographic), below 0 inverse - the lines of sight meet behind the model, so what is farther shows larger
- * and the sides of a round shape turn towards the artist.
+ * and the sides of a round shape turn towards the artist. `deepest`: (the picture's half height at `about`'s depth)
+ * -> how far behind `about`, along the view, what the picture holds reaches; an inverse lens is then held back for
+ * it (held). None: nothing holds it back.
  */
 export class LensCamera extends THREE.PerspectiveCamera {
   constructor(fov, aspect, near, far) {
     super(fov, aspect, near, far);
     this.perspective = 1;
     this.about = new THREE.Vector3();
+    this.deepest = null;
   }
 
   /**
@@ -997,9 +1038,23 @@ export class LensCamera extends THREE.PerspectiveCamera {
    */
   lens() {
     const half = Math.tan(THREE.MathUtils.degToRad(this.fov) / 2) / this.zoom;
-    const tan = half * this.perspective;
-    const wide = half * this.position.distanceTo(this.about) * (1 - this.perspective);
+    const distance = this.position.distanceTo(this.about);
+    const perspective = this.held(half * distance, distance);
+    const tan = half * perspective;
+    const wide = half * distance * (1 - perspective);
     return { tan, wide, far: tan < 0 ? Math.min(this.far, (LENS_REACH * wide) / -tan) : this.far };
+  }
+
+  /**
+   * `perspective`, an inverse one no further inside out than leaves all the picture holds (`deepest`) drawn. The
+   * lines of sight meet `distance` * (1 - 1 / perspective) from the camera, and what lies past LENS_REACH of the
+   * way there is not drawn: so they meet behind the model's deepest part in the picture, and nothing of it is cut
+   * off, however far the artist bends the view and wherever they look from.
+   */
+  held(halfHeight, distance) {
+    const asked = this.perspective;
+    const deep = asked < 0 && this.deepest ? this.deepest(halfHeight) : 0;
+    return deep > 0 ? Math.max(asked, -1 / ((distance + deep) / (LENS_REACH * distance) - 1)) : asked;
   }
 
   updateProjectionMatrix() {
@@ -1023,6 +1078,77 @@ export class LensCamera extends THREE.PerspectiveCamera {
     super.updateMatrixWorld(force);
     if (this.perspective !== 1) this.updateProjectionMatrix();
   }
+}
+
+const toView = new THREE.Matrix4();
+
+/**
+ * A model's surface as points in its own space (`object`'s): the middles of the cells its triangles cross, of a
+ * grid `cells` a side over its box -> {points: x, y, z of each, pad: no part of the surface lies further than that
+ * from one of them}. A few thousand points for a million triangles: what asks where the model lies at every move
+ * of the camera (deepBehind) reads these.
+ */
+export function surfaceCloud(object, cells = CLOUD_CELLS) {
+  object.updateWorldMatrix(true, true);
+  const inverse = new THREE.Matrix4().copy(object.matrixWorld).invert();
+  const box = new THREE.Box3();
+  const parts = [];
+  const v = new THREE.Vector3();
+  object.traverse((mesh) => {
+    const position = mesh.isMesh && mesh.geometry?.getAttribute('position');
+    if (!position) return;
+    const matrix = new THREE.Matrix4().multiplyMatrices(inverse, mesh.matrixWorld);
+    const at = new Float32Array(position.count * 3);
+    for (let i = 0; i < position.count; i++) {
+      box.expandByPoint(v.fromBufferAttribute(position, i).applyMatrix4(matrix));
+      v.toArray(at, i * 3);
+    }
+    parts.push({ at, index: mesh.geometry.index?.array });
+  });
+  if (box.isEmpty()) return { points: new Float32Array(0), pad: 0 };
+  const size = box.getSize(v);
+  const step = Math.max(size.x, size.y, size.z, 1e-9) / cells;
+  const side = cells + 1;
+  const taken = new Uint8Array(side * side * side);
+  let count = 0;
+  // (kept inside the grid: a corner on the box's own side can fall a rounding outside it)
+  const along = (value, low) => Math.min(cells, Math.max(0, Math.floor((value - low) / step)));
+  const take = (x, y, z) => {
+    const cell = (along(z, box.min.z) * side + along(y, box.min.y)) * side + along(x, box.min.x);
+    if (!taken[cell]) count += (taken[cell] = 1);
+  };
+  for (const { at, index } of parts) {
+    for (let i = 0; i < at.length; i += 3) take(at[i], at[i + 1], at[i + 2]);
+    // A triangle longer than a cell crosses cells none of its corners lies in: points across it, a cell apart.
+    const corners = index ? index.length : at.length / 3;
+    for (let t = 0; t + 2 < corners; t += 3) {
+      const a = (index ? index[t] : t) * 3;
+      const b = (index ? index[t + 1] : t + 1) * 3;
+      const c = (index ? index[t + 2] : t + 2) * 3;
+      const ab = [at[b] - at[a], at[b + 1] - at[a + 1], at[b + 2] - at[a + 2]];
+      const ac = [at[c] - at[a], at[c + 1] - at[a + 1], at[c + 2] - at[a + 2]];
+      const longest = Math.sqrt(Math.max(ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2, ac[0] ** 2 + ac[1] ** 2 + ac[2] ** 2,
+        (ab[0] - ac[0]) ** 2 + (ab[1] - ac[1]) ** 2 + (ab[2] - ac[2]) ** 2));
+      if (longest <= step) continue;
+      const n = Math.ceil(longest / step);
+      for (let i = 0; i <= n; i++) {
+        for (let j = 0; j <= n - i; j++) {
+          take(at[a] + (ab[0] * i + ac[0] * j) / n, at[a + 1] + (ab[1] * i + ac[1] * j) / n,
+            at[a + 2] + (ab[2] * i + ac[2] * j) / n);
+        }
+      }
+    }
+  }
+  const points = new Float32Array(count * 3);
+  for (let cell = 0, p = 0; cell < taken.length; cell++) {
+    if (!taken[cell]) continue;
+    points[p++] = box.min.x + ((cell % side) + 0.5) * step;
+    points[p++] = box.min.y + ((Math.floor(cell / side) % side) + 0.5) * step;
+    points[p++] = box.min.z + (Math.floor(cell / (side * side)) + 0.5) * step;
+  }
+  // A point of the surface lies within a cell's length of a point taken, and that within half a cell's diagonal
+  // of its cell's middle.
+  return { points, pad: step * (1 + Math.sqrt(3) / 2) };
 }
 
 function makeRenderer(options = {}) {
