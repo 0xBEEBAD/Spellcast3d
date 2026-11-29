@@ -785,8 +785,8 @@ def test_views_laid_out_together_are_painted_in_one_picture_and_go_on_view_by_vi
     sheet = "omnitexture/ot_001/sheets/1"
     assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", "model.png"]
     assert Path(asked[0]["init_image"]).parent.name == "1" and "mask_image" not in asked[0]
-    # a sheet starts from the textured model, one step in (a view alone: from its depth map, all of it drawn anew)
-    assert (Path(asked[0]["init_image"]).name, asked[0]["strength"]) == ("model.png", omnitexture.SHEET_STRENGTH)
+    # a sheet is drawn from noise, as a view alone: the model's own texture is never what it starts from
+    assert (Path(asked[0]["init_image"]).name, asked[0]["strength"]) == ("1-render.png", omnitexture.STRENGTH)
     assert albedo.calls == [("answer.png", "albedo.png", "turbo")]
     assert _names(worker.calls[3]) == {
         "cmd": "paint", "index": 0, "picture": "sheets/1/albedo.png", "colour": "sheets/1/answer.png",
@@ -859,11 +859,12 @@ def test_a_stage_job_asks_the_worker_for_sheets_up_to_2048(tmp_path: Path, monke
     assert patch["stats"]["sheet_side"] == 2048, "kept: a view taken off later is laid out with the same sides"
 
 
-def test_a_jobs_own_strength_is_every_pictures_else_a_sheet_starts_one_step_in(
+def test_a_jobs_own_strength_is_every_pictures_else_every_picture_is_drawn_from_noise(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stage: a sheet of several views at SHEET_STRENGTH, a view alone at STRENGTH. The settings' test's
-    "strength" is every picture's."""
-    for params, strengths in ((None, [omnitexture.SHEET_STRENGTH, omnitexture.STRENGTH]), ({"strength": 0.6}, [0.6, 0.6])):
+    """The stage: a sheet of several views and a view alone at STRENGTH, where the Turbo draws all of the picture
+    anew. The settings' test's "strength" is every picture's."""
+    assert omnitexture.STRENGTH >= 0.875 and not hasattr(omnitexture, "SHEET_STRENGTH")
+    for params, strengths in ((None, [omnitexture.STRENGTH, omnitexture.STRENGTH]), ({"strength": 0.6}, [0.6, 0.6])):
         asked: list[dict[str, Any]] = []
         _paint(tmp_path / ("stage" if params is None else "test"), monkeypatch, FakeAlbedo(), params=params,
                asked=asked, worker=FakeSheetWorker([[0, 2], [1]], side=1536), card_side=2048)
@@ -2700,23 +2701,21 @@ def test_a_result_composed_from_larger_pictures_says_so_in_the_project_file_too(
         assert bases == [{"glb": larger, "views": [view], "detail": "upscaled"}, {"glb": ST, "views": [view]}]
 
 
-def test_a_model_made_without_its_texture_has_its_sheets_start_from_its_own_pictures_colours(
+def test_the_models_own_texture_is_never_what_a_painting_starts_from(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A sheet of several views starts from the model with its own texture; a model made without one is plain
-    grey, which would stay in the painting. So the worker is told the prop's own front picture for the sheet's
-    start - not for a view painted alone, which starts from noise, and never for a model with its texture. And
-    "Upscale / Detail its original" has no texture to make finer on such a model: it says so."""
+    """Qwen-Image goes by the depth map and the prop's own pictures alone: a sheet of several views and a view
+    alone both start from noise (their depth map in name), with its texture or without, and the model with its
+    own texture is no picture of theirs. So a model made without its texture is painted like any other; only
+    "Upscale / Detail its original" has nothing to make finer on it, and says so."""
     for textured in (True, False):
-        _patch, worker, _ = _paint(tmp_path / str(textured), monkeypatch, FakeAlbedo(),
+        asked: list[dict[str, Any]] = []
+        _patch, worker, _ = _paint(tmp_path / str(textured), monkeypatch, FakeAlbedo(), asked=asked,
                                    own=("0_front.png", "1_back.png"), worker=FakeSheetWorker([[0, 2], [1]]),
                                    textured=textured)
-        (sheet,) = [call for call in worker.calls if call["cmd"] == "sheet"]
-        (alone,) = [call for call in worker.calls if call["cmd"] == "view"]
-        assert "start" not in alone
-        if textured:
-            assert "start" not in sheet
-        else:
-            assert Path(sheet["start"]) == tmp_path / "False" / "prop" / "mesh" / "views" / "0_front.png"
+        assert len(asked) == 2 and all("start" not in call for call in worker.calls)
+        for body in asked:
+            assert (Path(body["init_image"]).name, body["strength"]) == ("1-render.png", omnitexture.STRENGTH)
+            assert "model.png" not in [Path(picture).name for picture in body["ref_images"]]
     with pytest.raises(StageError, match="made without a texture"):
         _paint(tmp_path / "own", monkeypatch, FakeAlbedo(), params={"from_model": True, "detail": "detailed"},
                textured=False)

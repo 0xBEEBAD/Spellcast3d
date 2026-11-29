@@ -22,10 +22,7 @@ paints them in one go and they agree in colour. A view's camera then looks at it
                         it against a view alone}],
             "windows": [per view its window in its sheet: [x, y, width, height]]}: the pictures to paint, a view
            each without "together"
-    {"cmd": "sheet", "index": j, "show": <as "view">, "mask": <as "view">,
-     "start": <optional: the prop's own picture, for a model made without its texture - sheet<j>_model.png, the
-               picture the sheet starts from, then has each figure in that picture's colours from top to bottom
-               (height_colours) in place of the model's plain grey, which would stay in the painting>}
+    {"cmd": "sheet", "index": j, "show": <as "view">, "mask": <as "view">}
         -> sheet j's pictures, as "view"'s but of all its views, each in its window: sheet<j>_render.png,
            sheet<j>_model.png, sheet<j>_mask.png -> {"render", "model", "mask", "size", "scale",
            "views": [{"index", "name", "side", "object", "paint", "window": [x, y, width, height]}]}
@@ -198,49 +195,6 @@ SEEING = 4                   # the cameras looked through at once from the load 
 
 class RequestError(Exception):
     """The request itself is malformed: a bug in whoever wrote it."""
-
-
-HEIGHTS = 96                 # the heights a picture's colours are read at (height_colours)
-FIGURE_APART = 24.0          # levels: a pixel of a picture without alpha this far from its border's colour is the figure
-
-
-def height_colours(picture: Path, heights: int = HEIGHTS) -> np.ndarray:
-    """A prop's own picture as the colours of its figure from top to bottom: uint8 [heights, 3], each the mean
-    colour of the figure at that height, smoothed over its neighbours. The figure is what the picture's alpha
-    shows; in a picture without alpha, what differs from the colour of its border (all of it when nothing does)."""
-    with Image.open(picture) as opened:
-        rgba = np.asarray(opened.convert("RGBA"), np.float32)
-    colour, weight = rgba[..., :3], rgba[..., 3] / 255.0
-    if weight.min() > 0.99:                             # no alpha: the figure stands out from the border's colour
-        frame = max(1, min(rgba.shape[:2]) // 50)
-        border = np.concatenate([colour[:frame].reshape(-1, 3), colour[-frame:].reshape(-1, 3),
-                                 colour[:, :frame].reshape(-1, 3), colour[:, -frame:].reshape(-1, 3)])
-        apart = np.abs(colour - np.median(border, axis=0)).max(axis=-1)
-        weight = np.clip(apart / FIGURE_APART - 1.0, 0.0, 1.0)
-        if weight.sum() < 0.01 * weight.size:
-            weight = np.ones_like(weight)
-    rows = np.nonzero(weight.sum(axis=1) > 0)[0]
-    top, bottom = int(rows[0]), int(rows[-1]) + 1
-    bands = np.array_split(np.arange(top, bottom), min(heights, bottom - top))
-    means = np.stack([(colour[band] * weight[band][..., None]).sum(axis=(0, 1))
-                      / max(float(weight[band].sum()), 1e-6) for band in bands])
-    if len(means) < heights:                            # (a picture lower than `heights` rows)
-        means = means[np.minimum(np.arange(heights) * len(means) // heights, len(means) - 1)]
-    kernel = np.array([1.0, 2.0, 3.0, 2.0, 1.0]) / 9.0  # no hard bands: the start gives the colours, not their edges
-    padded = np.pad(means, ((2, 2), (0, 0)), mode="edge")
-    smooth = sum(kernel[i] * padded[i:i + heights] for i in range(5))
-    return np.clip(np.round(smooth), 0, 255).astype(np.uint8)
-
-
-def by_height(heights: np.ndarray, hit: np.ndarray) -> np.ndarray:
-    """A figure's pixels (`hit`, bool [h, w]) in the colours of `heights` (height_colours), its top row the first
-    of them and its bottom row the last -> uint8 [the pixels of hit, row by row, 3]."""
-    row = np.nonzero(hit)[0]
-    if not row.size:
-        return np.zeros((0, 3), np.uint8)
-    top, bottom = int(row.min()), int(row.max())
-    at = (row - top) * (len(heights) - 1) // max(bottom - top, 1)
-    return heights[at]
 
 
 def _lens(asked: dict[str, Any]) -> PageLens:
@@ -530,13 +484,11 @@ class Prop:
         return True
 
     # ---- a view's pictures -----------------------------------------------------------------------------------------
-    def sheet(self, j: int, show: str = "depth", mask: bool = True, start: str | None = None) -> dict[str, Any]:
+    def sheet(self, j: int, show: str = "depth", mask: bool = True) -> dict[str, Any]:
         """Sheet j's pictures (the module doc's "sheet"): each of its views drawn into its window. Without `mask`,
-        only those Qwen-Image is given - they need what the cameras see, not the plan. `start`: the prop's own
-        picture, whose colours by height the start picture's figures take (a model without a texture of its own)."""
+        only those Qwen-Image is given - they need what the cameras see, not the plan."""
         sheet = self.sheets[j]
         s = sheet.side
-        heights = height_colours(Path(start)) if start else None
         render = np.zeros((s, s, 3), np.uint8)                  # picture 1 and the start, on black
         textured = np.zeros((s, s, 3), np.uint8)                # picture 2: the model as the 3D stage textured it
         views = []
@@ -550,7 +502,7 @@ class Prop:
             render[self._window(sheet, k)][hit] = (colours if show == "texture"
                                                     else sight.grey[:, None] if show == "depth"
                                                     else sight.normal if show == "normal" else sight.clay)
-            textured[self._window(sheet, k)][hit] = colours if heights is None else by_height(heights, hit)
+            textured[self._window(sheet, k)][hit] = colours
             views.append({"index": k, "name": name, "side": side, "object": int(sight.ids.size) / (s * s),
                           "window": [x, y, cam.width, cam.height]})
         out = {key: self.work / f"{self._stem(j)}_{key}.png" for key in ("render", "model")}
@@ -1205,8 +1157,7 @@ WITHOUT_LOAD = {"blur": _blur, "hand_paint": _hand_paint,
 # What a loaded prop is asked (the module doc): command -> its answer.
 COMMANDS: dict[str, Callable[[Prop, dict[str, Any]], dict[str, Any]]] = {
     "view": lambda prop, r: prop.view(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False),
-    "sheet": lambda prop, r: prop.sheet(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False,
-                                        r.get("start") or None),
+    "sheet": lambda prop, r: prop.sheet(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False),
     "mask": lambda prop, r: prop.mask(int(r["index"])),
     "keep_plan": lambda prop, r: prop.keep_plan(Path(r["out"])),
     "paint": lambda prop, r: prop.paint_sheet(int(r["index"]), Path(r["picture"]), _path(r, "colour"),

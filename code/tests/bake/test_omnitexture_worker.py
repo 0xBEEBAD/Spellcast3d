@@ -950,55 +950,6 @@ def test_two_views_painted_together_lie_in_one_sheet_and_each_takes_its_own_part
         prop.close()
 
 
-def test_a_sheets_start_takes_the_colours_of_the_props_own_picture_from_top_to_bottom(tmp_path: Path) -> None:
-    """For a model made without its texture (plain grey, which would stay in a painting that starts from it): the
-    picture a sheet starts from has each figure in the colours of the prop's own picture, by height - read from
-    the figure alone, by the picture's alpha or, without one, by what stands out from its border. What Qwen-Image
-    is shown (the depth map) stays as it is, and without `start` so does the start."""
-    red, blue = (230, 20, 20), (20, 20, 230)
-    figure = np.zeros((80, 40, 4), np.uint8)
-    figure[10:40, 10:30], figure[40:70, 10:30] = (*red, 255), (*blue, 255)
-    cut_out, opaque = tmp_path / "cut-out.png", tmp_path / "opaque.png"
-    Image.fromarray(figure).save(cut_out)
-    on_white = np.full((80, 40, 3), 255, np.uint8)
-    on_white[figure[..., 3] > 0] = figure[..., :3][figure[..., 3] > 0]
-    Image.fromarray(on_white).save(opaque)
-    for picture in (cut_out, opaque):
-        heights = w.height_colours(picture)
-        assert heights.shape == (w.HEIGHTS, 3) and heights.dtype == np.uint8
-        assert np.abs(heights[:w.HEIGHTS // 2 - 3].astype(int) - red).max() <= 3, picture.name
-        assert np.abs(heights[w.HEIGHTS // 2 + 3:].astype(int) - blue).max() <= 3, picture.name
-        assert (np.diff(heights[:, 0].astype(int)) <= 0).all(), "one smooth step from the red to the blue"
-    blank = tmp_path / "blank.png"
-    Image.fromarray(np.full((8, 8, 3), 200, np.uint8)).save(blank)
-    assert (w.height_colours(blank) == 200).all(), "nothing stands out: all of it"
-    heights = w.height_colours(cut_out)
-    hit = np.zeros((12, 6), bool)
-    hit[2:10, 1:5] = True
-    coloured = w.by_height(heights, hit)
-    assert coloured.shape == (32, 3) and (coloured[:4] == heights[0]).all() and (coloured[-4:] == heights[-1]).all()
-    assert w.by_height(heights, np.zeros((3, 3), bool)).shape == (0, 3)
-
-    work = tmp_path / "work"
-    work.mkdir()
-    prop = w.Prop(box(tmp_path / "box.glb"), work, SIZE, 2, together=[SIZE, 2 * SIZE, 4 * SIZE])
-    try:
-        plain = prop.sheet(0, mask=False)
-        own, shown = (np.asarray(Image.open(plain[key]).convert("RGB")).copy() for key in ("model", "render"))
-        made = prop.sheet(0, mask=False, start=str(cut_out))
-        start = np.asarray(Image.open(made["model"]).convert("RGB"))
-        assert (np.asarray(Image.open(made["render"]).convert("RGB")) == shown).all(), "the depth map as it was"
-        assert ((start > 0).any(axis=-1) == (own > 0).any(axis=-1)).all(), "the same figures, in other colours"
-        for view in made["views"]:
-            x, y, width, height = view["window"]
-            rows = np.nonzero((start[y:y + height, x:x + width] > 0).any(axis=(1, 2)))[0]
-            top, bottom = start[y + rows[0], x:x + width], start[y + rows[-1], x:x + width]
-            assert (top[(top > 0).any(axis=-1)] == heights[0]).all() and (bottom[(bottom > 0).any(axis=-1)] == heights[-1]).all()
-        assert (own[(own > 0).any(axis=-1)] == GREY).all(), "without it: the model's own texture"
-    finally:
-        prop.close()
-
-
 def test_a_picture_twice_its_sheets_size_goes_on_where_the_sheets_own_does(tmp_path: Path) -> None:
     """A picture a network made larger (the detail pass) is read with all its pixels ("scale"): what it shows
     lands on the texels the sheet's own picture puts it on - not half a sheet pixel beside them, which a larger
