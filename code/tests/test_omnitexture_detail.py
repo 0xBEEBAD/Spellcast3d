@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import time
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -147,6 +148,41 @@ def test_the_pass_has_the_card_loads_its_network_once_and_composes_each_prop_aga
     said = [event[2] for event in made.events if event[:2] == ("working", "a")]
     assert said == ["Upscaling the painted views (1 of 2)…", "Upscaling the painted views (2 of 2)…",
                     omnitexture_detail.COMPOSING]
+
+
+def test_the_passes_program_is_started_while_the_job_paints_and_the_pass_takes_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Started and told to read its kinds' code before the card is lent; the pass loads into that one. A job that
+    ends without a pass stops it. Nothing is started for a job no prop of which asks, nor with the RAM short."""
+    made = Pass(monkeypatch)
+    items = [_item(tmp_path, "a"), _item(tmp_path, "b", detail=None)]
+    over = omnitexture_detail.ahead(items)
+    assert over is not None
+    made.run(items[:1])
+    done = [event for event in made.events if event[0] in ("lent", "started", "prepare", "load", "stopped")]
+    assert done == [("started",), ("prepare", "upscaled"), ("lent", omnitexture_detail.LENT), ("load", "upscaled"),
+                    ("stopped",)]
+    over()
+    assert made.events.count(("stopped",)) == 1, "the pass took it: nothing left to stop"
+
+    made.events.clear()
+    over = omnitexture_detail.ahead(items)              # ... and the job is cancelled before any pass
+    over()
+    for _ in range(200):
+        if ("stopped",) in made.events:
+            break
+        time.sleep(0.01)
+    assert [event[0] for event in made.events] == ["started", "prepare", "stopped"]
+    made.events.clear()
+    made.run(items[:1])
+    assert made.events.count(("started",)) == 1, "none left over from that job: the pass starts its own"
+
+    assert omnitexture_detail.ahead(items[1:]) is None
+    repaint = _item(tmp_path, "c")
+    repaint.params["retouch"] = {"mask": "m.png"}
+    assert omnitexture_detail.ahead([repaint]) is None
+    monkeypatch.setattr(omnitexture, "free_ram_mb", lambda: omnitexture_detail.AHEAD_RAM_MB - 1)
+    assert omnitexture_detail.ahead(items) is None
 
 
 def test_a_prop_the_pass_cannot_improve_keeps_its_result_and_the_others_go_on(

@@ -132,11 +132,14 @@ def test_a_larger_picture_held_to_its_own_keeps_only_what_is_finer_than_its_pixe
 def test_the_program_answers_one_line_a_request_and_says_what_it_cannot_do() -> None:
     asked = io.StringIO("\n".join(json.dumps(request) for request in (
         {"cmd": "enlarge", "picture": "a.png", "out": "b.png"}, {"cmd": "load", "kind": "8k", "models": "."},
+        {"cmd": "prepare", "kind": "upscaled", "models": "."}, {"cmd": "prepare", "kind": "8k", "models": "."},
         {"cmd": "quit"}, {"cmd": "load", "kind": "upscaled", "models": "."})) + "\n")
     answered = io.StringIO()
     assert dw.main(asked, answered) == 0
-    first, second = (json.loads(line) for line in answered.getvalue().splitlines())
+    first, second, ahead, unknown = (json.loads(line) for line in answered.getvalue().splitlines())
     assert "'enlarge' before 'load'" in first["error"] and "unknown kind '8k'" in second["error"]
+    assert ahead["ok"] and ahead["kind"] == "upscaled" and "unknown kind '8k'" in unknown["error"]
+    assert not torch.cuda.is_initialized(), "nothing of it is on the card"
 
 
 def test_as_many_of_the_dits_blocks_stay_on_the_card_as_it_has_room_for() -> None:

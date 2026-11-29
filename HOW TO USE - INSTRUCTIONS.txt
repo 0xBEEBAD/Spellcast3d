@@ -413,8 +413,9 @@
 	             -  "Upscaled": a small sharpening network makes every painted view twice as large -
 	                crisper edges and finer grain, under a minute more per prop;
 	             -  "Detailed": SeedVR2 draws every painted view again at twice the size - clean
-	                edges, flat panels, real bevels where the painting was smeared. About 3 minutes
-	                more per prop on an RTX 3060, and about 4.5 GB of video memory.
+	                edges, flat panels, real bevels where the painting was smeared. About a minute
+	                and a half more per prop on an RTX 3060. It keeps as much of its network on the
+	                graphics card as the card has free: about 6 GB of an 8 GB card.
 	             The larger views only pay off on a 4K texture (the 3D stage's "Texture size"). It is
 	             the prop's own choice and holds from the next time the prop is painted; Ctrl+Z
 	             then shows the prop as Qwen-Image painted it, Ctrl+Y the larger one again.

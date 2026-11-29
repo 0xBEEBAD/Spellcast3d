@@ -4,6 +4,9 @@ Runs in Pixal3D's venv (PyTorch, on the graphics card), started by the hub (adap
 a job's props are painted and Qwen-Image has left the card. One request a line on stdin (JSON), one answer a line
 on stdout ({"ok": true, ...} or {"error", "kind"}); its log goes to stderr.
 
+    {"cmd": "prepare", "kind": "upscaled" | "detailed", "models": <paths.MODELS_DETAIL>}
+        -> what "load" reads of that kind's code, read from the disk now; nothing on the card -> {"kind"}
+           (optional, ahead of "load": while Qwen-Image still paints)
     {"cmd": "load", "kind": "upscaled" | "detailed", "models": <paths.MODELS_DETAIL>}
         -> that kind's network on the card -> {"kind", "half": whether it computes in half precision}
     {"cmd": "enlarge", "picture": <.png>, "depth": <the sheet's depth picture, black where no model>, "out": <.png>}
@@ -25,6 +28,7 @@ has it compute a single picture without that work.
 from __future__ import annotations
 
 import contextlib
+import importlib
 import json
 import os
 import re
@@ -128,6 +132,10 @@ def half_precision() -> bool:
 class Upscaled:
     """The "upscaled" kind."""
 
+    @staticmethod
+    def prepare(models: Path) -> None:
+        """(its network is in this file)"""
+
     def __init__(self, models: Path) -> None:
         self.half = half_precision()
         net = Upscaler.from_file(models / UPSCALER).to("cuda", memory_format=torch.channels_last)
@@ -172,6 +180,9 @@ SEEDVR2_ROOM = 3.0
 RESIDENT_LEAST = 4
 # The VAE works in tiles of this many pixels (under 1 GB at work on one), each sharing VAE_OVERLAP with the next.
 VAE_TILE, VAE_OVERLAP = 512, 64
+# The packages the runner is made of that take seconds to read from a disk and need no graphics card (prepare).
+SEEDVR2_READS = ("diffusers.models.autoencoders.vae", "diffusers.loaders.single_file_utils", "torch._dynamo",
+                 "torch.distributed.fsdp", "einops", "omegaconf", "rotary_embedding_torch", "safetensors.torch")
 
 
 def resident_blocks(free_gb: float) -> int:
@@ -183,15 +194,32 @@ class Detailed:
     """The "detailed" kind: SeedVR2, one figure of the sheet at a time, its models loaded once and kept."""
     half = False
 
-    def __init__(self, models: Path) -> None:
+    @staticmethod
+    def _runner(models: Path) -> Path:
+        """The runner's folder, its code and its packages where Python finds them."""
         root = models / SEEDVR2
         missing = [name for name in (SEEDVR2_DIT, SEEDVR2_VAE, *SEEDVR2_WHEELS) if not (root / name).is_file()]
         if missing or not (root / SEEDVR2_RUNNER / "inference_cli.py").is_file():
             raise RequestError(f"SeedVR2's files are not all in {root} ({', '.join(missing) or SEEDVR2_RUNNER})")
-        sys.path[:0] = [str(root / SEEDVR2_RUNNER), *(str(root / wheel) for wheel in SEEDVR2_WHEELS)]
+        for folder in (*(root / wheel for wheel in SEEDVR2_WHEELS), root / SEEDVR2_RUNNER):
+            if str(folder) not in sys.path:
+                sys.path.insert(0, str(folder))
         # diffusers imports xformers when it is there, and Pixal3D's xformers refuses its flash-attn: the runner
         # does without either.
         sys.modules.setdefault("xformers", None)
+        return root
+
+    @classmethod
+    def prepare(cls, models: Path) -> None:
+        """The module doc's "prepare": SEEDVR2_READS, as far as they are there."""
+        cls._runner(models)
+        with contextlib.redirect_stdout(sys.stderr):
+            for name in SEEDVR2_READS:
+                with contextlib.suppress(Exception):
+                    importlib.import_module(name)
+
+    def __init__(self, models: Path) -> None:
+        root = self._runner(models)
         swapped = BLOCKS - resident_blocks(torch.cuda.mem_get_info()[0] / 2 ** 30)
         asked = sys.argv
         sys.argv = [asked[0], "picture.png", "--model_dir", str(root), "--dit_model", SEEDVR2_DIT, "--batch_size",
@@ -332,10 +360,13 @@ def main(stdin=sys.stdin, stdout=sys.stdout) -> int:
             cmd = request.get("cmd") if isinstance(request, dict) else None
             if cmd == "quit":
                 break
-            if cmd == "load":
-                kind = str(request.get("kind"))
-                if kind not in KINDS:
-                    raise RequestError(f"unknown kind {kind!r}")
+            kind = str(request.get("kind")) if cmd in ("prepare", "load") else ""
+            if kind and kind not in KINDS:
+                raise RequestError(f"unknown kind {kind!r}")
+            if cmd == "prepare":
+                KINDS[kind].prepare(Path(request["models"]))
+                answer = {"kind": kind}
+            elif cmd == "load":
                 network = None                       # (the one before leaves the card first)
                 torch.cuda.empty_cache()
                 network = KINDS[kind](Path(request["models"]))

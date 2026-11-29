@@ -49,7 +49,7 @@ import logging
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -504,6 +504,7 @@ class JobQueue:
         batch = job.stage in adapter.batch_stages
         job.status = RUNNING
         after = False
+        over = None if batch else await self._ahead(job, adapter)
         self.procman.set_busy(tool_id, True)
         try:
             if batch:
@@ -513,6 +514,8 @@ class JobQueue:
                 after = await self._run_after(job, adapter)
         finally:
             self.procman.set_busy(tool_id, False)
+            if over is not None:
+                over()
         if after:       # the pass may have had the card to itself: the tool starts again for what the artist does next
             self.procman.start_early(tool_id, wish={"stage": job.stage})
         if job.cancel_requested:
@@ -591,6 +594,22 @@ class JobQueue:
             await self.procman.stop(tool_id)
 
     # ---- one more pass over the props a job has made --------------------------------------------
+    async def _ahead(self, job: Job, adapter: ToolAdapter) -> Callable[[], None] | None:
+        """The job's props as they stand, shown to the adapter before they are made (ToolAdapter.ahead) -> what
+        to call once the job is over."""
+        items: list[BatchItem] = []
+        for prop_id in job.prop_ids:
+            try:
+                prop, prop_dir, params = await self._prop_input(job, prop_id)
+            except ProjectError:
+                continue
+            items.append(BatchItem(prop_id=prop_id, prop=prop, params=params, prop_dir=prop_dir))
+        try:
+            return adapter.ahead(job.stage, items)
+        except Exception:
+            log.exception("Job %s: nothing is started ahead of the pass after its %s props", job.id, job.stage)
+            return None
+
     async def _run_after(self, job: Job, adapter: ToolAdapter) -> bool:
         """The props the job made, taken through one more pass together (ToolAdapter.afterwards names them,
         run_after does it) -> whether there was one. From there the job says where each prop is (Job.props): the

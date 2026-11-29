@@ -53,7 +53,7 @@ import logging
 import os
 import shutil
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import httpx
 
@@ -440,6 +440,13 @@ class QwenAdapter(ToolAdapter):
         held = _holding if running and _holding in ("turbo", "full") else "turbo"
         models = [omnitexture.model_of(prop) for prop in props]
         return [prop_id for _model, prop_id in sorted(zip(models, ids), key=lambda item: item[0] != held)]
+
+    def ahead(self, stage: str, items: list[BatchItem]) -> Callable[[], None] | None:
+        """Omni-Texture's detail pass has its program started while the props are painted (omnitexture_detail.py)."""
+        if stage != "omnitexture":
+            return None
+        from . import omnitexture_detail
+        return omnitexture_detail.ahead(items)
 
     def afterwards(self, stage: str, items: list[BatchItem]) -> list[BatchItem]:
         """Omni-Texture's props whose painted views are made larger once the job's last prop is painted

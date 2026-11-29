@@ -695,6 +695,15 @@ class PassAdapter(FakeAdapter):
     cancel."""
 
     seen: list[dict[str, Any]]
+    ahead_of: list[tuple[list[str], int]]       # per job: the props it showed ahead, and how many were made by then
+    over = 0                                    # the jobs that said they were over
+
+    def ahead(self, stage: str, items: list[Any]) -> Any:
+        self.ahead_of = [*getattr(self, "ahead_of", []), ([item.prop_id for item in items], len(self.calls))]
+
+        def over() -> None:
+            self.over += 1
+        return over
 
     def afterwards(self, stage: str, items: list[Any]) -> list[Any]:
         return [item for item in items if item.params.get("pass")]
@@ -736,6 +745,7 @@ def test_a_pass_after_a_jobs_props_says_where_each_is_and_keeps_what_was_made(tm
             assert done["status"] == "error" and list(done["errors"]) == [ids[1]], "only the prop its stage failed"
             assert _states(done) == ["done", "failed", "done", "done", "done"] and done["part"] is None
             assert done["warnings"] == {ids[2]: "It stays as it was made."}
+            assert forge.ahead_of == [(ids, 0)] and forge.over == 1, "told of the props ahead, and of the job's end"
             first, second, third = forge.seen       # the job, as the pass began each prop
             assert first["status"] == "running" and first["part"] == {"key": "polish", "label": "Polishing",
                                                                       "position": 1, "of": 4}

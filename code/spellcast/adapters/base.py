@@ -263,6 +263,12 @@ class ToolAdapter(abc.ABC):
         """
         raise NotImplementedError(f"{type(self).__name__} does not run the {ctx.stage} stage for all props at once")
 
+    def ahead(self, stage: str, items: list[BatchItem]) -> Callable[[], None] | None:
+        """Told as a run_stage job of `stage` begins, with its props as they stand before they are made: what the
+        pass after them (afterwards / run_after) can start meanwhile -> what the queue calls once the job is over,
+        pass or none, to let go of what no pass took; None when nothing was started. Default: None."""
+        return None
+
     def afterwards(self, stage: str, items: list[BatchItem]) -> list[BatchItem]:
         """Of the props a run_stage job of `stage` has made (`items`: each as it stands now, its result in
         prop[stage]), those that get one more pass together once the last of them is made (run_after: Omni-Texture's

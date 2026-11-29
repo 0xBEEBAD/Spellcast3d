@@ -6,6 +6,9 @@ texture can hold. A prop asks for more with its setting omnitexture.settings.det
 its last prop is painted (QwenAdapter.run_after), so Qwen-Image is loaded once and a network once, whatever the
 number of props:
 
+0. While the job still paints, the pass's program is started and reads its code from the disk (`ahead`): on a PC
+   whose file cache Qwen-Image's models have filled that takes a quarter of a minute, which the pass then need not
+   wait for. Nothing of it is on the graphics card yet.
 1. Qwen-Image leaves the graphics card (AfterContext.lend_card): the network has the card to itself, and the PC's
    memory.
 2. launchers/detail_worker.py (Pixal3D's venv: PyTorch) loads a kind's network and makes every picture of every
@@ -25,9 +28,10 @@ import contextlib
 import dataclasses
 import logging
 import os
+import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .. import paths, projects
 from ..install import models
@@ -67,6 +71,8 @@ NOT_HERE = ("Its painted views were not made larger: the network for that is not
             "downloads it at its next start. " + KEPT)
 # Results composed again at the same time, when the PC has the RAM for the workers (each a worker's planning peak).
 COMPOSE_MOST = 2
+# With less RAM free than this nothing is started ahead of the pass: the painting has the PC's memory first.
+AHEAD_RAM_MB = 4000
 
 
 wanted = omnitexture.detail_asked
@@ -111,6 +117,64 @@ class DetailWorker(omnitexture.Worker):
     does = "makes the painted views larger"
 
 
+class _Ahead:
+    """The pass's program, started while its job still paints and told to read its kinds' code (its "prepare").
+    `take` hands it to the pass; `over` - the job's end - stops it when no pass took it."""
+
+    def __init__(self, kinds: list[str]) -> None:
+        self._worker: DetailWorker | None = None
+        self._taken = False
+        self._starting = threading.Thread(target=self._start, args=(kinds,), name="detail-ahead", daemon=True)
+        self._starting.start()
+
+    def _start(self, kinds: list[str]) -> None:
+        worker: DetailWorker | None = None
+        try:
+            worker = DetailWorker()
+            for kind in kinds:
+                worker.call({"cmd": "prepare", "kind": kind, "models": str(paths.MODELS_DETAIL)})
+            self._worker = worker
+        except Exception as exc:        # the pass starts one of its own
+            log.info("Omni-Texture: the detail pass's program was not started ahead (%s)", exc)
+            if worker is not None:
+                worker.stop()
+
+    def take(self) -> DetailWorker | None:
+        """The program, once it has read its code (blocking), or None when it did not start or has ended."""
+        self._taken = True
+        self._starting.join()
+        worker, self._worker = self._worker, None
+        return worker if worker is not None and worker.alive() else None
+
+    def over(self) -> None:
+        global _ahead
+        if _ahead is self:
+            _ahead = None
+        if not self._taken:
+            threading.Thread(target=self._stop, name="detail-ahead-over", daemon=True).start()
+
+    def _stop(self) -> None:
+        worker = self.take()
+        if worker is not None:
+            worker.stop()
+
+
+_ahead: _Ahead | None = None        # what the job that paints now started for its pass
+
+
+def ahead(items: list[BatchItem]) -> Callable[[], None] | None:
+    """ToolAdapter.ahead for a job that paints `items`: the module doc's step 0, when any of them asks for a kind
+    that can run here and the PC has the RAM to spare."""
+    global _ahead
+    kinds = [kind for kind in NETWORKS if available(kind)
+             and any(wanted(item.params) == kind and not item.params.get("retouch") for item in items)]
+    free = omnitexture.free_ram_mb()
+    if not kinds or (free is not None and free < AHEAD_RAM_MB):
+        return None
+    started = _ahead = _Ahead(kinds)
+    return started.over
+
+
 def _pictures(item: BatchItem) -> list[Path]:
     """The pictures of the prop's result that went onto its model, each to be made larger."""
     block = item.prop.get("omnitexture") or {}
@@ -138,7 +202,9 @@ async def run(ctx: AfterContext, items: list[BatchItem]) -> None:
     for item in items:
         ctx.update(item.prop_id, WAITING, 0.0, WAITS)
     composing: list[asyncio.Task[None]] = []
-    worker: DetailWorker | None = None
+    global _ahead
+    started, _ahead = _ahead, None
+    worker = await asyncio.to_thread(started.take) if started is not None else None
     async with ctx.lend_card(LENT):
         room = asyncio.Semaphore(_compose_room(items))
         try:
