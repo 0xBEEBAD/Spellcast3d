@@ -425,6 +425,15 @@ export function omniViews(block) {
  */
 export const omniViewsHidden = (block) => !!block?.glb && baseOf(block)?.hidden === true;
 
+// How fine a prop's painted views go onto its model (projects.py OMNITEXTURE_DETAILS): as Qwen-Image paints them,
+// or made larger first by a network (adapters/omnitexture_detail.py).
+export const OMNI_DETAILS = ['original', 'upscaled', 'detailed'];
+/** The detail a prop asks for, the next time it is painted (omnitexture.settings.detail). */
+export const omniDetailAsked = (box) => (OMNI_DETAILS.includes(box?.omnitexture?.settings?.detail)
+  ? box.omnitexture.settings.detail : OMNI_DETAILS[0]);
+/** The detail the result shown was composed with ("upscaled", "detailed"), or null: as Qwen-Image painted it. */
+export const omniDetailMade = (block) => (block?.glb && baseOf(block)?.detail) || null;
+
 /**
  * The eye on a prop's painted views (stages/omnitexture.js) is there: to hide them while the 3D model is the one they
  * were painted on (the hub puts that model's own texture in their place), to show them again always.

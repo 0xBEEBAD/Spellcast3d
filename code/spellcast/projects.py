@@ -552,11 +552,18 @@ def _step_before(steps: list[str], step: str) -> str | None:
     return steps[steps.index(step) - 1] if step in steps[1:] else None
 
 
+# How much detail a prop's Omni-Texture gets (omnitexture.settings.detail): as Qwen-Image paints it, the first, or
+# its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
+OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
+
+
 def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
     """Omni-Texture settings a page sends (PATCH), checked -> a copy. ProjectError (400) in the artist's words."""
     out = dict(changes)
     if "chosen" in out and not isinstance(out["chosen"], bool):
         raise ProjectError("A prop is either chosen for Omni-Texture or not. Reload the page and click it again.")
+    if "detail" in out and out["detail"] not in OMNITEXTURE_DETAILS:
+        raise ProjectError("That is not a detail Omni-Texture knows. Reload the page and pick one again.")
     return out
 
 
@@ -1209,7 +1216,9 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
                                                    for key in ("picture", "layer")}}
                         for v in b["views"] if isinstance(v, dict) and isinstance(v.get("folder"), str)],
                      **({"hidden": True, "shown": b["shown"]}
-                        if b.get("hidden") is True and isinstance(b.get("shown"), str) else {})}
+                        if b.get("hidden") is True and isinstance(b.get("shown"), str) else {}),
+                     # (composed from its views' larger pictures: adapters/omnitexture_detail.py)
+                     **({"detail": b["detail"]} if b.get("detail") in OMNITEXTURE_DETAILS[1:] else {})}
                     for b in bases if isinstance(b, dict) and isinstance(b.get("glb"), str)
                     and isinstance(b.get("views"), list)]
                 if not block["repaints"] and not block["bases"]:

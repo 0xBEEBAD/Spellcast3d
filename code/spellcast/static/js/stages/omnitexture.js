@@ -34,8 +34,8 @@ import {
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  TAKEN_OFF, omniBatch, omniChosen, omniOwn, omniRepaints, omniStatus, omniTakeOff, omniTakenOff, omniTextured,
-  omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
+  TAKEN_OFF, omniBatch, omniChosen, omniDetailAsked, omniDetailMade, omniOwn, omniRepaints, omniStatus, omniTakeOff,
+  omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
@@ -61,6 +61,24 @@ const MASKED = {
   title: 'Qwen-Image repaints only what you masked, as you see it from here. (Put the mask marker down and discard '
     + 'the mask to paint the whole Omni-Texture again.)',
 };
+// The panel's Detail: how fine the prop's painted views lie on its model (rules.js OMNI_DETAILS), each on two lines
+// like the Images stage's models. The hub says which of them it can make (status.omnitexture_details).
+const DETAILS = [
+  { value: 'original', name: 'Original', title: 'The painted views go onto the model as Qwen-Image paints them.' },
+  {
+    value: 'upscaled', name: 'Upscaled', note: '(Better)',
+    title: 'Once the props are painted, a sharpening network makes every painted view twice as large before it goes '
+      + 'onto the model: crisper edges and finer grain. Takes about a minute more per prop.',
+  },
+  {
+    value: 'detailed', name: 'Detailed', note: '(Best)',
+    title: 'Once the props are painted, a second image model draws every painted view again at twice the size, '
+      + 'adding detail of its own, before it goes onto the model. The slowest.',
+  },
+];
+const DETAIL_HINT = 'For this prop, from the next time it is painted. Ctrl+Z shows it as Qwen-Image painted it.';
+const DETAIL_ABSENT = 'Not part of this Spellcast3D yet.';
+const DETAIL_COMING = 'Its network is not on this PC yet: Spellcast3D downloads it at its next start.';
 const WHAT = 'Qwen-Image 2.1 paints the 3D model from a few sides and the pictures are projected back onto it: a new, sharper '
   + 'colour texture. The shape stays the same, and Project bakes these colours.';
 const LIVE_LINGER_MS = 600;   // the last rough picture stays this long after its prop: the model arrives meanwhile
@@ -659,8 +677,29 @@ function buildProp(prop) {
   // the rest.
   const faster = fasterSwitch('omnitexture');
   const fasterBox = h('div', { class: 'ot-faster' }, faster);
+  const detail = segmented(DETAILS.map((d) => ({
+    value: d.value,
+    label: h('span', { class: 'sv-model-text' }, h('span', { class: 'sv-model-name' }, d.name),
+      d.note ? h('small', { class: 'sv-model-note' }, d.note) : null),
+  })), omniDetailAsked(prop), (v) => queueSettings(id, 'omnitexture', { detail: v }));
+  detail.setAttribute('aria-label', 'Detail');
+  const detailBox = h('div', { class: 'ot-detail' },
+    field('Detail', h('div', { class: 'sv-model' }, detail), DETAIL_HINT));
+  /** The choice as the prop has it; a kind the hub cannot make is dimmed and says why. */
+  function syncDetail(p) {
+    const asked = omniDetailAsked(p);
+    detail.set(asked);
+    const known = store.status?.omnitexture_details;
+    for (const [i, button] of detail.buttons.entries()) {
+      const { value, title } = DETAILS[i];
+      const kind = Array.isArray(known) ? known.find((k) => k?.kind === value) : null;
+      const ready = value === 'original' || kind?.ready === true;
+      button.disabled = !ready && value !== asked;
+      button.title = ready ? title : `${title} ${value === 'upscaled' ? DETAIL_COMING : DETAIL_ABSENT}`;
+    }
+  }
   const sidePanel = h('div', { class: 'sv-side' },
-    h('div', { class: 'sv-side-scroll' }, heading, stats, picturesBox, fasterBox), foot);
+    h('div', { class: 'sv-side-scroll' }, heading, stats, picturesBox, detailBox, fasterBox), foot);
   const el = h('div', { class: 'sv sv-omnitexture' }, media, sidePanel);
 
   let shownViews = null;
@@ -688,6 +727,7 @@ function buildProp(prop) {
       ['Views', views.length ? `${views.length}${drawn < views.length
         ? `, painted in ${plural(drawn, 'picture')}` : ''}` : null],
       ['Seed', st.seed ?? null],
+      ['Detail', detailMade(block, st)],
     ], notes));
     const offered = omniTakeOff(p, { canRun: canRun() });
     const viewsOff = omniViewsHidden(block);
@@ -722,6 +762,13 @@ function buildProp(prop) {
     }));
     pictures.replaceChildren(...viewTiles, ...repaintTiles);
     syncFade();
+  }
+
+  /** The Detail the result shown was made with, and the time that took; nothing for one as painted. */
+  function detailMade(block, st) {
+    const made = DETAILS.find((d) => d.value === omniDetailMade(block));
+    if (!made) return null;
+    return typeof st.detail_seconds === 'number' ? `${made.name}, ${duration(st.detail_seconds)} more` : made.name;
   }
 
   /** A painted view's picture (its tile takes the clicks): pointed at, the model shows the view alone. */
@@ -761,6 +808,8 @@ function buildProp(prop) {
     busy.sync(p, wholeJob() ? HELD : '');
     go.sync();
     syncMask(p);
+    detailBox.hidden = !chosen || !canRun();
+    syncDetail(p);
     fasterBox.hidden = !faster.applies();
     faster.sync();
   }

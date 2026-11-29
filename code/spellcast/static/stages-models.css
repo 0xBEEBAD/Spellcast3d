@@ -114,6 +114,9 @@
 .mk-lens .range::-webkit-slider-thumb { width: 14px; height: 14px; margin-top: -4px; }
 /* The panel's "Faster image generation": apart from what is above it, by the panel's own gap once more. */
 .ot-faster { margin-top: 16px; }
+/* The panel's Detail (Original | Upscaled | Detailed, each with its word under it: the Images stage's .sv-model). */
+.ot-detail { margin-top: 16px; }
+.ot-detail[hidden] { display: none; }
 /* The panel's foot as "Render Masked": the mask's words above it, "No Facets" on its left (maskbar.js side). */
 .ot-mask-words { display: flex; flex-direction: column; gap: 6px; }
 .ot-mask-words[hidden] { display: none; }

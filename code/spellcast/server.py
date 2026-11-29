@@ -716,7 +716,11 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.get("/api/status")
     async def status() -> dict[str, Any]:
         """{"version", "gpu", "settings_warnings", "tools", "stage_tools": {stage: [the registered tools that run
-        it]}, "config": config_status() as the hub started, "install", "multiview", "qwen_full", "flux3", "hi3d"}."""
+        it]}, "config": config_status() as the hub started, "install", "multiview", "qwen_full", "flux3", "hi3d",
+        "omnitexture_details": [{"kind", "ready"}], the detail a prop's Omni-Texture may have and whether its network
+        is here (adapters/omnitexture_detail.py kinds)}."""
+        from .adapters import omnitexture_detail
+
         config_warnings = hub.config_watch.warnings() if hub.config_watch is not None else []
         return {"version": __version__, "gpu": await hub.gpu_info(),
                 "settings_warnings": hub.settings.warnings + config_warnings, "tools": hub.procman.all_status(),
@@ -726,7 +730,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                 "multiview": await asyncio.to_thread(multiview_status),
                 "qwen_full": await asyncio.to_thread(qwen_full_status),
                 "flux3": await asyncio.to_thread(flux3_status),
-                "hi3d": await asyncio.to_thread(hi3d_status)}
+                "hi3d": await asyncio.to_thread(hi3d_status),
+                "omnitexture_details": await asyncio.to_thread(omnitexture_detail.kinds)}
 
     def multiview_status() -> dict[str, Any]:
         """{"available", "downloading", "done_bytes", "total_bytes", "error"} of Pixal3D's multi-view models."""

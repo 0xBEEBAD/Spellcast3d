@@ -60,7 +60,7 @@ import httpx
 from .. import config, gpu, paths
 from ..install import models as model_files
 from ..install import sdcpp as engine_pin
-from .base import LaunchSpec, StageContext, StageError, ToolAdapter, ToolNeedsRestart
+from .base import AfterContext, BatchItem, LaunchSpec, StageContext, StageError, ToolAdapter, ToolNeedsRestart
 from .images_common import masked_change, reference_files, results_patch, save_candidates
 
 log = logging.getLogger(__name__)
@@ -441,10 +441,22 @@ class QwenAdapter(ToolAdapter):
         models = [omnitexture.model_of(prop) for prop in props]
         return [prop_id for _model, prop_id in sorted(zip(models, ids), key=lambda item: item[0] != held)]
 
+    def afterwards(self, stage: str, items: list[BatchItem]) -> list[BatchItem]:
+        """Omni-Texture's props whose painted views are made larger once the job's last prop is painted
+        (omnitexture_detail.py)."""
+        if stage != "omnitexture":
+            return []
+        from . import omnitexture_detail
+        return omnitexture_detail.afterwards(items)
+
+    async def run_after(self, ctx: AfterContext, items: list[BatchItem]) -> None:
+        from . import omnitexture_detail
+        await omnitexture_detail.run(ctx, items)
+
     # ---- work -------------------------------------------------------------
     def check_settings(self, stage: str, settings: dict[str, Any]) -> None:
         if stage == "omnitexture":
-            return                      # its only setting is the artist's choice of props
+            return                      # (the artist's choice of props and of detail: checked when they are set)
         qwen_settings(settings)
         self.check_model(settings)      # a job for a "full" / "flux3" prop is refused at once while it cannot draw
 

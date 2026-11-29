@@ -74,6 +74,10 @@ hand (hand_paint); all but the first without Qwen-Image. What was painted by han
 beside its model, and goes on again over the step's repaint wherever the step is made again (a fade, a picture
 hidden or taken off).
 
+A prop may ask for more detail than Qwen-Image paints (its setting "detail"): once the job's props are painted, a
+network makes each picture that went onto a model twice as large, and the result is composed again from those
+(omnitexture_detail.py; enlarged). That is one more step after the result as painted, which Ctrl+Z shows again.
+
 All of that also without an Omni-Texture job: begin_own makes a copy of the 3D model the first step of a result
 without views (projects.omnitexture_own), for a prop the artist only wants to touch up. And whatever the artist
 painted or had repainted stays on top when a job paints the prop (again): run lays the hand paint over its new
@@ -238,6 +242,13 @@ NOT_UNDER = "That repaint cannot be taken off: the model it was painted onto is 
 LATER_GONE = "That picture cannot be taken off: a repaint on the model can no longer be put on again."
 NO_RECOMPOSE = "That view cannot be taken off: {why}. Omni-Texture the prop again instead."
 MAX_STEPS = 12                  # the results kept for Ctrl+Z (each a 3D model's file)
+# The detail pass (omnitexture_detail.py): a picture made larger is kept beside the one it was made from, under its
+# kind's name (<kind>.png), DETAIL_SCALE times its sides (the detail worker's SCALE).
+DETAIL_SCALE = 2
+# A job's worker keeps its plan beside the model of a prop that asks for detail (its "keep_plan"): the pass's worker
+# takes it and puts the larger pictures on without looking through a camera again. Gone once the pass has used it.
+PLAN = "plan.npz"
+NO_DETAIL = "The painted views are hidden, so there is nothing to make larger. Show them again first."
 # Less than this share of the masked texels in the camera's sight (the rest hidden, turned away or off the picture):
 # the artist is told, for those stay as they were.
 OUT_OF_SIGHT = 0.5
@@ -258,14 +269,17 @@ SPARE_HOLDS_MB = 850            # texels (ram_needed: a worker's peak while it p
 
 class Worker:
     """omnitexture_worker.py in the imesh venv, one command at a time (blocking: call it in a thread)."""
+    venv = paths.IMESH                  # the launchers' program `script`, run in this venv
+    script = "omnitexture_worker.py"
+    does = "paints the texture"         # "the program that ...", in the words an error gives the artist
 
     def __init__(self) -> None:
-        argv = [str(paths.venv_python(paths.IMESH)), str(paths.LAUNCHERS / "omnitexture_worker.py")]
+        argv = [str(paths.venv_python(self.venv)), str(paths.LAUNCHERS / self.script)]
         try:
-            self.proc = procman.spawn_in_job(argv, paths.LAUNCHERS, paths.clean_env(paths.IMESH),
+            self.proc = procman.spawn_in_job(argv, paths.LAUNCHERS, paths.clean_env(self.venv),
                                              getattr(subprocess, "CREATE_NO_WINDOW", 0), stdin=subprocess.PIPE)
         except OSError as e:
-            raise StageError(f"Spellcast3D could not start the program that paints the texture ({e}). Run "
+            raise StageError(f"Spellcast3D could not start the program that {self.does} ({e}). Run "
                              "tools/update.bat, or download Spellcast3D again.") from e
         self._one = threading.Lock()            # a command and its answer: never two threads' at once
 
@@ -288,18 +302,18 @@ class Worker:
                     answer = None
                 if not isinstance(answer, dict) or not ({"ok", "error"} & answer.keys()):
                     if line:
-                        log.info("omnitexture worker: %s", line)
+                        log.info("%s: %s", self.script, line)
                     continue
                 if "error" in answer:
                     log.log(logging.INFO if answer.get("kind") == "user" else logging.ERROR,
-                            "omnitexture worker: %s", answer["error"])
+                            "%s: %s", self.script, answer["error"])
                     raise StageError(str(answer["error"]))
                 return answer
         except OSError:
             pass
         finally:
             timer.cancel()
-        raise StageError("The program that paints the texture stopped unexpectedly. Try again; the details are in "
+        raise StageError(f"The program that {self.does} stopped unexpectedly. Try again; the details are in "
                          "code/logs/hub.log.")
 
     def alive(self) -> bool:
@@ -489,6 +503,12 @@ def ram_needed(base_mb: int, holds_mb: int, glb: Path) -> int:
     times as much at 4096)."""
     side = texture_side(glb) or 2048
     return base_mb + round(holds_mb * max(0.0, (side / 2048) ** 2 - 1))
+
+
+def detail_asked(params: Mapping[str, Any] | None) -> str | None:
+    """The kind of detail a prop's settings ask for (omnitexture_detail.py), or None: as Qwen-Image paints it."""
+    kind = (params or {}).get("detail")
+    return kind if isinstance(kind, str) and kind in projects.OMNITEXTURE_DETAILS[1:] else None
 
 
 def view_count(params: Mapping[str, Any] | None) -> int:
@@ -918,6 +938,8 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
                        refs=others if send else [], blur=blur, preview=ctx.preview is not None)
         started = time.monotonic()
         before = _signature(src)
+        for used_up in (ctx.prop_dir / FOLDER).glob(f"ot_*/{PLAN}"):    # (of a job whose pass never ran)
+            used_up.unlink(missing_ok=True)
         folder = _next_folder(ctx.prop_dir / FOLDER)
         work = folder.with_name(folder.name + ".tmp")
         count = view_count(params)
@@ -956,6 +978,8 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         # The pictures Qwen-Image paints: a view each, or several views together in a sheet (the worker's layout).
         sheets = loaded.get("sheets") or [{"size": SIZE, "views": [k]} for k in range(len(loaded["views"]))]
         total = len(sheets)
+        if detail_asked(params):        # (apart: without it the pass's worker makes the plan itself)
+            line.ask({"cmd": "keep_plan", "out": str(work / PLAN)}, apart=True)     # (beside the model: kept_plan)
         # The worker beside Qwen-Image (the module doc): while a picture is drawn it makes that picture's mask
         # (which waits for its plan) and the next picture's inputs and mask, then puts the picture before onto
         # the model.
@@ -1734,9 +1758,33 @@ def _index_of(view: str) -> int:
     return int(view.rsplit("/", 1)[-1].split("-", 1)[0])
 
 
-def _painted_with(folder: Path, albedo: Any) -> dict[str, str]:
+def went_on(folder: Path) -> Path:
+    """The picture kept in `folder` (a sheet's, or that of a view painted alone) as it went onto the model: its
+    lighting taken off and in the tone of the pictures before it, else - the add-on failed - the painting."""
+    projected = folder / "projected.png"
+    return projected if projected.is_file() else folder / "answer.png"
+
+
+def painted_folders(prop_dir: Path, block: Mapping[str, Any], views: list[dict[str, Any]]) -> list[Path]:
+    """The folders of the pictures Qwen-Image painted `views` in, each once: a sheet's for views painted together,
+    else the view's own."""
+    painted_in = {_index_of(view): sheet["folder"] for sheet in block.get("sheets") or [] for view in sheet["views"]}
+    return list(dict.fromkeys(prop_dir / painted_in.get(_index_of(view["folder"]), view["folder"]) for view in views))
+
+
+def kept_plan(prop_dir: Path, result: str) -> Path:
+    """Where the job that made `result` kept its worker's plan for the detail pass (PLAN), if it did."""
+    return (prop_dir / result).with_name(PLAN)
+
+
+def _painted_with(folder: Path, albedo: Any, detail: str | None = None) -> dict[str, Any]:
     """What the job put onto the model of the picture kept in `folder`: the albedo add-on's answer, in the
-    painting's colour when the job's ALBEDO_COLOUR was "painting" (stats "albedo"), else the painting itself."""
+    painting's colour when the job's ALBEDO_COLOUR was "painting" (stats "albedo"), else the painting itself.
+    With `detail` and that kind's larger picture kept there: that one, with all its pixels - made from the
+    picture as it went on (went_on), so only a painting's is still brought to the tone of those before it."""
+    larger = folder / f"{detail}.png" if detail else None
+    if larger is not None and larger.is_file():
+        return {"picture": str(larger), "scale": DETAIL_SCALE, "agree": went_on(folder).name != "projected.png"}
     if albedo and (folder / "albedo.png").is_file():
         return {"picture": str(folder / "albedo.png"),
                 **({"colour": str(folder / "answer.png")} if albedo == "painting" else {})}
@@ -1766,15 +1814,20 @@ def _laid_out_otherwise(prop_dir: Path, block: Mapping[str, Any], loaded: Mappin
     return False
 
 
-def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, Any]], base: str) -> dict[str, Any]:
-    """The result `base` composed again from `views` alone (of the painted views it holds, all but one): the
+def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, Any]], base: str,
+               detail: str | None = None, cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """The result `base` composed again from `views` alone (of the painted views it holds): the
     worker loads the 3D model as the job did - the job's cameras and sheets - and puts each of their pictures on
     as the job did, in the tone of the pictures before it; the views taken off paint nothing, as if their cameras
     were not there, so what only they painted goes to the next best camera, else keeps the model's own texture,
     retinted. What was painted by hand on `base` goes on over that. Qwen-Image is not asked -> the new result's
     record (omnitexture.bases): its model, and per view its folder, what of it went on now and its share of the
-    texture now (layer)."""
+    texture now (layer).
+    `detail`: from the larger pictures of that kind (_painted_with), as far as they are kept; a result that was
+    composed from larger pictures is again. The record says so ("detail"), and its views keep the pictures they
+    had: what went on is the same picture, only finer. `cancelled`: asked before each picture (StageError)."""
     block = prop.get("omnitexture") or {}
+    detail = detail or (_base_of(block, base) or {}).get("detail")
     stats = block.get("stats") or {}
     sheets = stats.get("sheets")
     if not projects.omnitexture_fresh(prop):
@@ -1783,6 +1836,7 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
         raise StageError(NO_RECOMPOSE.format(why="it was made by an older Spellcast3D"))
     job = {_index_of(view["folder"]): view["folder"] for view in _job_views(block)}
     keep = {_index_of(view["folder"]): view["folder"] for view in views}
+    picture = {_index_of(view["folder"]): view.get("picture") for view in views}
     # the sides the job's layout could take (a job from before that was kept: its largest sheet's)
     most = int(stats.get("sheet_side") or max(int(sheet.get("side") or SIZE) for sheet in sheets))
     together = None if all(len(sheet.get("views") or []) == 1 for sheet in sheets) \
@@ -1794,23 +1848,41 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
     work = folder.with_name(folder.name + ".tmp")
     shutil.rmtree(work, ignore_errors=True)
     (work / "views").mkdir(parents=True)
+
+    def kept(path: Path) -> str:        # (what lies in the work folder lies in the result's at the end)
+        return (folder / path.relative_to(work)).relative_to(prop_dir).as_posix()
+
     load = _load(prop_dir / str((prop.get("mesh") or {}).get("glb")), work,
                  sum(len(sheet.get("views") or []) for sheet in sheets), together)
+    paintings = {source: _painted_with(source, stats.get("albedo"), detail)
+                 for source in painted_folders(prop_dir, block, views)}
+    # Every view of the job, each from a larger picture that goes on as it comes: the job's own plan serves.
+    if set(keep) == set(job) and kept_plan(prop_dir, base).is_file() \
+            and all(painting.get("agree") is False for painting in paintings.values()):
+        load["kept_plan"] = str(kept_plan(prop_dir, base))
     worker = Worker()
     try:
         loaded = worker.call({**load, "skip": sorted(set(job) - set(keep))})
         if _laid_out_otherwise(prop_dir, block, loaded):
             raise StageError(NO_RECOMPOSE.format(why="its views were laid out otherwise when it was painted"))
         own = {k: work / "views" / path.rsplit("/", 1)[-1] for k, path in keep.items()}
+        larger = False
         for j, sheet in enumerate(loaded["sheets"]):
             mine = [k for k in sheet["views"] if k in keep]
             if not mine:
                 continue
+            if cancelled is not None and cancelled():
+                raise StageError("Cancelled.")
             for k in mine:
                 own[k].mkdir()
-            painting = _painted_with(prop_dir / painted_in.get(mine[0], keep[mine[0]]), stats.get("albedo"))
-            parts = [{"index": k, "layer": str(own[k] / "layer.webp"), "keep": str(own[k] / "projected.png")}
-                     for k in mine]
+            painting = paintings[prop_dir / painted_in.get(mine[0], keep[mine[0]])]
+            parts: list[dict[str, Any]] = [{"index": k, "layer": str(own[k] / "layer.webp")} for k in mine]
+            if "scale" in painting:
+                larger = True
+            else:
+                for part in parts:
+                    picture[part["index"]] = kept(own[part["index"]] / "projected.png")
+                    part["keep"] = str(own[part["index"]] / "projected.png")
             if len(sheet["views"]) > 1:
                 worker.call({"cmd": "paint", "index": j, **painting, "views": parts})
             else:
@@ -1827,13 +1899,10 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
     finally:
         worker.stop()
     os.replace(work, folder)
-
-    def kept(path: Path) -> str:
-        return (folder / path.relative_to(work)).relative_to(prop_dir).as_posix()
-
     return {"glb": kept(work / "omnitexture.glb"),
-            "views": [{"folder": path, "picture": kept(own[k] / "projected.png"), "layer": kept(own[k] / "layer.webp")}
-                      for k, path in keep.items()]}
+            "views": [{"folder": path, "picture": picture[k], "layer": kept(own[k] / "layer.webp")}
+                      for k, path in keep.items()],
+            **({"detail": detail} if larger else {})}
 
 
 def _copy(prop_dir: Path, block: Mapping[str, Any],
@@ -1893,43 +1962,73 @@ def take_off(prop_dir: Path, prop: Mapping[str, Any], view: Any = None, repaint:
             raise StageError(HIDDEN_VIEWS)
         if len(held) == 1:
             raise StageError(ONE_VIEW)
-        if root is None:                        # (the repaints under the oldest one known would be lost)
-            raise StageError(NO_RECOMPOSE.format(why="the model's oldest repaints are no longer kept"))
-        line, first = [root, *repaints], 1
+        return _composed_again(prop_dir, prop, [v for v in held if v["folder"] != view])
     else:
         raise StageError(GONE)
     # The newest repaint taken off: the model under it is the new step - put on again too when it has no file (it
     # was only ever laid for the sake of the repaint now taken off).
-    if first == len(line) and not of_view and not _kept_model(prop_dir, line[-1]):
+    if first == len(line) and not _kept_model(prop_dir, line[-1]):
         first -= 1
-    base = 0 if of_view else _base_in(prop_dir, line, first)     # (a view: onto the result composed again, below)
+    base = _base_in(prop_dir, line, first)
     if base is None:
         raise StageError(NOT_UNDER)
     if not all(_kept_pictures(prop_dir, old) for old in line[base + 1:]):
         raise StageError(LATER_GONE)
-    bases: list[dict[str, Any]] = []
-    if of_view:
-        bases.append(_recompose(prop_dir, prop, [v for v in held if v["folder"] != view], root))
-        line[0] = bases[0]["glb"]
     new: list[dict[str, Any]] = []
-    try:
-        if len(line) > first:
-            how = {old: _laid(records[old]) for old in line[1:]}
-            renamed = _put_on_again(prop_dir, line, base, first, how, None, was=root if of_view else repaint)
-            new, glb = _remade(line, renamed, how), renamed[line[-1]]
-        elif bases:
-            glb = bases[0]["glb"]
-        else:
-            glb, record, base = _copy(prop_dir, block, line[-1])
-            new, bases = [record] if record else [], [base] if base else []
-    except BaseException:
-        for composed in bases:                  # (a result composed again for nothing: no step names it)
-            shutil.rmtree((prop_dir / composed["glb"]).parent, ignore_errors=True)
-        raise
+    bases: list[dict[str, Any]] = []
+    if len(line) > first:
+        how = {old: _laid(records[old]) for old in line[1:]}
+        renamed = _put_on_again(prop_dir, line, base, first, how, None, was=repaint)
+        new, glb = _remade(line, renamed, how), renamed[line[-1]]
+    else:
+        glb, record, copied = _copy(prop_dir, block, line[-1])
+        new, bases = [record] if record else [], [copied] if copied else []
     steps = steps_after(block, glb)
     return {"glb": glb, "steps": steps,
             **records_after(steps, [*records.values(), *new], [*(block.get("bases") or []), *bases]),
             "stale": block.get("stale") is True}
+
+
+def _composed_again(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, Any]], detail: str | None = None,
+                    cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """The result the model shown lies on composed again from `views` of its painted views (_recompose), and the
+    repaints on it put on again onto that: one more step after the model shown (steps_after) -> the patch for
+    prop["omnitexture"]: "glb", "steps", "repaints", "bases", "stale" as it was."""
+    block = prop.get("omnitexture") or {}
+    records = _repaints(block)
+    root, chain = parts_of(block, block.get("glb"))
+    if root is None:                            # (the repaints under the oldest one known would be lost)
+        raise StageError(NO_RECOMPOSE.format(why="the model's oldest repaints are no longer kept"))
+    line = [root, *(r["glb"] for r in chain)]
+    if not all(_kept_pictures(prop_dir, old) for old in line[1:]):
+        raise StageError(LATER_GONE)
+    composed = _recompose(prop_dir, prop, views, root, detail, cancelled)
+    line[0] = glb = composed["glb"]
+    new: list[dict[str, Any]] = []
+    if len(line) > 1:
+        try:
+            how = {old: _laid(records[old]) for old in line[1:]}
+            renamed = _put_on_again(prop_dir, line, 0, 1, how, None, was=root)
+        except BaseException:                   # (a result composed again for nothing: no step names it)
+            shutil.rmtree((prop_dir / glb).parent, ignore_errors=True)
+            raise
+        new, glb = _remade(line, renamed, how), renamed[line[-1]]
+    steps = steps_after(block, glb)
+    return {"glb": glb, "steps": steps,
+            **records_after(steps, [*records.values(), *new], [*(block.get("bases") or []), composed]),
+            "stale": block.get("stale") is True}
+
+
+def enlarged(prop_dir: Path, prop: Mapping[str, Any], detail: str,
+             cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """The detail pass's end for a prop (omnitexture_detail.py): the result its model shows composed again from
+    the larger pictures of kind `detail`, which lie beside the ones that went on (painted_folders, went_on) ->
+    the patch, as take_off's: one more step, so Ctrl+Z shows the result as Qwen-Image painted it."""
+    block = prop.get("omnitexture") or {}
+    root, _chain = parts_of(block, block.get("glb"))
+    if views_hidden(block, root):
+        raise StageError(NO_DETAIL)
+    return _composed_again(prop_dir, prop, views_of(block, root), detail, cancelled)
 
 
 def hand_paint(prop_dir: Path, glb: str, patch: Path, width: int, height: int) -> None:

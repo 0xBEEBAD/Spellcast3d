@@ -135,6 +135,9 @@ MODELS_QWEN: Path = MODELS / "qwen-image"
 # installed with Qwen-Image (install/models.py ALBEDO_FILES): Omni-Texture turns each painted view into its albedo
 # before projecting it.
 MODELS_ALBEDO: Path = MODELS_QWEN / "albedo"
+# The networks of Omni-Texture's detail pass, which make the painted pictures larger before they go onto the model
+# (launchers/detail_worker.py, in Pixal3D's venv), installed with Qwen-Image (install/models.py DETAIL_PINS).
+MODELS_DETAIL: Path = MODELS_QWEN / "detail"
 # FLUX.3 Image Klein's weights (~6.8 GB at the default size, flat: its denoiser of the configured size, FLUX.2's VAE and
 # the Qwen3-VL-4B text encoder): an optional third model of the Images stage, downloaded only when the artist asks for
 # it on the Images page (spellcast/model_downloads.py); Qwen-Image's launcher serves it too (install/models.py).

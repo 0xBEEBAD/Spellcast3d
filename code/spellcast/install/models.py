@@ -190,11 +190,23 @@ ALBEDO_PINS: Manifest = {           # its files' paths in models/qwen-image
     f"{_ALBEDO}/NOTICE": (475, "40dc5c1dd15f9322abd06cf68737b54a608295818e4d71fe874b8da3cfbdff7a"),
     f"{_ALBEDO}/arb_objaverse_credits.csv": (878_671, "f7df4f458fbd13e6de4b69c33ea2df4733c0707b8192724e231d83bc3d36517c"),
 }
+# Omni-Texture's detail pass (launchers/detail_worker.py), in models/qwen-image/detail (paths.MODELS_DETAIL): the
+# network that makes the painted pictures twice as large. 2xLexicaRRDBNet_Sharp by Philip Hofmann, CC BY 4.0 - its
+# README, which names him and the licence, comes with it.
+DETAIL_HF_REPO = "Phips/2xLexicaRRDBNet_Sharp"
+DETAIL_HF_REVISION = "0bf13a6f0b36e82cc8fb2f3cb1c29811ffecc8fe"
+DETAIL_UPSCALER = "2xLexicaRRDBNet_Sharp.safetensors"
+_DETAIL = paths.MODELS_DETAIL.relative_to(paths.MODELS_QWEN).as_posix()
+DETAIL_PINS: Manifest = {           # its files' paths in models/qwen-image
+    f"{_DETAIL}/{DETAIL_UPSCALER}": (33_478_206, "c3f31fc2acbd93cd42d339f92928709d366abe760bf09126ed1a5bb2505d1fd9"),
+    f"{_DETAIL}/README.md": (2_438, "abc0c6f1868b1cb6f75b8e6429af328eb0353f1d7c63fa024d99df8fe866e76a"),
+}
 QWEN_SHARED_FILES: Manifest = {     # needed with every size (the text encoder's default size: qwen_shared_files)
     QWEN_VAE: (675_508_656, "71879ffd5321e6d10c3c87513e2b474b1252efa7f3dec2969214a9bf06a6dd5c"),
     QWEN_TEXT_ENCODER: QWEN_TEXT_ENCODERS[DEFAULT_TEXT_ENCODER],
     QWEN_VISION: (1_159_030_336, "d406d03ebabefdef86a2c86bf0c1b65f9e046f7a81c218f25de4931b46a07fc4"),
     **ALBEDO_PINS,
+    **DETAIL_PINS,
 }
 _QWEN_VL = ("unsloth/Qwen3-VL-8B-Instruct-GGUF", "b93a7ee713758252c555be4210c00540df954dc2")
 # Where each file comes from: its name here -> (HuggingFace repo, commit, its path in the repo).
@@ -208,6 +220,7 @@ QWEN_SOURCES: dict[str, tuple[str, str, str]] = {
        for size in QWEN_TEXT_ENCODERS},
     QWEN_VISION: (*_QWEN_VL, "mmproj-F16.gguf"),
     **{rel: (ALBEDO_HF_REPO, ALBEDO_HF_REVISION, rel.removeprefix(f"{_ALBEDO}/")) for rel in ALBEDO_PINS},
+    **{rel: (DETAIL_HF_REPO, DETAIL_HF_REVISION, rel.removeprefix(f"{_DETAIL}/")) for rel in DETAIL_PINS},
 }
 # Every pinned file of Qwen-Image 2.1, both models in every size: {its name here: (bytes, sha256)}
 # (prepare_release.py check compares them all with HuggingFace).

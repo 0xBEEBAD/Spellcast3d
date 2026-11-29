@@ -22,7 +22,10 @@
 		                  Qwen3-VL-8B-Instruct-mmproj-F16.gguf, the text encoder and
 		                  its vision part (from
 		                  huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF, where the
-		                  second one is called mmproj-F16.gguf)
+		                  second one is called mmproj-F16.gguf),
+		                  detail\2xLexicaRRDBNet_Sharp.safetensors (33 MB, from
+		                  huggingface.co/Phips/2xLexicaRRDBNet_Sharp), the network that
+		                  makes Omni-Texture's painted views larger ("Upscaled")
 
 	Spellcast3D downloads them by itself (in the background, the first time; the full
 	model when you ask for it). If you already have them - for example from another copy

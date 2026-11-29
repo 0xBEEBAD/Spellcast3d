@@ -13,7 +13,10 @@ paints them in one go and they agree in colour. A view's camera then looks at it
      "together": <optional: the sides a sheet may have, e.g. [1024, 1152, ... 2048]>,
      "plan": <optional: false for a repaint ("look"): the views are not looked through ahead>,
      "skip": <optional: indices of views laid out as the others but painting nothing, as if their cameras were
-              not there (a view the artist took off: the result composed again from the pictures kept)>}
+              not there (a view the artist took off: the result composed again from the pictures kept)>,
+     "kept_plan": <optional: the plan another worker kept of this model and these views ("keep_plan"), taken in
+                   place of making it when it fits. Nothing is looked through then: pictures go on as they come
+                   ("agree": false) and no cut of a view is kept>}
         -> {"views": [names], "texture": [w, h], "faces": n,
             "sheets": [{"size": its side, "views": [indices, as the words name them], "scale": the model's size in
                         it against a view alone}],
@@ -26,9 +29,17 @@ paints them in one go and they agree in colour. A view's camera then looks at it
     {"cmd": "mask", "index": j}
         -> sheet j's mask picture alone, after a "sheet" or "view" that left it out (j: the sheet's number, a
            view alone has one too) -> {"mask", "views": [{"index", "paint"}]}
+    {"cmd": "keep_plan", "out": <.npz path>}
+        -> the plan - which camera's picture goes onto which texel, at what weight: a third of a worker's time -
+           written there once it is made, for a worker that puts the same views' pictures on again (the detail
+           pass); asked before the first picture is painted. "finish" waits for the file -> {}
     {"cmd": "paint", "index": j, "picture": <Qwen-Image's picture of sheet j, or its albedo>, "colour", "keep": as
      "project", "painting": <Qwen-Image's picture>, "views": [{"index", "layer": <.webp>, "answer": <.png>,
-     "keep": <.png>}]}
+     "keep": <.png>}],
+     "scale": <optional whole number, 1: the pictures are read at that many times the sheet's side - one made
+               larger by a network (detail_worker.py) goes onto the texels with all its pixels; "keep" and the
+               views' cuts are that large too>,
+     "agree": <optional, false: the picture goes on as it comes, not in the tone of those before it>}
         -> each view's window of the picture onto that view's texels, as "project"; per view its layer, and its own
            cut of the painting ("answer") and of what went onto the model ("keep"): its window, black away from
            the model -> {"painted", "done", "views": [{"index", "name", "painted"}], "matched": the texels over
@@ -46,7 +57,7 @@ paints them in one go and they agree in colour. A view's camera then looks at it
                "paint": fraction of the model it paints}
     {"cmd": "project", "index": k, "picture": <Qwen-Image's picture of view k, or its albedo>,
      "colour": <optional: Qwen-Image's picture when "picture" is its albedo>, "keep": <optional .png path>,
-     "layer": <optional .webp path>}
+     "layer": <optional .webp path>, "scale", "agree": <as "paint">}
         -> the picture onto every texel of this camera's in the plan, at its weight -> {"painted": texels,
            "done": fraction of the islands painted so far}. With "colour", what is projected is that picture's
            colour at the albedo's brightness (keep_colour); "keep" saves what was projected; "layer" saves this
@@ -140,7 +151,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
+import threading
 import time
 import traceback
 from collections.abc import Callable
@@ -195,11 +208,12 @@ class Prop:
     camera's picture goes onto which texel, at what weight) and the texture as painted so far."""
 
     def __init__(self, glb_path: Path, work: Path, size: int, views: int | None = None,
-                 together: list[int] | None = None, ahead: bool = True, skip: list[int] | None = None) -> None:
+                 together: list[int] | None = None, ahead: bool = True, skip: list[int] | None = None,
+                 kept_plan: Path | None = None) -> None:
         """size: the side of a picture with one view alone in it; together: the sides a sheet of several views
         may have (None: every view alone in its picture); ahead False: the views are not looked through from the
         load on (a repaint through the page's camera needs none of them shared out); skip: the views laid out
-        with the others that paint nothing."""
+        with the others that paint nothing; kept_plan: another worker's plan of these views (_take_plan)."""
         self.work = work
         self.size = size
         self.sides = VIEWS if views is None else VIEWS[:max(1, int(views))]      # the cameras used, in order
@@ -262,6 +276,12 @@ class Prop:
         # turn). A view's pictures wait for its sight alone; its mask picture and its painting for the plan.
         self.seeing = ThreadPoolExecutor(SEEING)
         self.ahead = ThreadPoolExecutor(1)
+        # The plan kept as a file for another worker (keep_plan), or taken from one (taken: nothing looked through).
+        self._keeping: Path | None = None
+        self._kept: Future[None] | None = None
+        self._keep_once = threading.Lock()
+        self.taken = kept_plan is not None and self._take_plan(kept_plan)
+        ahead = ahead and not self.taken
         self._sights: dict[int, Future[Sight]] = {k: self.seeing.submit(self._look_through, k)
                                                   for k in range(len(self.sides) if ahead else 0)
                                                   if k not in self.skip}       # kept until the view's mask is made
@@ -406,6 +426,59 @@ class Prop:
             some = mine > 0
             plan[k] = (chosen[some], px[some], py[some], mine[some])
         self.plan = plan
+        self._keep_made()
+
+    # ---- the plan kept for a worker that puts the same views' pictures on again ----------------------------------
+    def keep_plan(self, out: Path) -> dict[str, Any]:
+        """The module doc's "keep_plan"."""
+        if self.views:
+            raise RequestError("'keep_plan' after a view was painted")
+        self._keeping = out
+        self._keep_made()
+        return {}
+
+    def _keep_made(self) -> None:
+        """Writes the plan where it is to be kept, once both are there (the word may come before the plan is made
+        or after): on the writer's thread, from the plan as made - a view painted meanwhile takes its own part
+        out of it."""
+        with self._keep_once:
+            if self._keeping is None or self.plan is None or self._kept is not None:
+                return
+            self._kept = self.writer.submit(self._write_plan, self._keeping, dict(self.plan), self.own_weight)
+
+    def _layout(self) -> np.ndarray:
+        """What a kept plan holds for: the texture's texels, and every view's window in its sheet."""
+        return np.asarray([len(self.texel), *(n for window in self.loaded()["windows"] for n in window)], np.int64)
+
+    def _write_plan(self, out: Path, plan: dict[int, tuple[np.ndarray, ...]], own_weight: np.ndarray) -> None:
+        kept: dict[str, np.ndarray] = {"layout": self._layout(), "own_weight": own_weight.astype(np.float32)}
+        for k, (chosen, px, py, weight) in plan.items():
+            kept[f"chosen{k}"], kept[f"weight{k}"] = chosen.astype(np.int32), weight.astype(np.float32)
+            kept[f"px{k}"], kept[f"py{k}"] = px.astype(np.float32), py.astype(np.float32)
+        part = out.with_name(out.name + ".part")
+        with open(part, "wb") as file:
+            np.savez(file, **kept)
+        os.replace(part, out)
+
+    def _take_plan(self, path: Path) -> bool:
+        """A plan another worker kept (keep_plan) in place of making it -> whether it was taken: a file made for
+        this texture and these views' windows, none of them skipped. With it no camera is looked through."""
+        try:
+            with np.load(path) as kept:
+                if self.skip or not np.array_equal(kept["layout"], self._layout()):
+                    return False
+                plan = {k: (kept[f"chosen{k}"].astype(np.int64), kept[f"px{k}"].astype(np.float64),
+                            kept[f"py{k}"].astype(np.float64), kept[f"weight{k}"].astype(np.float64))
+                        for k in range(len(self.sides))}
+                own_weight = kept["own_weight"]
+        except (OSError, KeyError, ValueError) as exc:
+            print(f"the kept plan {path} is not taken ({type(exc).__name__}: {exc}): planning anew", file=sys.stderr)
+            return False
+        if len(own_weight) != len(self.texel):
+            return False
+        self.plan, self.own_weight, self.held = plan, own_weight, own_weight.astype(np.float64)
+        self.shown, self.shown_at = np.zeros((len(self.texel), 3), np.uint8), np.zeros(len(self.texel), dtype=bool)
+        return True
 
     # ---- a view's pictures -----------------------------------------------------------------------------------------
     def sheet(self, j: int, show: str = "depth", mask: bool = True) -> dict[str, Any]:
@@ -501,39 +574,50 @@ class Prop:
         return keep_colour(given, tint), given, tint
 
     def project(self, k: int, picture: Path, colour: Path | None = None, keep: Path | None = None,
-                layer: Path | None = None) -> dict[str, Any]:
+                layer: Path | None = None, scale: int = 1, agree: bool = True) -> dict[str, Any]:
         """View k's picture, the view alone in it, onto the model (the module doc's "project")."""
-        made = self.paint_sheet(self._alone(k), picture, colour, keep, [{"index": k, "layer": layer}])
+        made = self.paint_sheet(self._alone(k), picture, colour, keep, [{"index": k, "layer": layer}],
+                                scale=scale, agree=agree)
         return {"painted": made["painted"], "done": made["done"]}
 
     def paint_sheet(self, j: int, picture: Path, colour: Path | None = None, keep: Path | None = None,
-                    parts: list[dict[str, Any]] | None = None, painting: Path | None = None) -> dict[str, Any]:
+                    parts: list[dict[str, Any]] | None = None, painting: Path | None = None, scale: int = 1,
+                    agree: bool = True) -> dict[str, Any]:
         """Sheet j's picture onto the model, each view's window of it onto that view's texels (the module doc's
-        "paint"). parts: per view {"index", "layer", "keep", "answer"} (paths, each optional)."""
+        "paint"). parts: per view {"index", "layer", "keep", "answer"} (paths, each optional). scale: the
+        pictures' pixels per pixel of the sheet, along a side; agree False: as the picture comes."""
         sheet = self.sheets[j]
-        image, given, tint = self.to_project(picture, colour, sheet.side)
+        scale = max(1, int(scale))
+        image, given, tint = self.to_project(picture, colour, sheet.side * scale)
         whole = to_bytes(image)
         self._plan()
-        matched, pairs, shows = self._agree(sheet, whole)
+        asked = {int(part["index"]): part for part in parts or []}
+        if self.taken:                               # a kept plan: no camera was looked through
+            if agree and self.agree or any(part.get(key) for part in asked.values() for key in ("keep", "answer")):
+                raise RequestError("with a kept plan a picture goes on as it comes, and no cut of a view is kept")
+            matched, pairs, shows = whole, 0, None
+        else:
+            matched, pairs, shows = self._agree(sheet, whole, scale, agree and self.agree)
         if matched is not whole:                     # (a picture left as it came goes on with its own, unrounded bits)
             image = whole = matched
-        asked = {int(part["index"]): part for part in parts or []}
         answer = None                                # Qwen-Image's painting, for the views' own cuts of it
         if painting is not None and any(part.get("answer") for part in asked.values()):
             answer = (tint if tint is not None and painting == colour else given if painting == picture
-                      else self.picture(painting, sheet.side))
+                      else self.picture(painting, sheet.side * scale))
         # The kept pictures are written while the texels are taken (PIL lets go of the GIL).
         saved = [self.writer.submit(Image.fromarray(whole).save, keep)] if keep is not None else []
         taken = []
         for k in self._painting(sheet):
             chosen, px, py, weight = self.plan[k]
-            taken.append((k, chosen, self._in_window(sheet, k, image, px, py), weight))
-            saved += self._save_cuts(sheet, k, asked.get(k, {}), whole, answer)
+            taken.append((k, chosen, self._in_window(sheet, k, image, px, py, scale), weight))
+            saved += self._save_cuts(sheet, k, asked.get(k, {}), whole, answer, scale)
         for done in saved:
             done.result()                            # (a failed write leaves the prop as it was)
         for k in self._painting(sheet):              # painted from here on: what was planned for it is used up
-            del self.plan[k], self.reach[k]
-        self.shown[shows[0]], self.shown_at[shows[0]] = shows[1], True
+            del self.plan[k]
+            self.reach.pop(k, None)
+        if shows is not None:
+            self.shown[shows[0]], self.shown_at[shows[0]] = shows[1], True
         self.settled = False
         views = [self._lay_view(k, chosen, sampled, weight, asked.get(k, {}).get("layer"))
                  for k, chosen, sampled, weight in taken]
@@ -547,27 +631,31 @@ class Prop:
         """The sheet's views that paint (all but those skipped)."""
         return [k for k in sheet.views if k not in self.skip]
 
-    def _window(self, sheet: Sheet, k: int) -> tuple[slice, slice]:
-        """View k's window of its sheet's picture."""
+    def _window(self, sheet: Sheet, k: int, scale: int = 1) -> tuple[slice, slice]:
+        """View k's window of its sheet's picture (a picture `scale` times the sheet's side: its window there)."""
         (x, y), cam = sheet.at[k], self.cameras[k]
-        return slice(y, y + cam.height), slice(x, x + cam.width)
+        return slice(y * scale, (y + cam.height) * scale), slice(x * scale, (x + cam.width) * scale)
 
-    def _in_window(self, sheet: Sheet, k: int, image: np.ndarray, px: np.ndarray, py: np.ndarray) -> np.ndarray:
-        """The sheet's picture at the places (px, py) of view k's window, between its pixels."""
+    def _in_window(self, sheet: Sheet, k: int, image: np.ndarray, px: np.ndarray, py: np.ndarray,
+                   scale: int = 1) -> np.ndarray:
+        """The sheet's picture at the places (px, py) of view k's window, between its pixels. In a picture of
+        `scale` times the sheet's side a place lies at (p + 0.5) * scale - 0.5: pixel middles are whole numbers."""
         cam = self.cameras[k]
-        return between(image[self._window(sheet, k)].reshape(cam.height * cam.width, -1), cam.width, cam.height,
-                       px, py)
+        w, h = cam.width * scale, cam.height * scale
+        if scale != 1:
+            px, py = (px + 0.5) * scale - 0.5, (py + 0.5) * scale - 0.5
+        return between(image[self._window(sheet, k, scale)].reshape(h * w, -1), w, h, px, py)
 
     def _save_cuts(self, sheet: Sheet, k: int, asked: dict[str, Any], whole: np.ndarray,
-                   answer: np.ndarray | None) -> list[Future[None]]:
+                   answer: np.ndarray | None, scale: int = 1) -> list[Future[None]]:
         """View k's own cuts of the sheet, where asked: of what goes onto the model ("keep") and of the painting
         ("answer"), its window, black away from the model -> the writes under way."""
         cuts = [(asked.get(key), source) for key, source in (("keep", whole), ("answer", answer))]
         cuts = [(Path(path), source) for path, source in cuts if path and source is not None]
         if not cuts:
             return []
-        near = self._near_model(k)[..., None]
-        window = self._window(sheet, k)
+        near = _larger(self._near_model(k), scale)[..., None]
+        window = self._window(sheet, k, scale)
         return [self.writer.submit(Image.fromarray(np.where(near, source[window], 0)).save, path)
                 for path, source in cuts]
 
@@ -596,15 +684,17 @@ class Prop:
             self._layers.append(self.layers.submit(self.write_layer, Path(layer), texel, alone))
         return {"index": k, "name": self.sides[k][0], "painted": int(chosen.size)}
 
-    def _agree(self, sheet: Sheet, image: np.ndarray) -> tuple[np.ndarray, int, tuple[np.ndarray, np.ndarray]]:
-        """The sheet's picture (side, side, 3; bytes: what is to go onto the model) in the tone of the pictures
-        painted before it -> the picture (the very one given when nothing was matched), the texels it was
-        matched over, and what it shows where the earlier pictures showed nothing (texels, colours: they join
-        `shown` for the pictures after it, once this one is painted). What this picture shows of each texel its
-        cameras can paint (the camera facing it best) is set against what the earlier pictures show there,
-        wherever both do: only surface both have painted, never a picture's empty black. tone_table reads the
-        change from those pairs, recolour makes it on the model's part of the picture."""
-        side = sheet.side
+    def _agree(self, sheet: Sheet, image: np.ndarray, scale: int = 1,
+               agree: bool = True) -> tuple[np.ndarray, int, tuple[np.ndarray, np.ndarray]]:
+        """The sheet's picture (bytes: what is to go onto the model; `scale` times the sheet's side) in the tone
+        of the pictures painted before it -> the picture (the very one given when nothing was matched), the
+        texels it was matched over, and what it shows where the earlier pictures showed nothing (texels, colours:
+        they join `shown` for the pictures after it, once this one is painted). What this picture shows of each
+        texel its cameras can paint (the camera facing it best) is set against what the earlier pictures show
+        there, wherever both do: only surface both have painted, never a picture's empty black. tone_table reads
+        the change from those pairs, recolour makes it on the model's part of the picture. Not `agree`: the
+        picture stays as it is, and only says what it shows."""
+        side = sheet.side * scale
         best = np.full(len(self.texel), -1.0, np.float32)
         place = np.zeros(len(self.texel), np.int64)                 # the pixel of the picture a texel is read at
         near = np.zeros((side, side), dtype=bool)                   # the model in the picture, and a little around
@@ -614,13 +704,15 @@ class Prop:
             chosen, px, py, facing = self.reach[k]
             col, row = nearest(px, py, cam.width, cam.height)
             better = facing > best[chosen]
-            best[chosen[better]], place[chosen[better]] = facing[better], ((y + row) * side + x + col)[better]
-            near[self._window(sheet, k)] |= self._near_model(k)
+            # (of a larger picture, the middle pixel of the sheet's own)
+            at = ((y + row) * scale + scale // 2) * side + (x + col) * scale + scale // 2
+            best[chosen[better]], place[chosen[better]] = facing[better], at[better]
+            near[self._window(sheet, k, scale)] |= _larger(self._near_model(k), scale)
         mine = np.flatnonzero(best >= 0)
         colours = image.reshape(-1, 3)[place[mine]]
         both = self.shown_at[mine]
         pairs = 0
-        table = tone_table(colours[both], self.shown[mine[both]]) if self.agree and both.any() else None
+        table = tone_table(colours[both], self.shown[mine[both]]) if agree and both.any() else None
         if table is not None:
             image = image.copy()
             image[near] = recolour(image[near], table)
@@ -816,6 +908,8 @@ class Prop:
         for written in self._layers:                 # (a layer that could not be written fails the prop; the last
             written.result()                         # picture's were written beside the retint and the model)
         self._layers.clear()
+        if self._kept is not None:
+            self._kept.result()                      # (the plan kept: in its file by now)
         sheets = [{"side": sheet.side, "views": [self.sides[k][0] for k in sheet.views],
                    "scale": round(sheet.scale, 3), "matched": self.matched.get(j, 0)}
                   for j, sheet in enumerate(self.sheets)]
@@ -831,6 +925,11 @@ class Prop:
         inside = self.inside.reshape(res, res)
         grown, weight = fill.dilate(colour, inside)
         return to_bytes(np.where(inside[..., None], colour, fill.push_pull(grown, weight)))
+
+
+def _larger(mask: np.ndarray, scale: int) -> np.ndarray:
+    """A mask of a view's window for a picture `scale` times as large along each side."""
+    return mask if scale == 1 else np.repeat(np.repeat(mask, scale, axis=0), scale, axis=1)
 
 
 def model_with(data: bytes, kind: str, texture: np.ndarray, pixels: np.ndarray, quick: bool = False) -> bytes:
@@ -963,7 +1062,8 @@ def _load(request: dict[str, Any]) -> Prop:
     work = Path(request["work"])
     work.mkdir(parents=True, exist_ok=True)
     return Prop(Path(request["glb"]), work, int(request.get("size", 1024)), request.get("views"),
-                request.get("together"), request.get("plan") is not False, request.get("skip"))
+                request.get("together"), request.get("plan") is not False, request.get("skip"),
+                _path(request, "kept_plan"))
 
 
 def mirror(picture: Path, out: Path) -> str:
@@ -1025,10 +1125,13 @@ COMMANDS: dict[str, Callable[[Prop, dict[str, Any]], dict[str, Any]]] = {
     "view": lambda prop, r: prop.view(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False),
     "sheet": lambda prop, r: prop.sheet(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False),
     "mask": lambda prop, r: prop.mask(int(r["index"])),
+    "keep_plan": lambda prop, r: prop.keep_plan(Path(r["out"])),
     "paint": lambda prop, r: prop.paint_sheet(int(r["index"]), Path(r["picture"]), _path(r, "colour"),
-                                              _path(r, "keep"), r.get("views"), _path(r, "painting")),
+                                              _path(r, "keep"), r.get("views"), _path(r, "painting"),
+                                              int(r.get("scale") or 1), r.get("agree") is not False),
     "project": lambda prop, r: prop.project(int(r["index"]), Path(r["picture"]), _path(r, "colour"),
-                                            _path(r, "keep"), _path(r, "layer")),
+                                            _path(r, "keep"), _path(r, "layer"), int(r.get("scale") or 1),
+                                            r.get("agree") is not False),
     "look": lambda prop, r: prop.look(r, r.get("pictures") is not False),
     "left": lambda prop, r: prop.left(Path(r["picture"])),
     "repaint": lambda prop, r: prop.repaint(Path(r["picture"]), _path(r, "keep"), _path(r, "layer"),

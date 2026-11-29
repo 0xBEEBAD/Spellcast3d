@@ -950,6 +950,105 @@ def test_two_views_painted_together_lie_in_one_sheet_and_each_takes_its_own_part
         prop.close()
 
 
+def test_a_picture_twice_its_sheets_size_goes_on_where_the_sheets_own_does(tmp_path: Path) -> None:
+    """A picture a network made larger (the detail pass) is read with all its pixels ("scale"): what it shows
+    lands on the texels the sheet's own picture puts it on - not half a sheet pixel beside them, which a larger
+    picture moved by one of its pixels shows -, each view's kept cut of it is that large, and it goes on as it
+    comes when told so, whatever was painted before it."""
+    def painted(label: str, scale: int = 1, moved: int = 0) -> tuple[np.ndarray, tuple[int, ...]]:
+        work = tmp_path / label
+        work.mkdir()
+        prop = w.Prop(box(tmp_path / f"{label}.glb"), work, SIZE, 2, together=[SIZE, 2 * SIZE, 4 * SIZE])
+        try:
+            side = prop.sheets[0].side
+            across = np.arange(side) / 5.0              # waves a few pixels long: a slip of half a pixel shows
+            waves = np.stack([127 + 120 * np.sin(across)[None, :].repeat(side, 0),
+                              127 + 120 * np.sin(across)[:, None].repeat(side, 1), np.full((side, side), 90.0)], -1)
+            picture = Image.fromarray(waves.astype(np.uint8))
+            if scale > 1:
+                picture = picture.resize((side * scale, side * scale), Image.Resampling.BICUBIC)
+                picture = Image.fromarray(np.roll(np.asarray(picture), (moved, moved), (0, 1)))
+            picture.save(work / "picture.png")
+            prop.paint_sheet(0, work / "picture.png", scale=scale, agree=False,
+                             parts=[{"index": 0, "keep": str(work / "front.png")}])
+            with Image.open(work / "front.png") as cut:
+                return prop.paint[centre_texels(prop, "+Z")].astype(int), (cut.height, cut.width)
+        finally:
+            prop.close()
+
+    (plain, cut), (twice, larger_cut), (moved, _cut) = painted("plain"), painted("twice", 2), painted("moved", 2, 1)
+    assert larger_cut == (2 * cut[0], 2 * cut[1])
+    apart, slipped = np.abs(twice - plain).mean(), np.abs(moved - plain).mean()
+    assert apart < 1.5 and slipped > 3 * apart, (apart, slipped)
+    # As it comes: a later picture of another tone keeps its own (the pass's pictures are in the job's tone already).
+    work = tmp_path / "tone"
+    work.mkdir()
+    prop = w.Prop(box(tmp_path / "tone.glb"), work, SIZE, 3)
+    try:
+        for k, colour in ((0, (120, 130, 150)), (1, (120, 130, 150)), (2, (140, 150, 165))):
+            prop.view(k)
+            prop.project(k, solid(work / f"{k}.png", colour), agree=k < 2)
+        assert (prop.paint[centre_texels(prop, "+X")] == (140, 150, 165)).all() and prop.matched[prop.sheet_of[2]] == 0
+    finally:
+        prop.close()
+
+
+def test_a_worker_takes_the_plan_another_kept_and_paints_the_same_without_looking_through_a_camera(
+        tmp_path: Path) -> None:
+    """The detail pass's worker: a job's worker keeps its plan ("keep_plan": asked before or after the plan is
+    made, the file there by "finish"), and a second worker of the same model and views takes it in place of
+    making one - no camera looked through - and puts pictures on where the first did. It goes on as it comes
+    only, keeps no cut of a view, and a plan made for other views is not taken: that worker plans for itself."""
+    model = box(tmp_path / "box.glb")
+    colours = {"front": (200, 40, 40), "back": (40, 40, 200)}
+
+    def worker(label: str, views: int = 2, **more: object) -> w.Prop:
+        (tmp_path / label).mkdir()
+        return w.Prop(model, tmp_path / label, SIZE, views, together=[SIZE, 2 * SIZE, 4 * SIZE], **more)
+
+    def painted(prop: w.Prop) -> np.ndarray:
+        picture = windows_picture(prop.sheet(0, mask=False) if not prop.taken else
+                                  {"size": prop.sheets[0].side, "views": [
+                                      {"name": prop.sides[k][0], "window": [*prop.sheets[0].at[k], prop.cameras[k].width,
+                                                                            prop.cameras[k].height]}
+                                      for k in prop.sheets[0].views]}, colours, prop.work / "both.png")
+        prop.paint_sheet(0, picture, agree=False, parts=[{"index": 0, "layer": str(prop.work / "front.webp")}])
+        prop.finish(prop.work / "out.glb")
+        return prop.paint.astype(int)
+
+    first, late = worker("first"), worker("late")
+    try:
+        assert first.keep_plan(tmp_path / "plan.npz") == {}             # before or while the plan is made
+        late._plan()
+        late.keep_plan(tmp_path / "late.npz")                           # ... and after
+        texture, same = painted(first), painted(late)
+        assert (tmp_path / "plan.npz").is_file() and (tmp_path / "late.npz").is_file(), "there by finish"
+        assert np.array_equal(texture, same)
+        with pytest.raises(w.RequestError, match="after a view was painted"):
+            first.keep_plan(tmp_path / "again.npz")
+    finally:
+        first.close()
+        late.close()
+    second = worker("second", kept_plan=tmp_path / "plan.npz")
+    try:
+        assert second.taken and not second._sights and second._planned is None and not second.masks
+        with pytest.raises(w.RequestError, match="as it comes"):
+            second.paint_sheet(0, tmp_path / "first" / "both.png")       # (in the others' tone: needs their sight)
+        with pytest.raises(w.RequestError, match="no cut of a view"):
+            second.paint_sheet(0, tmp_path / "first" / "both.png", agree=False,
+                               parts=[{"index": 0, "keep": str(tmp_path / "cut.png")}])
+        assert np.abs(painted(second) - texture).max() <= 1, "the same texture (the plan's numbers kept shorter)"
+        assert (tmp_path / "second" / "front.webp").is_file()
+    finally:
+        second.close()
+    for label, more in (("three", {"views": 3}), ("skipped", {"skip": [1]}), ("none", {})):
+        other = worker(label, kept_plan=tmp_path / ("plan.npz" if more else "missing.npz"), **more)
+        try:
+            assert not other.taken and other._planned is not None, label
+        finally:
+            other.close()
+
+
 def test_views_that_would_be_too_small_together_are_painted_alone(tmp_path: Path) -> None:
     """With no larger sheet allowed than a single view's picture, the box's two views would be under half the
     size (below FLOOR): each keeps its own picture, exactly as without sheets."""

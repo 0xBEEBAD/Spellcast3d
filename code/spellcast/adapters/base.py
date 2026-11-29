@@ -11,6 +11,7 @@ Runs inside the hub venv (httpx available). Never imported by the installer.
 from __future__ import annotations
 
 import abc
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping
@@ -140,6 +141,30 @@ class BatchContext:
     set_part: Callable[[dict[str, Any] | None, str | None, str | None], None]
 
 
+@dataclass
+class AfterContext:
+    """Everything run_after needs: one more pass over the props a run_stage job has made, all of them together.
+    A prop keeps what run_stage made of it whatever becomes of the pass. Built by the job runner, which says
+    where each prop is from here on as a batch job does (jobs.Job.props)."""
+    project: str
+    stage: str
+    settings: dict[str, Any]                    # merged hub settings
+    cancelled: Callable[[], bool]
+    # update(prop_id, state, fraction, message): where the prop is in the pass (WAITING, WORKING or RESTING)
+    update: Callable[[str, str, float, str], None]
+    # finish(prop_id, patch): the pass is through with the prop. Its patch is merged into prop[stage] NOW; None:
+    # there is none, the prop stays as it was made. Raises ProjectError.
+    finish: Callable[[str, dict[str, Any] | None], Awaitable[None]]
+    warn: Callable[[str, str], None]            # warn(prop_id, text): as StageContext.warn
+    # set_part(part, current): the step the props are taken through now and the prop being worked on, as
+    # BatchContext.set_part
+    set_part: Callable[[dict[str, Any] | None, str | None], None]
+    # `async with ctx.lend_card(words):` - every tool of the hub's leaves the graphics card, the job's own too, and
+    # none takes it before the block ends: the card is a program of the adapter's own meanwhile (`words`: what it
+    # is busy with then, for the artist; ProcessManager.lend_card).
+    lend_card: Callable[[str], AbstractAsyncContextManager[None]]
+
+
 # The states of a prop in a job (jobs.Job.props). "resting": begun, and waiting for its next step while the tool
 # takes the other props through the current one.
 WAITING, WORKING, RESTING, PROP_DONE, PROP_FAILED, PROP_CANCELLED = (
@@ -237,3 +262,16 @@ class ToolAdapter(abc.ABC):
         (ctx.attempt 2, the same ctx.work_dir) with the props that are left; never after a cancel.
         """
         raise NotImplementedError(f"{type(self).__name__} does not run the {ctx.stage} stage for all props at once")
+
+    def afterwards(self, stage: str, items: list[BatchItem]) -> list[BatchItem]:
+        """Of the props a run_stage job of `stage` has made (`items`: each as it stands now, its result in
+        prop[stage]), those that get one more pass together once the last of them is made (run_after: Omni-Texture's
+        detail pass, which loads its network once for all of them). Default: none."""
+        return []
+
+    async def run_after(self, ctx: AfterContext, items: list[BatchItem]) -> None:
+        """That pass over the props `afterwards` named. Each is reported through ctx as it goes: ctx.update while
+        it waits or is worked on, then ctx.finish - with the patch for its result, or with None (and a word to the
+        artist: ctx.warn) when the pass could not improve it. Never raises for one prop's sake; after a cancel
+        (ctx.cancelled()) it returns as soon as it can, and the props it has not finished stay as they were made."""
+        raise NotImplementedError(f"{type(self).__name__} has no pass after the {ctx.stage} stage's props")

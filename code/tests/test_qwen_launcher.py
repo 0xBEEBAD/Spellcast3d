@@ -666,8 +666,9 @@ def test_the_model_files_and_what_is_missing(tmp_path: Path, monkeypatch: pytest
         wanted = server.model_files(tmp_path, quality)[0]
         assert [wanted["turbo"], wanted["full"], wanted["vae"], wanted["llm"]] == [
             named["turbo"], named["full"], named["vae"], named["text_encoder"]]
-        assert {named[k].name for k in ("turbo", "vae", "text_encoder", "vision")} | set(models.ALBEDO_PINS) == set(
-            models.qwen_manifest(quality, tmp_path))           # and the albedo add-on (--albedo, not read at start)
+        # ... and the albedo add-on (--albedo, not read at start) and the detail pass's upscaler (not the launcher's)
+        assert {named[k].name for k in ("turbo", "vae", "text_encoder", "vision")} | set(models.ALBEDO_PINS) | set(
+            models.DETAIL_PINS) == set(models.qwen_manifest(quality, tmp_path))
         assert {named["full"].name} == set(models.qwen_full_manifest(quality, tmp_path))
         assert server.diffusion_file(quality) == named["turbo"].name
         assert server.diffusion_file(quality, "full") == named["full"].name

@@ -2566,6 +2566,91 @@ def test_the_repaints_go_on_again_onto_the_result_composed_without_the_view(
 
 # ---- hand painting on a step (the page's marker and clone stamp) -------------------------------------------------
 
+def test_a_result_is_composed_again_from_the_larger_pictures_of_its_views(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The detail pass's end (enlarged): the pictures made larger lie beside the ones that went onto the model - a
+    sheet's once for the views in it -, and the worker puts those on with all their pixels, as they come: they
+    were made from pictures in the tone of the ones before them. The new model is one more step and says what it
+    was composed with; its views keep their pictures. A view taken off it later: from the larger pictures again."""
+    prop, prop_dir, workers = _composed(tmp_path, monkeypatch)
+    block = prop["omnitexture"]
+    front, right, back = (view.rsplit("/", 1)[0] for view in block["views"])
+    folders = omnitexture.painted_folders(prop_dir, block, omnitexture.views_of(block, ST))
+    assert [folder.relative_to(prop_dir).as_posix() for folder in folders] == [
+        "omnitexture/ot_001/sheets/1", "omnitexture/ot_001/views/1-back"]
+    assert [omnitexture.went_on(folder).name for folder in folders] == ["projected.png", "projected.png"]
+    for folder in folders:
+        (folder / "upscaled.png").write_bytes(PNG)
+    plan = omnitexture.kept_plan(prop_dir, ST)          # the job's worker kept its plan: the pass's takes it
+    plan.write_bytes(b"plan")
+    patch = omnitexture.enlarged(prop_dir, prop, "upscaled")
+    made = "omnitexture/ot_002"
+    assert patch["glb"] == f"{made}/omnitexture.glb" and patch["steps"] == [ST, patch["glb"]]
+    assert patch["bases"] == [{"glb": patch["glb"], "detail": "upscaled", "views": [
+        {"folder": folder, "picture": f"{folder}/projected.png", "layer": f"{made}/views/{name}/layer.webp"}
+        for folder, name in ((front, "0-front"), (right, "2-front_right"), (back, "1-back"))]}]
+    load, sheet, alone, finish = workers[0].calls
+    assert load["views"] == 3 and not load.get("skip") and Path(load["kept_plan"]) == plan
+    assert _names(sheet) == {"cmd": "paint", "index": 0, "picture": "sheets/1/upscaled.png", "scale": 2,
+                             "agree": False, "views": [{"index": 0, "layer": "views/0-front/layer.webp"},
+                                                       {"index": 2, "layer": "views/2-front_right/layer.webp"}]}
+    assert _names(alone) == {"cmd": "project", "index": 1, "picture": "views/1-back/upscaled.png", "scale": 2,
+                             "agree": False, "layer": "views/1-back/layer.webp"}
+    assert omnitexture.DETAIL_SCALE == 2 and finish["cmd"] == "finish"
+    # Ctrl+Z shows the result as painted; a view taken off the larger one keeps the others' larger pictures.
+    larger = {**prop, "omnitexture": {**block, **patch}}
+    again = omnitexture.take_off(prop_dir, larger, view=front)
+    assert again["bases"][-1]["detail"] == "upscaled" and again["steps"] == [ST, patch["glb"], again["glb"]]
+    assert [_names(call).get("picture") for call in workers[-1].calls[1:3]] == [
+        "sheets/1/upscaled.png", "views/1-back/upscaled.png"]
+    assert "kept_plan" not in workers[-1].calls[0], "a view fewer: another plan"
+    # A picture that went on as painted (the add-on failed) was made larger from the painting: its larger one is
+    # still brought to the tone of those before it. One whose larger picture is gone goes on as the job put it.
+    (folders[1] / "projected.png").unlink()
+    (folders[0] / "upscaled.png").unlink()
+    mixed = omnitexture.enlarged(prop_dir, prop, "upscaled")
+    _load, sheet, alone, _finish = workers[-1].calls
+    assert _names(sheet)["picture"] == "sheets/1/albedo.png" and "scale" not in sheet
+    assert (alone["scale"], alone["agree"]) == (2, True) and mixed["bases"][-1]["detail"] == "upscaled"
+    assert "kept_plan" not in _load, "a picture brought to the others' tone needs their cameras looked through"
+    hidden = {**block, "bases": [{"glb": ST, "hidden": True, "views": []}]}
+    with pytest.raises(StageError, match="nothing to make larger"):
+        omnitexture.enlarged(prop_dir, {**prop, "omnitexture": hidden}, "upscaled")
+
+
+def test_a_result_composed_from_larger_pictures_says_so_in_the_project_file_too(tmp_path: Path) -> None:
+    """The record of a result composed again keeps what it was composed with through the project's file: the page
+    says it, and a view taken off later goes on from the larger pictures."""
+    store = ProjectStore(tmp_path / "projects")
+    store.create_project("P")
+    pid = store.add_prop("P", "Lamp")["id"]
+    larger = "omnitexture/ot_002/omnitexture.glb"
+    view = {"folder": "omnitexture/ot_001/views/0-front", "picture": "omnitexture/ot_001/views/0-front/projected.png",
+            "layer": "omnitexture/ot_002/views/0-front/layer.webp"}
+    store.apply_stage_patch("P", pid, "omnitexture", {
+        "glb": larger, "steps": [ST, larger], "views": [f"{view['folder']}/answer.png"],
+        "bases": [{"glb": larger, "views": [view], "detail": "upscaled"}, {"glb": ST, "views": [view], "detail": "8k"}]})
+    for read in (store, ProjectStore(tmp_path / "projects")):
+        bases = read.get_prop("P", pid)["omnitexture"]["bases"]
+        assert bases == [{"glb": larger, "views": [view], "detail": "upscaled"}, {"glb": ST, "views": [view]}]
+
+
+def test_a_prop_that_asks_for_detail_has_its_worker_keep_the_plan_for_the_pass(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asked right after the load, beside the model the job writes; an older job's plan the pass never used goes.
+    A prop left as painted keeps none."""
+    old = tmp_path / "prop" / "omnitexture" / "ot_000" / omnitexture.PLAN
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"plan")
+    _patch, worker, _ = _paint(tmp_path, monkeypatch, FakeAlbedo(), params={"detail": "upscaled"})
+    assert [call["cmd"] for call in worker.calls[:2]] == ["load", "keep_plan"] and not old.exists()
+    assert Path(worker.calls[1]["out"]).parent.name == "ot_001.tmp"
+    assert omnitexture.kept_plan(tmp_path / "prop", ST).is_file()
+    assert omnitexture.detail_asked({"detail": "original"}) is omnitexture.detail_asked({}) is None
+    _patch, worker, _ = _paint(tmp_path / "plain", monkeypatch, FakeAlbedo(), params={"detail": "original"})
+    assert "keep_plan" not in [call["cmd"] for call in worker.calls]
+
+
 class FakeHandPaint(FakeFades):
     """The worker's "hand_paint" as the real one writes its files: the patch after the paint layer before it (as
     the layer), and the model as made with it (as the step's model), each under another name first, then moved."""

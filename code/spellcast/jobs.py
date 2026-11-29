@@ -35,6 +35,11 @@ on with the next prop. A batch job fails the prop that was on the card then (it 
 time: a prop that crashes the tool would do it again) and sends the others once more, into the same
 scratch folder, so the tool can go on from what it had saved there. A cancelled job never starts its tool
 again.
+
+A tool may take the props a job has made through one more pass together, once the last of them is made
+(ToolAdapter.afterwards / run_after: Omni-Texture's detail pass, which needs the graphics card without Qwen-Image
+on it). The job runs on meanwhile and says where each prop is as a batch job does; a prop keeps what it was made
+into whatever becomes of the pass.
 """
 
 from __future__ import annotations
@@ -50,7 +55,8 @@ import httpx
 
 from . import paths
 from .adapters import base
-from .adapters.base import BatchContext, BatchItem, StageContext, StageError, ToolAdapter, ToolNeedsRestart
+from .adapters.base import (AfterContext, BatchContext, BatchItem, StageContext, StageError, ToolAdapter,
+                            ToolNeedsRestart)
 from .procman import READY, ProcessManager, ToolError, ToolProcess
 from .projects import ProjectError, ProjectStore, check_retopo_settings, chosen_tool, now_iso
 from .settings import SettingsStore
@@ -497,17 +503,21 @@ class JobQueue:
             return
         batch = job.stage in adapter.batch_stages
         job.status = RUNNING
+        after = False
         self.procman.set_busy(tool_id, True)
         try:
             if batch:
                 await self._run_batch(job, adapter, tp)
             else:
                 await self._run_props(job, adapter, tp)
+                after = await self._run_after(job, adapter)
         finally:
             self.procman.set_busy(tool_id, False)
+        if after:       # the pass may have had the card to itself: the tool starts again for what the artist does next
+            self.procman.start_early(tool_id, wish={"stage": job.stage})
         if job.cancel_requested:
             total = len(job.prop_ids)
-            finished = (sum(1 for entry in job.props.values() if entry["state"] == base.PROP_DONE) if batch
+            finished = (sum(1 for entry in job.props.values() if entry["state"] == base.PROP_DONE) if job.props
                         else job.done - job.cut_short)
             self._finish(job, CANCELLED, "Cancelled." if total == 1 else
                          f"Cancelled after {finished} of {total} props. What was already finished is kept.")
@@ -579,6 +589,69 @@ class JobQueue:
             raise
         if restart:     # the last prop left the tool needing a fresh start: the next job starts it afresh
             await self.procman.stop(tool_id)
+
+    # ---- one more pass over the props a job has made --------------------------------------------
+    async def _run_after(self, job: Job, adapter: ToolAdapter) -> bool:
+        """The props the job made, taken through one more pass together (ToolAdapter.afterwards names them,
+        run_after does it) -> whether there was one. From there the job says where each prop is (Job.props): the
+        ones in the pass as the adapter reports them, the others as they ended. A prop the pass does not finish -
+        it failed there, or the job was cancelled - stays made as it was."""
+        if job.cancel_requested:
+            return False
+        made: list[BatchItem] = []
+        for prop_id in job.prop_ids:
+            if job.ended.get(prop_id) != base.PROP_DONE:
+                continue
+            try:
+                prop, prop_dir, params = await self._prop_input(job, prop_id)
+            except ProjectError:
+                continue                    # (deleted since it was made)
+            made.append(BatchItem(prop_id=prop_id, prop=prop, params=params, prop_dir=prop_dir))
+        items = adapter.afterwards(job.stage, made) if made else []
+        if not items:
+            return False
+        job.props = {prop_id: _prop_entry(entry["state"]) for prop_id, entry in job.prop_states().items()}
+        for item in items:
+            job.props[item.prop_id] = _prop_entry(base.WAITING)
+        job.current_prop, job.preview = None, None
+        self._tally(job)
+        try:
+            await adapter.run_after(self._after_context(job), items)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Job %s: the pass after its %s props failed", job.id, job.stage)
+        finally:
+            for item in items:              # made before the pass, whatever became of it
+                if job.props[item.prop_id]["state"] not in ENDED:
+                    job.props[item.prop_id] = _prop_entry(base.PROP_DONE)
+            job.part = job.current_prop = None
+            self._tally(job)
+        return True
+
+    def _after_context(self, job: Job) -> AfterContext:
+        def update(prop_id: str, state: str, fraction: float, message: str) -> None:
+            if state in (base.WAITING, base.WORKING, base.RESTING) and job.props[prop_id]["state"] not in ENDED:
+                job.props[prop_id] = _prop_entry(state, fraction, message)
+                self._tally(job)
+
+        async def finish(prop_id: str, patch: dict[str, Any] | None) -> None:
+            if patch:
+                await asyncio.to_thread(self.store.apply_stage_patch, job.project, prop_id, job.stage, patch)
+            job.props[prop_id] = _prop_entry(base.PROP_DONE)
+            self._tally(job)
+
+        def set_part(part: dict[str, Any] | None, current: str | None) -> None:
+            job.part = {key: part.get(key) for key in ("key", "label", "position", "of")} if part else None
+            job.current_prop = current if current in job.props else None
+            self._tally(job)
+
+        def warn(prop_id: str, text: str) -> None:      # (after what its own stage said, if anything)
+            job.warnings[prop_id] = " ".join(words for words in (job.warnings.get(prop_id), str(text)) if words)
+
+        return AfterContext(project=job.project, stage=job.stage, settings=self.settings.get(),
+                            cancelled=lambda: job.cancel_requested, update=update, finish=finish, warn=warn,
+                            set_part=set_part, lend_card=self.procman.lend_card)
 
     # ---- a job whose tool takes all the props at once -------------------------------------------
     async def _run_batch(self, job: Job, adapter: ToolAdapter, tp: ToolProcess) -> None:

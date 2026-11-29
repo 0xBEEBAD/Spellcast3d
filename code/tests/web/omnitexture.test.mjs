@@ -1121,3 +1121,45 @@ test('"Render Masked" sends the view as it is at the press, wherever the mask wa
   assert.deepEqual(lookingFrom(), SIDE);
   OMNI.unmount();
 });
+
+test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detailed; what the hub cannot make is dimmed, and a result says what it was made with', async () => {
+  const p = prop(RESULT, [RESULT]);
+  p.omnitexture.repaints = [];
+  const stage = await mount([p]);
+  const box = stage.host.byClass('ot-detail')[0];
+  const buttons = () => box.all((e) => e.tagName === 'BUTTON');
+  const picked = () => buttons().filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.textContent);
+  assert.deepEqual(buttons().map((b) => b.textContent), ['Original', 'Upscaled(Better)', 'Detailed(Best)']);
+  assert.deepEqual(picked(), ['Original'], 'a prop that never said: as Qwen-Image paints it');
+  // The hub has not said which it can make: only Original. Then: the upscaler is here, the third kind is not.
+  assert.deepEqual(buttons().map((b) => b.disabled), [false, true, true]);
+  store.status.omnitexture_details = [{ kind: 'original', ready: true }, { kind: 'upscaled', ready: true }, { kind: 'detailed', ready: false }];
+  stage.update();
+  assert.deepEqual(buttons().map((b) => b.disabled), [false, false, true]);
+  assert.match(buttons()[2].title, /Not part of this Spellcast3D yet\.$/);
+  assert.doesNotMatch(buttons()[1].title, /not on this PC/);
+  buttons()[1].click();
+  assert.equal(store.project.props[0].omnitexture.settings.detail, 'upscaled');
+  stage.update();
+  assert.deepEqual(picked(), ['Upscaled(Better)']);
+  assert.equal(box.hidden, false);
+  // The result as painted says nothing of it; composed from larger pictures, what with and how long that took.
+  const row = () => {
+    const cells = stage.host.byClass('sv-stats')[0]?.children || [];
+    const at = cells.findIndex((cell) => cell.tagName === 'DT' && cell.textContent === 'Detail');
+    return at < 0 ? null : cells[at + 1].textContent;
+  };
+  assert.equal(row(), null);
+  const larger = 'omnitexture/ot_002/omnitexture.glb';
+  Object.assign(store.project.props[0].omnitexture, {
+    glb: larger, steps: [RESULT, larger], stats: { seconds: 150, detail_seconds: 42 },
+    bases: [{ glb: larger, detail: 'upscaled', views: [] }],
+  });
+  stage.update();
+  assert.equal(row(), 'Upscaled, 42 s more');
+  // A prop that is not chosen is not painted: nothing to set.
+  store.project.props[0].omnitexture.settings.chosen = false;
+  stage.update();
+  assert.equal(box.hidden, true);
+  OMNI.unmount();
+});
