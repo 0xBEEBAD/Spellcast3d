@@ -1382,13 +1382,12 @@ def test_a_repaint_shows_qwen_image_the_pages_view_and_makes_a_new_step(tmp_path
         == {key: RETOUCH[key] for key in ("eye", "forward", "up", "tan")}
     assert Path(look["mask"]).name == "mask.png" and "ot_002" in look["mask"]
     (body,) = asked
-    assert body["prompt"] == ("remove the magenta-masked blob. Use the depthmap and the example image as "
-                              "reference") == omnitexture.retouch_prompt()
-    # The artist's own words from the box beside the mask: a sentence of their own after what to do.
+    ask, reference = omnitexture.RETOUCH_ASK, omnitexture.RETOUCH_REFERENCE
+    assert ask.endswith(".") and body["prompt"] == f"{ask} {reference}" == omnitexture.retouch_prompt()
+    # The artist's own words from the field above "Render Masked": a sentence of their own after what to do.
     _patch, _worker, told, _dir = _retouch(tmp_path / "told", monkeypatch, FakeAlbedo(ready=False), own=("1_front.png",),
                                            params={"retouch": {**RETOUCH, "words": "  a red\nstripe  "}})
-    assert told[0]["prompt"] == ("remove the magenta-masked blob. a red stripe. Use the depthmap and the example "
-                                 "image as reference")
+    assert told[0]["prompt"] == f"{ask} a red stripe. {reference}"
     # "No Facets": the worker is asked for a depth map without the model's facets, and the record says so.
     assert look["smooth"] is False and "smooth" not in json.loads(
         (prop_dir / "omnitexture" / "ot_002" / "retouch" / "request.json").read_text(encoding="utf-8"))["retouch"]
@@ -1870,8 +1869,7 @@ def test_a_repaint_after_ctrl_z_drops_what_was_taken_back_and_keeps_the_newest_s
     # The artist's words, when there are any: one sentence, kept short.
     assert "words" not in omnitexture.retouch_camera({**RETOUCH, "words": "  "})
     assert omnitexture.retouch_camera({**RETOUCH, "words": "rivets!"})["words"] == "rivets!"
-    assert omnitexture.retouch_prompt("Rivets!") == ("remove the magenta-masked blob. Rivets! Use the depthmap and the "
-                                                     "example image as reference")
+    assert omnitexture.retouch_prompt("Rivets!") == f"{omnitexture.RETOUCH_ASK} Rivets! {omnitexture.RETOUCH_REFERENCE}"
     assert len(omnitexture.retouch_prompt("x" * 5000)) == len(omnitexture.retouch_prompt()) + omnitexture.WORDS_MOST + 2
     # An Omni-Texture made anew starts the steps afresh, and holds no repaint.
     anew, _worker, _warnings = _paint(tmp_path / "anew", monkeypatch, FakeAlbedo())

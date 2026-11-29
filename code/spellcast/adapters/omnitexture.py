@@ -191,7 +191,7 @@ NOT_THERE = "The 3D model of this prop is missing. Make it again in the 3D stage
 # given and answered in its retouch folder, and joins the prop's "steps": the results Ctrl+Z and Ctrl+Y walk
 # through (ProjectStore.omnitexture_step).
 # The words (retouch_prompt): what to do, then the artist's own about it, then what the pictures are for.
-RETOUCH_ASK = "remove the magenta-masked blob."
+RETOUCH_ASK = "restore the magenta-masked region."
 RETOUCH_REFERENCE = "Use the depthmap and the example image as reference"
 WORDS_MOST = 400
 # The worker's pictures in the order Qwen-Image gets them, as its "look" names them -> their files in the result's
