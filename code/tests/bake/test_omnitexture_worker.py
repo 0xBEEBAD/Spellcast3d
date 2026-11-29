@@ -220,6 +220,43 @@ def test_a_views_layer_holds_its_share_of_the_texture_alone(prop: w.Prop) -> Non
     assert not prop.inside[row * RES + col - 2] and np.abs(gutter - edge).max() <= 30 and gutter[0] - gutter[1] > 100
 
 
+def test_a_layer_is_no_larger_than_its_side_at_most_whatever_the_textures_size(prop: w.Prop,
+                                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    """The page lays a layer on the model to show one picture's share, several on the graphics card at once, and a
+    repaint keeps its own: a texture larger than LAYER_SIDE has its layers written at that side, the same picture."""
+    assert w.LAYER_SIDE == 2048
+    monkeypatch.setattr(w, "LAYER_SIDE", RES // 2)
+    prop.view(0)
+    layer = prop.work / "front.webp"
+    prop.project(0, solid(prop.work / "red.png", (255, 0, 0)), layer=layer)
+    prop.finish(prop.work / "out.glb", tone=False)
+    with Image.open(layer) as opened:
+        assert opened.size == (RES // 2, RES // 2)
+        pixels = np.asarray(opened.convert("RGB")).astype(int)
+
+    def at(face: str) -> np.ndarray:                                    # the middle of a face's island
+        u0, v0, u1, v1 = island(list(FACES).index(face))
+        return pixels[int((1 - (v0 + v1) / 2) * RES / 2), int((u0 + u1) / 2 * RES / 2)]
+
+    assert (np.abs(at("+Z") - (255, 0, 0)) <= 12).all() and (np.abs(at("-Z") - ot_tone.LAYER_GREY) <= 12).all()
+    assert prop.res == RES and (centre(prop.paint, "+Z") == (255, 0, 0)).all(), "the texture itself keeps its size"
+
+
+def test_a_paint_layer_is_kept_as_its_painted_texels_alone() -> None:
+    """The kept worker holds a step's hand paint as the texels painted and their colours (a layer is as large as the
+    texture): laid on, it gives the pixels the whole layer gives."""
+    rng = np.random.default_rng(3)
+    layer = rng.integers(0, 256, (16, 16, 4), dtype=np.uint8)
+    layer[..., 3] = np.where(rng.random((16, 16)) < 0.2, rng.integers(1, 256, (16, 16)), 0)
+    pixels = rng.integers(0, 256, (16, 16, 3), dtype=np.uint8)
+    at, colours = w.painted_texels(layer)
+    assert len(at) == np.count_nonzero(layer[..., 3]) and colours.shape == (len(at), 3) and 0 < len(at) < 16 * 16 / 2
+    whole, sparse = w.lay_hand_paint(pixels.copy(), layer), w.lay_painted(pixels.copy(), (at, colours))
+    assert np.array_equal(whole, sparse) and not np.array_equal(whole, pixels)
+    layer[:] = 0                                                        # (its own copy of the colours)
+    assert np.array_equal(w.lay_painted(pixels.copy(), (at, colours)), whole)
+
+
 def test_a_load_may_ask_for_the_first_views_only(tmp_path: Path) -> None:
     work = tmp_path / "work"
     work.mkdir()
@@ -532,6 +569,67 @@ def test_the_work_done_ahead_while_qwen_paints_changes_no_byte(tmp_path: Path) -
 
     made_ahead, made_inline = run(True, tmp_path / "ahead"), run(False, tmp_path / "inline")
     assert len(made_ahead) == len(made_inline) == 8 * 2 + 1 + 7 * 2 and made_ahead == made_inline
+
+
+def test_what_qwen_is_given_does_not_wait_for_the_plan_and_the_mask_follows_with_the_same_bytes(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sheet's (and a view's) render and textured picture need what the cameras see, not which camera paints
+    what: asked without the mask they are there while the plan is still being made; the mask, asked after, and
+    everything painted from there on are byte for byte what one command for all three gives."""
+    planning, may_plan = threading.Event(), threading.Event()
+    share_out = w.Prop._share_out
+
+    def held(self: w.Prop) -> None:
+        planning.set()
+        assert may_plan.wait(60)
+        share_out(self)
+
+    def run(split: bool, together: list[int] | None, out: Path) -> list[bytes]:
+        (out / "work").mkdir(parents=True)
+        planning.clear()
+        may_plan.clear() if split else may_plan.set()
+        prop = w.Prop(box(out / "box.glb"), out / "work", SIZE, 3, together=together)
+        kept: list[bytes] = []
+        try:
+            made = []
+            for j, sheet in enumerate(prop.sheets):
+                alone = len(sheet.views) == 1
+                if not split:
+                    made.append(prop.view(sheet.views[0]) if alone else prop.sheet(j))
+                    continue
+                given = prop.view(sheet.views[0], mask=False) if alone else prop.sheet(j, mask=False)
+                assert "mask" not in given and "paint" not in (given if alone else given["views"][0])
+                assert not list((out / "work").glob("*_mask.png")), "no mask before the plan"
+                made.append(given)
+            if split:
+                assert planning.wait(60) and prop.plan is None, "every picture was there before the plan"
+                may_plan.set()
+                for j, given in enumerate(made):
+                    mask = prop.mask(j)
+                    assert [view["index"] for view in mask["views"]] == prop.sheets[j].views
+                    given["mask"] = mask["mask"]
+                assert prop._sights == {}, "a view's sight goes with its mask"
+            kept += [Path(given[key]).read_bytes() for given in made for key in ("render", "model", "mask")]
+            for j, sheet in enumerate(prop.sheets):
+                colour = (30 + 60 * j, 200 - 40 * j, 90)
+                if len(sheet.views) == 1:
+                    prop.project(sheet.views[0], solid(out / f"{j}.png", colour))
+                else:
+                    Image.new("RGB", (sheet.side, sheet.side), colour).save(out / f"{j}.png")
+                    prop.paint_sheet(j, out / f"{j}.png")
+                kept.append(prop.paint.tobytes())
+            prop.finish(out / "omnitexture.glb")
+            kept.append((out / "omnitexture.glb").read_bytes())
+        finally:
+            may_plan.set()
+            prop.close()
+        return kept
+
+    monkeypatch.setattr(w.Prop, "_share_out", held)
+    for name, together, pictures in (("sheet", [SIZE, 2 * SIZE, 4 * SIZE], 1), ("alone", None, 3)):
+        split = run(True, together, tmp_path / name / "split")
+        whole = run(False, together, tmp_path / name / "whole")
+        assert len(split) == len(whole) == 4 * pictures + 1 and split == whole, name
 
 
 def test_the_gutter_fill_in_bands_gives_the_same_bits() -> None:
@@ -850,6 +948,105 @@ def test_two_views_painted_together_lie_in_one_sheet_and_each_takes_its_own_part
             assert np.abs(layer[centre_texels(prop, face)] - colours[name]).max() <= 24
     finally:
         prop.close()
+
+
+def test_a_picture_twice_its_sheets_size_goes_on_where_the_sheets_own_does(tmp_path: Path) -> None:
+    """A picture a network made larger (the detail pass) is read with all its pixels ("scale"): what it shows
+    lands on the texels the sheet's own picture puts it on - not half a sheet pixel beside them, which a larger
+    picture moved by one of its pixels shows -, each view's kept cut of it is that large, and it goes on as it
+    comes when told so, whatever was painted before it."""
+    def painted(label: str, scale: int = 1, moved: int = 0) -> tuple[np.ndarray, tuple[int, ...]]:
+        work = tmp_path / label
+        work.mkdir()
+        prop = w.Prop(box(tmp_path / f"{label}.glb"), work, SIZE, 2, together=[SIZE, 2 * SIZE, 4 * SIZE])
+        try:
+            side = prop.sheets[0].side
+            across = np.arange(side) / 5.0              # waves a few pixels long: a slip of half a pixel shows
+            waves = np.stack([127 + 120 * np.sin(across)[None, :].repeat(side, 0),
+                              127 + 120 * np.sin(across)[:, None].repeat(side, 1), np.full((side, side), 90.0)], -1)
+            picture = Image.fromarray(waves.astype(np.uint8))
+            if scale > 1:
+                picture = picture.resize((side * scale, side * scale), Image.Resampling.BICUBIC)
+                picture = Image.fromarray(np.roll(np.asarray(picture), (moved, moved), (0, 1)))
+            picture.save(work / "picture.png")
+            prop.paint_sheet(0, work / "picture.png", scale=scale, agree=False,
+                             parts=[{"index": 0, "keep": str(work / "front.png")}])
+            with Image.open(work / "front.png") as cut:
+                return prop.paint[centre_texels(prop, "+Z")].astype(int), (cut.height, cut.width)
+        finally:
+            prop.close()
+
+    (plain, cut), (twice, larger_cut), (moved, _cut) = painted("plain"), painted("twice", 2), painted("moved", 2, 1)
+    assert larger_cut == (2 * cut[0], 2 * cut[1])
+    apart, slipped = np.abs(twice - plain).mean(), np.abs(moved - plain).mean()
+    assert apart < 1.5 and slipped > 3 * apart, (apart, slipped)
+    # As it comes: a later picture of another tone keeps its own (the pass's pictures are in the job's tone already).
+    work = tmp_path / "tone"
+    work.mkdir()
+    prop = w.Prop(box(tmp_path / "tone.glb"), work, SIZE, 3)
+    try:
+        for k, colour in ((0, (120, 130, 150)), (1, (120, 130, 150)), (2, (140, 150, 165))):
+            prop.view(k)
+            prop.project(k, solid(work / f"{k}.png", colour), agree=k < 2)
+        assert (prop.paint[centre_texels(prop, "+X")] == (140, 150, 165)).all() and prop.matched[prop.sheet_of[2]] == 0
+    finally:
+        prop.close()
+
+
+def test_a_worker_takes_the_plan_another_kept_and_paints_the_same_without_looking_through_a_camera(
+        tmp_path: Path) -> None:
+    """The detail pass's worker: a job's worker keeps its plan ("keep_plan": asked before or after the plan is
+    made, the file there by "finish"), and a second worker of the same model and views takes it in place of
+    making one - no camera looked through - and puts pictures on where the first did. It goes on as it comes
+    only, keeps no cut of a view, and a plan made for other views is not taken: that worker plans for itself."""
+    model = box(tmp_path / "box.glb")
+    colours = {"front": (200, 40, 40), "back": (40, 40, 200)}
+
+    def worker(label: str, views: int = 2, **more: object) -> w.Prop:
+        (tmp_path / label).mkdir()
+        return w.Prop(model, tmp_path / label, SIZE, views, together=[SIZE, 2 * SIZE, 4 * SIZE], **more)
+
+    def painted(prop: w.Prop) -> np.ndarray:
+        picture = windows_picture(prop.sheet(0, mask=False) if not prop.taken else
+                                  {"size": prop.sheets[0].side, "views": [
+                                      {"name": prop.sides[k][0], "window": [*prop.sheets[0].at[k], prop.cameras[k].width,
+                                                                            prop.cameras[k].height]}
+                                      for k in prop.sheets[0].views]}, colours, prop.work / "both.png")
+        prop.paint_sheet(0, picture, agree=False, parts=[{"index": 0, "layer": str(prop.work / "front.webp")}])
+        prop.finish(prop.work / "out.glb")
+        return prop.paint.astype(int)
+
+    first, late = worker("first"), worker("late")
+    try:
+        assert first.keep_plan(tmp_path / "plan.npz") == {}             # before or while the plan is made
+        late._plan()
+        late.keep_plan(tmp_path / "late.npz")                           # ... and after
+        texture, same = painted(first), painted(late)
+        assert (tmp_path / "plan.npz").is_file() and (tmp_path / "late.npz").is_file(), "there by finish"
+        assert np.array_equal(texture, same)
+        with pytest.raises(w.RequestError, match="after a view was painted"):
+            first.keep_plan(tmp_path / "again.npz")
+    finally:
+        first.close()
+        late.close()
+    second = worker("second", kept_plan=tmp_path / "plan.npz")
+    try:
+        assert second.taken and not second._sights and second._planned is None and not second.masks
+        with pytest.raises(w.RequestError, match="as it comes"):
+            second.paint_sheet(0, tmp_path / "first" / "both.png")       # (in the others' tone: needs their sight)
+        with pytest.raises(w.RequestError, match="no cut of a view"):
+            second.paint_sheet(0, tmp_path / "first" / "both.png", agree=False,
+                               parts=[{"index": 0, "keep": str(tmp_path / "cut.png")}])
+        assert np.abs(painted(second) - texture).max() <= 1, "the same texture (the plan's numbers kept shorter)"
+        assert (tmp_path / "second" / "front.webp").is_file()
+    finally:
+        second.close()
+    for label, more in (("three", {"views": 3}), ("skipped", {"skip": [1]}), ("none", {})):
+        other = worker(label, kept_plan=tmp_path / ("plan.npz" if more else "missing.npz"), **more)
+        try:
+            assert not other.taken and other._planned is not None, label
+        finally:
+            other.close()
 
 
 def test_views_that_would_be_too_small_together_are_painted_alone(tmp_path: Path) -> None:
@@ -1460,6 +1657,39 @@ def test_a_repaint_goes_on_as_it_was_painted_whatever_its_tone(tmp_path: Path) -
         assert surface.sum() > 300 and (painted[surface, 0] - own).mean() > 0.4 * own.mean(), "as bright as painted"
     finally:
         prop.close()
+
+
+def test_a_repaints_weights_are_worked_out_from_the_look_on_and_lay_the_same(tmp_path: Path) -> None:
+    """What a repaint's picture takes of each texel depends on the look alone: it is worked out on a thread from
+    the look on (Qwen-Image draws meanwhile), and the repaint lays what one that works it out itself lays - to the
+    byte, its kept picture and its layer there when it answers. Another fade, or a look since, is worked out anew."""
+    def run(ahead: bool, out: Path, fade: float = 1.0) -> tuple[bytes, bytes, bytes]:
+        work = out / "work"
+        work.mkdir(parents=True)
+        prop = w.Prop(box(out / "box.glb"), work, SIZE, 1, ahead=False)
+        try:
+            front = prop.texel[prop.point[:, 2] > 0.9]
+            asked, _ = lens_at_front(prop, front[: len(front) // 2], work)
+            other, _ = lens_at_front(prop, front[len(front) // 2:], work)
+            prop.look({**other, "mask": Image.open(other["mask"]).save(work / "other.png") or work / "other.png"})
+            stale, working_ahead = prop.repaints._weighed, prop.repaints._stop_ahead
+            prop.look(asked)
+            weighed = prop.repaints._weighed
+            assert weighed is not None and weighed[0] is prop.repaints.at, "under way from the look on"
+            assert working_ahead.is_set() and prop.repaints._stop_ahead is not working_ahead, \
+                "a repaint begins: what the fades work out ahead gives way"
+            if not ahead:                                   # a worker that works it out at the repaint: none
+                prop.repaints._weighed = stale              # ready, or only an earlier look's (never used)
+            noise = np.random.default_rng(7).integers(0, 256, (SIZE, SIZE, 3), dtype=np.uint8)
+            Image.fromarray(noise).save(work / "answer.png")
+            prop.repaint(work / "answer.png", keep=work / "kept.png", layer=work / "layer.webp", fade=fade)
+            assert prop.repaints._weighed is None, "used once"
+            return prop.paint.tobytes(), (work / "kept.png").read_bytes(), (work / "layer.webp").read_bytes()
+        finally:
+            prop.close()
+
+    for fade in (1.0, 2.0):                                 # (only a seam's own reach is worked out ahead)
+        assert run(True, tmp_path / f"early{fade}", fade) == run(False, tmp_path / f"late{fade}", fade), fade
 
 
 def test_a_repaints_edge_fades_out_where_the_camera_sees_on_and_in_where_it_does_not(tmp_path: Path) -> None:
@@ -2184,6 +2414,40 @@ def test_a_picture_is_mirrored_without_a_model(tmp_path: Path) -> None:
     assert np.array_equal(flipped, pixels[:, ::-1])
     assert tuple(flipped[5, 49]) == (255, 0, 0, 255) and flipped[:, :10, 3].max() == 0
     assert (tmp_path / "front.png").read_bytes() == before
+
+
+def test_the_props_other_pictures_stand_together_in_one_without_a_model(tmp_path: Path) -> None:
+    """The examples after the front share one picture: each cut to what it shows, all at one scale, on white - tall
+    figures side by side in a row, wide ones one above the other -, none over another."""
+    def figure(name: str, width: int, height: int, colour: tuple[int, int, int]) -> Path:
+        pixels = np.zeros((300, 300, 4), np.uint8)              # see-through around what it shows
+        pixels[20:20 + height, 30:30 + width] = (*colour, 255)
+        Image.fromarray(pixels, "RGBA").save(tmp_path / name)
+        return tmp_path / name
+
+    colours = ((255, 0, 0), (0, 255, 0), (0, 0, 255))
+    for case, (width, height) in (("tall", (60, 240)), ("wide", (240, 60))):
+        pictures = [figure(f"{case}{n}.png", width, height, colour) for n, colour in enumerate(colours)]
+        out = tmp_path / case / "3-examples.png"
+        stdout = io.StringIO()
+        asked = {"cmd": "together", "pictures": [str(path) for path in pictures], "out": str(out)}
+        assert w.main(io.StringIO(json.dumps(asked) + "\n"), stdout) == 0
+        assert json.loads(stdout.getvalue())["picture"] == str(out)
+        with Image.open(out) as made:
+            assert (made.mode, made.size) == ("RGB", (1024, 1024))
+            sheet = np.asarray(made).astype(int)
+        boxes = []
+        for colour in colours:
+            ys, xs = np.nonzero(np.abs(sheet - colour).sum(2) < 60)
+            boxes.append((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))
+        sizes = {(x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes}
+        assert len(sizes) == 1, "all at one scale"
+        (wide, high), = sizes
+        assert max(wide, high) > 900 and abs(wide / high - width / height) < 0.02, "as large as a third of it lets"
+        along = 0 if case == "tall" else 1                      # tall ones in a row, wide ones in a column
+        starts = sorted(box[along] for box in boxes)
+        assert all(b - a >= (wide, high)[along] for a, b in zip(starts, starts[1:])), "none over another"
+        assert tuple(sheet[2, 2]) == (255, 255, 255)
 
 
 def test_the_settings_test_blurs_the_props_pictures_without_a_model(tmp_path: Path) -> None:

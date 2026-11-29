@@ -231,19 +231,23 @@ class Hub:
             raise ProjectError("This prop's Omni-Texture is being painted on: your painting is being saved. Try "
                                "again in a moment.", 409)
 
-    async def ready_omnitexture(self, project: str, prop_id: str, glb: Any, every: bool) -> dict[str, Any]:
+    async def ready_omnitexture(self, project: str, prop_id: str, glb: Any, every: bool,
+                                mask: bool = False) -> dict[str, Any]:
         """The worker that puts the prop's repaints on again is made ready ahead of a change (adapters/omnitexture.py
-        make_ready: for a click on the newest repaint, on `every` one, or for the slider of the repaint `glb`) ->
-        {"ready": whether it was}. Not while any job waits or runs: the memory and the processor are the tools'
-        first, and a change then only takes as long as it did without."""
+        make_ready: for a click on the newest repaint, on `every` one, or for the slider of the repaint `glb`), or -
+        `mask`: the artist took up the mask marker - ahead of a repaint of the model shown (ready_to_repaint) ->
+        {"ready": whether it was}. Not while any job waits or runs ("busy": true with it): the memory and the
+        processor are the tools' first, and a change then only takes as long as it did without."""
         from .adapters import omnitexture
 
         self.check_omnitexture_idle(project, prop_id)
         if self.jobs.active_projects():
-            return {"ready": False}
+            return {"ready": False, "busy": True}       # (worth asking again once the job is done)
         block = self.store.get_prop(project, prop_id)["omnitexture"]
-        return {"ready": await asyncio.to_thread(omnitexture.make_ready, self.store.prop_dir(project, prop_id),
-                                                 block, glb, every)}
+        prop_dir = self.store.prop_dir(project, prop_id)
+        if mask:
+            return {"ready": await asyncio.to_thread(omnitexture.ready_to_repaint, prop_dir, block)}
+        return {"ready": await asyncio.to_thread(omnitexture.make_ready, prop_dir, block, glb, every)}
 
     async def fade_omnitexture(self, project: str, prop_id: str, glb: Any, fade: Any) -> dict[str, Any]:
         """A repaint of the prop's Omni-Texture with its edge faded `fade` times as far (adapters/omnitexture.py
@@ -383,8 +387,8 @@ class Hub:
             raise ProjectError(f"Saving the painting needs the retopology tool. {e}", 409) from e
 
     def can_convert(self, fmt: str) -> None:
-        """Raise ProjectError when an FBX or OBJ cannot be made now: its worker runs in the Instant Meshes
-        venv, which may not be installed yet."""
+        """Raise ProjectError when an FBX or OBJ (or a placed prop's GLB) cannot be made now: its worker runs in the
+        Instant Meshes venv, which may not be installed yet."""
         try:
             self.procman.check_available(paths.IMESH, installing_ok=False)
         except ToolError as e:
@@ -600,6 +604,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
               config_watch=ConfigWatch(started_with),
               stage_tools={stage: [t for t in tools if t in adapters and stage in adapters[t].stages]
                            for stage, tools in paths.STAGE_TOOLS.items()})
+    # A new prop starts with the retopology method the artist picked last (the page saves it in the settings).
+    hub.store.retopo_default = lambda: (settings.get().get("retopo") or {}).get("default_method")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -614,6 +620,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         await hub.procman.startup()
         hub.jobs = JobQueue(hub.procman, hub.store, hub.settings, hub.adapters, hub.client)
         hub.jobs.start()
+        if hub.install is not None:     # the card is the calibration's alone while the installer measures it
+            hub.install.on_tick = lambda: hub.procman.free_card_for_calibration(hub.jobs.tools_at_work())
         hub.exporter = exports.Exporter(hub.store, converter, hub.can_convert)
         await asyncio.to_thread(hub.store.tidy_untitled)     # empty untitled projects of earlier sessions
         await asyncio.to_thread(hub.store.clear_work_dirs)   # what the tools' jobs left in projects/*/temp/
@@ -708,7 +716,11 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.get("/api/status")
     async def status() -> dict[str, Any]:
         """{"version", "gpu", "settings_warnings", "tools", "stage_tools": {stage: [the registered tools that run
-        it]}, "config": config_status() as the hub started, "install", "multiview", "qwen_full", "flux3", "hi3d"}."""
+        it]}, "config": config_status() as the hub started, "install", "multiview", "qwen_full", "flux3", "hi3d",
+        "omnitexture_details": [{"kind", "ready"}], the detail a prop's Omni-Texture may have and whether its network
+        is here (adapters/omnitexture_detail.py kinds)}."""
+        from .adapters import omnitexture_detail
+
         config_warnings = hub.config_watch.warnings() if hub.config_watch is not None else []
         return {"version": __version__, "gpu": await hub.gpu_info(),
                 "settings_warnings": hub.settings.warnings + config_warnings, "tools": hub.procman.all_status(),
@@ -718,7 +730,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                 "multiview": await asyncio.to_thread(multiview_status),
                 "qwen_full": await asyncio.to_thread(qwen_full_status),
                 "flux3": await asyncio.to_thread(flux3_status),
-                "hi3d": await asyncio.to_thread(hi3d_status)}
+                "hi3d": await asyncio.to_thread(hi3d_status),
+                "omnitexture_details": await asyncio.to_thread(omnitexture_detail.kinds)}
 
     def multiview_status() -> dict[str, Any]:
         """{"available", "downloading", "done_bytes", "total_bytes", "error"} of Pixal3D's multi-view models."""
@@ -944,11 +957,11 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.post("/api/projects/{project}/export-all")
     async def export_all(project: str, request: Request) -> dict[str, Any]:
         """Every prop's best result (the bake, else the retopo, else the 3D model) into the project's export
-        folder, each prop in its own folder there, then open the project's folder
-        -> {"folder", "folder_path", "files", "props", "opened", "warnings"}."""
+        folder, each prop in its own folder there -> {"folder", "folder_path", "files", "props", "opened": false,
+        "warnings"}. The folder is not opened: the artist goes on to the Export stage to place the props, and its
+        panel has the button that opens it."""
         saved = await saving(project, lambda: hub.exporter.save_all(project))
-        opened = await asyncio.to_thread(hub.explorer, request, saved.folder, False)
-        return {**saved.answer(opened), "props": saved.props, "warnings": saved.warnings}
+        return {**saved.answer(False), "props": saved.props, "warnings": saved.warnings}
 
     @app.post("/api/pick-folder")
     async def pick_folder(request: Request) -> dict[str, Any]:
@@ -1072,12 +1085,14 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         that; the image generator is not needed -> {"prop", "renamed": {step as it was: step as it is now}} (the
         model it shows is a new file). With "prepare": true nothing changes: the worker is made ready, so that
         the change that follows is quick - for a click on the newest repaint (the page shows the model), with
-        "all": true on any of them (the pointer is at the pictures), with "glb" for that repaint's slider ->
+        "all": true on any of them (the pointer is at the pictures), with "glb" for that repaint's slider, with
+        "mask": true for a repaint of the model shown (the mask marker was taken up) ->
         {"ready": whether it was} (not beside a job, nor when memory is short). 409 while a
         Omni-Texture job of the prop waits or runs, another fade is being made, or what the repaint was made from
         is no longer kept; 422 another fade."""
         if body.get("prepare") is True:
-            return await hub.ready_omnitexture(project, prop_id, body.get("glb"), body.get("all") is True)
+            return await hub.ready_omnitexture(project, prop_id, body.get("glb"), body.get("all") is True,
+                                               mask=body.get("mask") is True)
         return await hub.fade_omnitexture(project, prop_id, body.get("glb"), body.get("fade"))
 
     @app.post("/api/projects/{project}/props/{prop_id}/omnitexture/hide")

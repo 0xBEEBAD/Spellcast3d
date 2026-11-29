@@ -2,11 +2,12 @@
 // start evenly spread on a sphere round the model and go round it on great circles at right angles to each other
 // (not all round the equator), at a distance tied to the model's size; they never bunch up, pass near every side of
 // the model in a turn, are the same for a seed, and their glows are never picked by a ray. Then the viewer itself, on
-// models already in its cache: a model shown in another's place keeps the camera.
+// models already in its cache: a model shown in another's place keeps the camera, and a model that has left the
+// screen leaves the graphics card a little later.
 //   node --test code/tests/web/viewer3d.test.mjs
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 // The page's import map (index.html), for Node.
 const STATIC = new URL('../../spellcast/static/', import.meta.url);
@@ -181,19 +182,28 @@ const { viewer } = await import(new URL('js/viewer3d.js', STATIC));
 function rig(urls) {
   Object.assign(viewer, {
     renderer: {}, root: new THREE.Group(), orbit: new OrbitLights(new THREE.Scene()), current: null, place: null,
-    scene: { userData: { key: {}, rim: {}, ambient: {} } },
+    scene: { userData: { key: {}, rim: {}, ground: [{}, {}], ambient: {} } },
     camera: new THREE.PerspectiveCamera(32, 1, 0.01, 1000),
     controls: { target: new THREE.Vector3(), enabled: true, update() {} },
   });
   viewer.cache.clear();
+  forgetTimers();
+  viewer.offloaded = [];
   for (const [i, url] of urls.entries()) {
     const box = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshStandardMaterial());
     box.geometry.translate(3 + i, 1, 0);           // (frame() moves each to the origin: a place of its own)
     const pivot = new THREE.Group().add(box);
-    pivot.userData.views = { setExtraMaps() {}, apply() {}, setWire() {}, dispose() {}, edges: null };
+    pivot.userData.views = { setExtraMaps() {}, apply() {}, setWire() {}, dispose() {}, edges: null,
+      offload: () => viewer.offloaded.push(url) };
     viewer.cache.set(url, pivot);
   }
 }
+/** The timers that would take the rig's models off the card: dropped (a test's own clock, or none, runs them). */
+function forgetTimers() {
+  for (const timer of viewer.leaving.values()) clearTimeout(timer);
+  viewer.leaving.clear();
+}
+after(forgetTimers);
 const modelAt = () => viewer.current.children[0].position.toArray();
 
 test('a model shown with keepView stands where the last one stood and the camera stays - the one on screen staying there until it is loaded', async () => {
@@ -221,6 +231,37 @@ test('a model shown with keepView stands where the last one stood and the camera
   // Without keepView a model is framed anew.
   assert.equal(await viewer.show('a.glb', 'glb'), true);
   assert.notDeepEqual(viewer.camera.position.toArray(), camera);
+});
+
+test('a model that has left the screen leaves the graphics card five seconds later, unless it is back by then', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  rig(['a.glb', 'b.glb']);
+  viewer.container = {};                                    // the viewer is in a pane
+  await viewer.show('a.glb', 'glb');
+  await viewer.show('b.glb', 'glb', { keepView: true });    // a.glb leaves the screen ...
+  t.mock.timers.tick(4999);
+  await viewer.show('a.glb', 'glb', { keepView: true });    // ... and is back in time (two models compared); b.glb left
+  t.mock.timers.tick(4999);
+  assert.deepEqual(viewer.offloaded, [], 'a model back in time keeps its pictures on the card');
+  t.mock.timers.tick(1);
+  assert.deepEqual(viewer.offloaded, ['b.glb'], 'the one that stayed away is taken off');
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(viewer.offloaded, ['b.glb'], 'the model on screen stays on the card');
+  // The viewer in no pane (another stage without a model, a job at work): the model it showed leaves the card too.
+  viewer.container = null;
+  viewer.offloadLater();
+  t.mock.timers.tick(4999);
+  assert.equal(viewer.offloaded.includes('a.glb'), false);
+  t.mock.timers.tick(1);
+  assert.equal(viewer.offloaded.includes('a.glb'), true);
+  // Back in a pane, on screen again before the time is up: it stays.
+  viewer.offloaded.length = 0;
+  viewer.offloadLater();
+  viewer.container = {};
+  await viewer.show('a.glb', 'glb', { keepView: true });
+  t.mock.timers.tick(5000);
+  assert.equal(viewer.offloaded.includes('a.glb'), false);
+  viewer.container = null;
 });
 
 test('the camera\'s lens: its perspective turned down and inside out about the point orbited, what lies there keeping its place', () => {
@@ -289,4 +330,22 @@ test('the painter reads the camera through its lens: a pointer\'s line of sight,
     assert.ok(close(deep(origin.addScaledVector(direction, far)), camera.lens().far), perspective);
   }
   assert.ok(camera.lens().far < 10, 'the inverse lens sees less deep than the camera\'s far plane');
+});
+
+test('"All" in Export is lit by two lights shining down that hold still; elsewhere by the lights going round', () => {
+  const lights = { key: {}, rim: {}, ground: [{}, {}], ambient: {} };
+  const shown = [];
+  const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), {
+    scene: { userData: lights }, orbit: { light: (on) => shown.push(on) }, grounded: false, lit: false,
+  });
+  v.orbitLight(true);
+  assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.map((l) => l.intensity), lights.key.intensity], [true, true, [0, 0], 0]);
+  v.setGroundLights(true);
+  assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.every((l) => l.intensity > 0), lights.key.intensity], [false, false, true, 0],
+    'the same view, now under the lights from above');
+  v.orbitLight(false);
+  assert.deepEqual([lights.ground.map((l) => l.intensity), lights.key.intensity > 0], [[0, 0], true], 'a map view: the studio');
+  v.orbitLight(true);
+  v.setGroundLights(false);
+  assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.map((l) => l.intensity)], [true, true, [0, 0]]);
 });

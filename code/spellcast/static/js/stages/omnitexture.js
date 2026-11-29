@@ -34,8 +34,8 @@ import {
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  TAKEN_OFF, omniBatch, omniChosen, omniOwn, omniRepaints, omniStatus, omniTakeOff, omniTakenOff, omniTextured,
-  omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
+  OMNI_BOLDNESS, TAKEN_OFF, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniOwn, omniRepaints, omniStatus, omniTakeOff,
+  omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
@@ -55,15 +55,64 @@ const VIEWS_EYE = {
 };
 const REPAINT_EYE = { hide: 'Hide this repaint: the model shows what is under it', show: 'Show this repaint on the model again' };
 // The side panel's button: the whole Omni-Texture anew, or - while something is masked - the mask alone.
-const AGAIN = { words: 'Paint it again', title: 'Paints this prop’s Omni-Texture anew (the one it has now is replaced)' };
+const AGAIN = {
+  words: 'OmniTex it again',
+  title: 'Qwen-Image paints this prop’s Omni-Texture anew (the one it has now is replaced)',
+};
+// Beside it, by the prop's Detail: that detail given to the texture the 3D stage made, with Qwen-Image left out
+// (the job's from_model: adapters/omnitexture.py FROM_MODEL). None while Detail is "Original".
+const OWN = {
+  upscaled: { words: 'Upscale its original', does: 'made twice as fine by the sharpening network' },
+  detailed: { words: 'Detail its original', does: 'drawn again in detail by SeedVR2' },
+};
+const ownTitle = (does) => `Leaves Qwen-Image out: the texture the 3D stage gave this prop, as seen from every side, `
+  + `is ${does} and put back onto the model. It replaces the Omni-Texture the prop has now.`;
 const MASKED = {
   words: 'Render Masked',
   title: 'Qwen-Image repaints only what you masked, as you see it from here. (Put the mask marker down and discard '
     + 'the mask to paint the whole Omni-Texture again.)',
 };
+// The panel's Detail: how fine the prop's painted views lie on its model (rules.js OMNI_DETAILS), each on two lines
+// like the Images stage's models. The hub says which of them it can make (status.omnitexture_details).
+const DETAILS = [
+  { value: 'original', name: 'Original', title: 'The painted views go onto the model as Qwen-Image paints them.' },
+  {
+    value: 'upscaled', name: 'Upscaled', note: '(Better)',
+    title: 'Once the props are painted, a sharpening network makes every painted view twice as large before it goes '
+      + 'onto the model: crisper edges and finer grain. Takes about a minute more per prop.',
+  },
+  {
+    value: 'detailed', name: 'Detailed', note: '(Best)',
+    title: 'Once the props are painted, a second image model (SeedVR2) draws every painted view again at twice the '
+      + 'size - clean edges, flat panels, real bevels - before it goes onto the model. About a minute and a half '
+      + 'more per prop.',
+  },
+];
+// Over the settings the next painting takes: they change nothing of the model shown.
+const GENERAL = 'General Render Settings';
+const GENERAL_HINT = 'Used the next time props are painted.';
+// The result's Detail row: its switch shows the result as painted, or with its Detail.
+const DETAIL_SWITCH = 'Switch between the result with its Detail and as it was painted, before the Detail';
+const DETAIL_COMING = 'Its network is not on this PC yet: Spellcast3D downloads it at its next start.';
+// Under the Detail while it is "Detailed": how freely SeedVR2 redraws (the prop's detail_boldness, 0 .. 50 %).
+const BOLD = 'How freely SeedVR2 redraws the views. At 0 it keeps closest to what was painted. Higher, it is given a '
+  + 'smaller picture to draw from and invents more: new plates, rivets and wear on hard surfaces. It takes no longer.';
+// What the window of a view's inputs calls the picture the Detail pass made of it (the prop's result was made so).
+const LARGER = {
+  upscaled: 'Made twice as large by the upscaler (“Upscaled”): what went onto the model',
+  detailed: 'Drawn again at twice the size by SeedVR2 (“Detailed”): what went onto the model',
+};
+/** Whether the hub can make that kind of detail here (status.omnitexture_details). */
+const detailReady = (kind) => kind === 'original'
+  || (Array.isArray(store.status?.omnitexture_details)
+    && store.status.omnitexture_details.some((k) => k?.kind === kind && k.ready === true));
 const WHAT = 'Qwen-Image 2.1 paints the 3D model from a few sides and the pictures are projected back onto it: a new, sharper '
   + 'colour texture. The shape stays the same, and Project bakes these colours.';
 const LIVE_LINGER_MS = 600;   // the last rough picture stays this long after its prop: the model arrives meanwhile
+// While the artist masks, the hub is asked this often to keep its worker ready for the repaint (it lets an unused
+// one go after two minutes) - and sooner again when it said a job was at work.
+const READY_TO_MASK_MS = 60_000;
+const READY_RETRY_MS = 5_000;
 // While a whole Omni-Texture is being painted no prop's model shows (the card is the job's), its progress in its place.
 const HELD = 'The models show once the Omni-Texture is done';
 /** The whole Omni-Texture job that waits or runs (not a masked repaint: models show beside that), else null. */
@@ -140,6 +189,28 @@ async function showInputs(prop, shown) {
     toastError(e);
     return;
   }
+  // The result shown was made from the views made larger (the Detail pass): that picture too, beside it.
+  const kind = omniDetailMade(prop.omnitexture);
+  const larger = LARGER[kind] ? [figure(whole(`${kind}.png`), LARGER[kind])] : [];
+  if (record.from_model) {          // "Upscale / Detail its original": Qwen-Image was not asked
+    modal({
+      title: `The ${shown.side} view: the 3D model’s own texture`,
+      wide: true,
+      className: 'ot-inputs',
+      body: h('div', { class: 'stack' },
+        h('div', { class: 'hint' }, 'Qwen-Image painted nothing here: the texture the 3D stage gave the model, as this '
+          + 'camera sees it, went onto the model - made finer first, by the prop’s Detail.'),
+        field('The pictures', h('div', { class: 'ot-inputs-grid' }, [
+          figure(whole('answer.png'), shown.sheet ? 'The model’s own texture, every view in its place' : 'The model’s own texture from there'),
+          figure(whole('1-render.png'), 'The model’s depth from there: where the figures are'),
+          figure(whole(record.painted_where || '2-mask.png'), 'Where the picture went onto the model (white), fading out at the edge'),
+        ])),
+        larger.length ? field('What came back', h('div', { class: 'ot-inputs-grid' }, larger)) : null,
+        h('div', { class: 'hint' }, `The files: projects/${projectId()}/props/${prop.id}/${base}`)),
+      actions: [{ label: 'Close', value: true }],
+    });
+    return;
+  }
   const lines = (Array.isArray(record.pictures) ? record.pictures : [])
     .map((line) => /^picture (\d+): (prop: )?(.+)$/.exec(line)).filter(Boolean);
   // Captions by file: picture 2 was the mask at first, then the model with its own texture, and is now the prop's
@@ -151,6 +222,9 @@ async function showInputs(prop, shown) {
       : !own && name === 'model.png' ? ': the model with the texture the 3D stage gave it'
         : !own && name === record.mask_image ? ', the mask: white is painted'
           : own && n === 2 && record.example ? `, the example: the prop’s own picture of its ${record.example}`
+            : own && record.examples?.[n - 3] ? `, an example too: the prop’s own picture of its ${record.examples[n - 3]}`
+              : !own && name === '3-examples.png' ? `, more examples in one picture: the prop’s own pictures of its ${
+                (record.examples || []).join(', ')}`
             : `: the prop’s own picture${!own && record.pictures_size
               ? `, blurred (shrunk to ${record.pictures_size} px and enlarged back)` : ''}`);
   // How large Qwen-Image's own copy of a picture is, when the request said (request.json's ref_sides).
@@ -197,7 +271,7 @@ async function showInputs(prop, shown) {
         + (record.retouch?.wide ? ` · seen ${record.retouch.tan < 0 ? 'in inverse perspective' : 'with less perspective'}` : '')
         + (shown.sheet ? ` · ${record.width} × ${record.height} px, the views: ${(shown.together || []).join(', ')}` : '')),
       field('Pictures given, in this order', h('div', { class: 'ot-inputs-grid' }, given)),
-      field('What came back', h('div', { class: 'ot-inputs-grid' }, back)),
+      field('What came back', h('div', { class: 'ot-inputs-grid' }, [...back, ...larger])),
       h('div', { class: 'hint' }, `The files: projects/${projectId()}/props/${prop.id}/${base}`)),
     actions: [{ label: 'Close', value: true }],
   });
@@ -331,6 +405,7 @@ function buildProp(prop) {
   const go = goButton({ before: () => mask.settle() });
   // The prop is being worked on (its job starting, a fade, a picture being taken off): nothing paints meanwhile.
   let maskChanged = () => {};       // (set once the side panel's button is there)
+  let readiedToMask = 0;            // when the hub was last asked to ready its worker for a repaint (syncAgain)
   const mask = createMaskBar({
     busy: () => !!jobFor('omnitexture', id) || starting || go.starting() || !!changing || fade.fading(),
     changed: () => maskChanged(),
@@ -415,7 +490,7 @@ function buildProp(prop) {
           : !painted && p.mesh?.glb && !jobFor('omnitexture', p.id)
             ? h('span', { class: 'chip ot-chosen' }, icon('sparkles'), 'Chosen: waits for “Omni-Texture the chosen”') : null,
       painted && !omnitextureFresh(p) ? h('span', {
-        class: 'chip warn', title: 'The 3D model was made again after this Omni-Texture. Paint it again to use the new one.',
+        class: 'chip warn', title: 'The 3D model was made again after this Omni-Texture. OmniTex it again to use the new one.',
       }, icon('alert'), '3D model changed: Omni-Texture again') : null);
     const t = target(p);
     const held = !!t.url && !!wholeJob();
@@ -476,6 +551,8 @@ function buildProp(prop) {
     mask.bind({
       viewer, project: projectId(), propId: id, glb: step || model, step: off ? TAKEN_OFF : null,
       steps: step || off ? p.omnitexture.steps || [] : [],
+      // (a result and the same with its Detail: the panel's switch goes between them, Ctrl+Z does not)
+      pair: step ? omniDetailPair(p.omnitexture) : null,
       select: (mode) => pane.maps.select(mode, true), begin: step ? null : begin,
     });
   }
@@ -606,28 +683,40 @@ function buildProp(prop) {
   const gate = gateLine('omnitexture');
   const error = errorLine('omnitexture');
   let starting = false;
+  /** The prop's Omni-Texture made anew: painted by Qwen-Image, or - `fromModel` - from the 3D model's own texture. */
+  async function again(fromModel) {
+    if (starting) return;
+    starting = true;
+    syncAgain();
+    await mask.settle();
+    await attempt(() => startJob('omnitexture', [id], fromModel ? { params: { from_model: true } } : {}));
+    starting = false;
+    sync(cur());
+  }
   // The panel's own button paints the prop's whole Omni-Texture anew - but not while the artist is masking: then
   // it is the mask bar's "Render Masked", so a press meant for the mask never replaces the whole texture.
   const againWords = h('span', null, AGAIN.words);
   const againBtn = h('button', {
     class: 'btn ghost sv-wide', title: AGAIN.title,
-    onclick: async () => {
-      if (mask.masking()) {
-        mask.render();
-        return;
-      }
-      if (starting) return;
-      starting = againBtn.disabled = true;
-      await mask.settle();
-      await attempt(() => startJob('omnitexture', [id]));
-      starting = false;
-      sync(cur());
-    },
+    onclick: () => (mask.masking() ? mask.render() : again(false)),
   }, icon('sparkles'), againWords);
-  // As "Render Masked", the mask's words above it and "No Facets" on its left: the box beside the mask's, again.
-  const againRow = h('div', { class: 'ot-again' }, mask.side.facets, againBtn);
+  // To its right: the prop's Detail given to the texture the 3D stage made (OWN).
+  const ownWords = h('span', null, '');
+  const ownBtn = h('button', { class: 'btn ghost sv-wide', hidden: true, onclick: () => again(true) },
+    icon('cube'), ownWords);
+  // As "Render Masked", the mask's words above it and "No Facets" on its left (maskbar.js `side`).
+  const againRow = h('div', { class: 'ot-again' }, mask.side.facets, againBtn, ownBtn);
   function syncAgain() {
+    const p = cur();
     const masking = mask.masking();
+    // The hub readies its worker for the repaint that follows (and keeps it while the artist goes on masking).
+    if (masking && onScreen?.step && !waits() && Date.now() - readiedToMask > READY_TO_MASK_MS) {
+      const asked = Date.now();
+      readiedToMask = asked;
+      fade.readyToMask().then((said) => {
+        if (said?.busy && readiedToMask === asked) readiedToMask = asked - READY_TO_MASK_MS + READY_RETRY_MS;
+      });
+    }
     const says = masking ? MASKED : AGAIN;
     if (againWords.textContent !== says.words) {
       againWords.textContent = says.words;
@@ -635,7 +724,22 @@ function buildProp(prop) {
       againBtn.classList.toggle('primary', masking);
       againBtn.classList.toggle('ghost', !masking);
     }
+    // "Render Masked" for whatever is masked - on a prop's own 3D model too -, else the whole Omni-Texture anew
+    // for a chosen prop that has one.
+    const idle = !jobFor('omnitexture', id) && canRun();
+    const chosen = omniChosen(p);
+    againBtn.hidden = !idle || !(masking || (chosen && omniTextured(p)));
     againBtn.disabled = starting || (masking && mask.working());
+    const kind = omniDetailAsked(p);
+    const own = OWN[kind];
+    ownBtn.hidden = !idle || masking || !chosen || !own;
+    if (own) {
+      const ready = detailReady(kind);
+      ownWords.textContent = own.words;
+      ownBtn.title = ready ? ownTitle(own.does) : `${ownTitle(own.does)} ${DETAIL_COMING}`;
+      ownBtn.disabled = starting || !ready;
+    }
+    againRow.hidden = againBtn.hidden && ownBtn.hidden;
     mask.side.facets.hidden = !masking;
     mask.side.facets.disabled = againBtn.disabled;
     mask.side.words.hidden = !masking || againBtn.hidden;
@@ -646,8 +750,52 @@ function buildProp(prop) {
   // the rest.
   const faster = fasterSwitch('omnitexture');
   const fasterBox = h('div', { class: 'ot-faster' }, faster);
+  const detail = segmented(DETAILS.map((d) => ({
+    value: d.value,
+    label: h('span', { class: 'sv-model-text' }, h('span', { class: 'sv-model-name' }, d.name),
+      d.note ? h('small', { class: 'sv-model-note' }, d.note) : null),
+  })), omniDetailAsked(prop), (v) => {
+    queueSettings(id, 'omnitexture', { detail: v });
+    sync(cur());            // (the slider under it and the foot's second button follow at once)
+  });
+  detail.setAttribute('aria-label', 'Detail');
+  const bold = h('input', {
+    type: 'range', class: 'range', min: 0, max: Math.round(OMNI_BOLDNESS.most * 100), step: 5,
+    value: Math.round(OMNI_BOLDNESS.unset * 100), title: BOLD, 'aria-label': 'Boldness',
+  });
+  const boldValue = h('span', { class: 'ot-fade-value' });
+  const showBold = () => {
+    boldValue.textContent = `${bold.value} %`;
+    bold.style.setProperty('--fill', `${(100 * bold.value) / bold.max}%`);
+  };
+  bold.addEventListener('input', showBold);
+  bold.addEventListener('change', () => queueSettings(id, 'omnitexture', { detail_boldness: bold.value / 100 }));
+  bold.addEventListener('pointerup', () => bold.blur());      // (the keys belong to the viewer again)
+  const boldRow = h('div', { class: 'ot-fade', hidden: true, title: BOLD },
+    h('span', { class: 'ot-fade-label' }, 'Boldness'), bold, boldValue);
+  const detailBox = h('div', { class: 'ot-detail' },
+    h('div', { class: 'ot-setting' }, h('span', { class: 'ot-fade-label' }, 'Detail'), h('div', { class: 'sv-model' }, detail)),
+    boldRow);
+  // The settings the next painting takes, under a heading of their own: the artist reads them as those of the model
+  // shown otherwise, and is surprised when it does not change.
+  const general = h('div', { class: 'ot-general' },
+    h('div', { class: 'ot-general-title' }, GENERAL), h('div', { class: 'hint' }, GENERAL_HINT), detailBox, fasterBox);
+  /** The choice as the prop has it; a kind the hub cannot make is dimmed and says why. */
+  function syncDetail(p) {
+    const asked = omniDetailAsked(p);
+    detail.set(asked);
+    boldRow.hidden = asked !== 'detailed';
+    bold.value = Math.round(omniBoldness(p) * 100);
+    showBold();
+    for (const [i, button] of detail.buttons.entries()) {
+      const { value, title } = DETAILS[i];
+      const ready = detailReady(value);
+      button.disabled = !ready && value !== asked;
+      button.title = ready ? title : `${title} ${DETAIL_COMING}`;
+    }
+  }
   const sidePanel = h('div', { class: 'sv-side' },
-    h('div', { class: 'sv-side-scroll' }, heading, stats, picturesBox, fasterBox), foot);
+    h('div', { class: 'sv-side-scroll' }, heading, stats, picturesBox, general), foot);
   const el = h('div', { class: 'sv sv-omnitexture' }, media, sidePanel);
 
   let shownViews = null;
@@ -675,6 +823,7 @@ function buildProp(prop) {
       ['Views', views.length ? `${views.length}${drawn < views.length
         ? `, painted in ${plural(drawn, 'picture')}` : ''}` : null],
       ['Seed', st.seed ?? null],
+      ['Detail', detailMade(block, st)],
     ], notes));
     const offered = omniTakeOff(p, { canRun: canRun() });
     const viewsOff = omniViewsHidden(block);
@@ -711,6 +860,44 @@ function buildProp(prop) {
     syncFade();
   }
 
+  /**
+   * The Detail the result shown was made with, and the time that took; nothing for one as painted - but a switch
+   * with it when the same result as painted is the step before (omniDetailPair), to show either.
+   */
+  function detailMade(block, st) {
+    const pair = omniDetailPair(block);
+    const made = DETAILS.find((d) => d.value === (pair?.kind || omniDetailMade(block)));
+    if (!made) return null;
+    const words = typeof st.detail_seconds === 'number' ? `${made.name}, ${duration(st.detail_seconds)} more` : made.name;
+    if (!pair) return words;
+    const input = h('input', {
+      type: 'checkbox', checked: pair.on, disabled: switching || !!jobFor('omnitexture', id) || !canRun(),
+      'aria-label': DETAIL_SWITCH,
+    });
+    input.addEventListener('change', () => showStep(input.checked ? pair.larger : pair.painted));
+    return h('label', { class: 'switch ot-detail-switch', title: DETAIL_SWITCH }, input,
+      h('span', { class: 'switch-track' }, h('span', { class: 'switch-thumb' })),
+      h('span', { class: 'switch-title' }, pair.on ? words : `${made.name}: off`));
+  }
+
+  let switching = false;    // the Detail switch's step is on its way
+  /** The prop shows another of its steps (the Detail switch). */
+  async function showStep(glb) {
+    if (switching) return;
+    switching = true;
+    const project = projectId();
+    try {
+      await mask.settle();
+      const prop = await api('POST', `${propApi(project, id)}/omnitexture/step`, { glb });
+      if (projectId() === project) replaceProp(prop);
+    } catch (e) {
+      toastError(e);
+    } finally {
+      switching = false;
+      renderResult(cur());
+    }
+  }
+
   /** A painted view's picture (its tile takes the clicks): pointed at, the model shows the view alone. */
   const viewThumb = (v, i, views, hidden) => h('img', {
     class: `ot-view${v.layer ? ' has-layer' : ''}`, src: v.picture, alt: `The ${v.side} view`,
@@ -736,19 +923,20 @@ function buildProp(prop) {
   });
 
   function sync(p) {
-    const j = jobFor('omnitexture', id);
     const chosen = omniChosen(p);
     heading.set(p, !canRun() ? '' : chosen ? 'Chosen for Omni-Texture' : 'Not chosen: keeps its own texture',
       thumbUrl(p, 'omnitexture') || thumbUrl(p, 'mesh')
       || (p.images?.chosen ? thumbUrl(p, 'images') || boxFile(p, p.images.chosen, 'images') : null));
-    againBtn.hidden = againRow.hidden = !chosen || !omniTextured(p) || !!j || !canRun();
     syncAgain();
     gate.sync();
     error.sync(p);
     busy.sync(p, wholeJob() ? HELD : '');
     go.sync();
     syncMask(p);
+    detailBox.hidden = !chosen || !canRun();
+    syncDetail(p);
     fasterBox.hidden = !faster.applies();
+    general.hidden = detailBox.hidden && fasterBox.hidden;
     faster.sync();
   }
 

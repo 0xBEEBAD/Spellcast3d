@@ -32,10 +32,11 @@ import { hideTip, menuOpen, retip, showTip, tipShown } from './popups.js';
 
 // idle: nothing done here yet and nothing queued; waiting: queued (or waiting for its tool to install);
 // resting: its job has begun it and takes its other props through the same step before this one goes on;
-// review: results the artist still has to pick from (Retopo).
-const STATES = ['idle', 'waiting', 'processing', 'resting', 'done', 'review', 'stale', 'error', 'unreachable'];
+// review: results the artist still has to pick from (Retopo); skipped: the artist left the stage out for this prop
+// (Retopo's emptied boxes) - a yellow check.
+const STATES = ['idle', 'waiting', 'processing', 'resting', 'done', 'skipped', 'review', 'stale', 'error', 'unreachable'];
 const STATE_WORDS = {
-  idle: 'Not started', waiting: 'Queued', processing: 'Working…', done: 'Done', review: 'Ready to review',
+  idle: 'Not started', waiting: 'Queued', processing: 'Working…', done: 'Done', skipped: 'Skipped', review: 'Ready to review',
   stale: 'Needs redoing', error: 'Failed', unreachable: 'Not ready yet',
 };
 const POP_STAGGER = 45;   // ms between the checks popping in after a stage change
@@ -109,7 +110,7 @@ export function boxNumbers(texts, offer) {
 }
 
 /**
- * handlers: {select(id), pick(id)?, check(id)?, sizes(id, numbers)?}: pick is a click (or Enter / Space) on a tile,
+ * handlers: {select(id), pick(id)?, check(id)?, sizes(id, numbers, places)?}: pick is a click (or Enter / Space) on a tile,
  * select otherwise; check is a click on the box beside a tile; sizes, typing in the number boxes on it. Returns the
  * list: {el, list, scroller, tail, render(ctx, view, shownId), tile(id), reveal(id, smooth)}. `tail`: what follows
  * the last tile in the scrolling list (the column's "+").
@@ -187,7 +188,8 @@ export function createPropList(handlers) {
     }, sizesUnit);
     const typed = () => {
       for (const input of t.numbers) input.value = boxText(input.value, t.sizesOffer);
-      handlers.sizes?.(t.id, boxNumbers(t.numbers.map((input) => input.value), t.sizesOffer));
+      const texts = t.numbers.filter((input) => !input.hidden).map((input) => input.value);
+      handlers.sizes?.(t.id, boxNumbers(texts, t.sizesOffer), texts.map((text) => boxNumber(text, t.sizesOffer)));
     };
     const numberBox = () => h('input', {
       class: 'tile-size', type: 'text', autocomplete: 'off', spellcheck: 'false',
@@ -196,7 +198,7 @@ export function createPropList(handlers) {
         e.stopPropagation();
         if (e.key === 'Enter' || e.key === 'Escape') e.target.blur();
       },
-      // What the boxes say once the artist is done with one: the numbers kept, in order.
+      // What the boxes say once the artist is done with one: the numbers kept, each in its box.
       onblur: () => paintSizes(t, t.sizesOffer, true),
     });
     const tileEl = h('div', {
@@ -339,7 +341,8 @@ export function createPropList(handlers) {
       t.badgeKind = kind;
       if (kind) t.el.dataset.badge = kind;
       else delete t.el.dataset.badge;
-      t.badge.replaceChildren(kind === 'done' ? icon('check') : kind === 'waiting' ? icon('clock') : kind === 'error' ? '!' : '');
+      t.badge.replaceChildren(kind === 'done' || kind === 'skipped' ? icon('check') : kind === 'waiting' ? icon('clock')
+        : kind === 'error' ? '!' : '');
       if (kind !== 'done') hideTip(t.badge);
     }
     const f = barOf(st);

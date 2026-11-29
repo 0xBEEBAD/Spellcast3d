@@ -2,8 +2,8 @@
 // standin_card.mjs): its tools - Projection's marker and clone stamp, its own mask marker at the column's foot - and
 // the hand paint they leave, which is in its files before the page has the hub make the steps again (Render Masked, a
 // fade, a picture taken off, a job): the hub takes no paint while that is under way. A mask stroke is never saved, and
-// the mask outlives a model made again. The view moves while the mask marker is up, the box beside the mask with
-// it; "Render Masked" sends the view as it is at the press.
+// the mask outlives a model made again. The view moves while the mask marker is up; "Render Masked" (the side
+// panel's button while something is masked) sends the view as it is at the press.
 //   node --test code/tests/web/omnitexture.test.mjs
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
@@ -153,6 +153,7 @@ const { viewer } = await import(VIEWER);
 const load = (path) => import(new URL(`../../spellcast/static/js/${path}`, import.meta.url));
 const { store } = await load('store.js');
 const { undoList, undoStamp } = await load('undo.js');
+const { flushSettings } = await load('actions.js');
 const { default: OMNI } = await load('stages/omnitexture.js');
 const { hubJob } = await import('./hub_job.mjs');
 
@@ -258,7 +259,9 @@ async function mount(props = [prop()]) {
   tool('Orbit').click();               // (the brush is the page's: a tool may still be up from the view before)
   // (... and the view is the stage's: it keeps the one the artist, or a tool of theirs, picked last)
   host.all((e) => e.tagName === 'BUTTON' && e.textContent === 'All')[0]?.click();
-  return { host, ctx, release, tools, buttons, tool, label, update: () => OMNI.update(ctx) };
+  /** The side panel's button pressed: "Render Masked" while something is masked. */
+  const render = () => host.byClass('sv-wide')[0].click();
+  return { host, ctx, release, tools, buttons, tool, label, render, update: () => OMNI.update(ctx) };
 }
 
 // Where the artist looks from (the stand-in camera's place): as every test begins, and after going round the model.
@@ -296,42 +299,33 @@ test('the Omni-Texture result has Projection\'s tools in the column, Orbit on to
   const [hint, glass] = stage.host.byClass('pt-row')[0].children;
   assert.equal(hint.className, 'pt-hint');
   assert.equal(glass.className, 'pt-bar');
-  assert.equal(glass.byClass('mk-render').length, 0, 'the glass holds the brush\'s settings alone');
   const cover = stage.host.byClass('mk-cover')[0];
-  const [ask] = cover.byClass('ot-ask');
+  assert.equal(cover.children.length, 1, 'the square alone lies on the viewport: the words are asked in the side panel');
   assert.equal(stage.tool(WIPE).hidden, true);
   stage.tool('Mask marker').click();
   assert.equal(cover.hidden, false, 'the black outside the square Render Masked sends');
   assert.equal(stage.tool(WIPE).hidden, false, 'the x beside the marker while it is up');
-  await settle();
-  assert.equal(ask.hidden, true, 'nothing masked: no box');
-  // Masked, a box beside the mask holds "Render Masked" - off the model (the stand-in's is 30 .. 70 px across), on
-  // the room to its left -; the x discards the mask, and the box goes with it.
+  // Masked: the x discards the mask.
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
   await settle();
-  assert.equal(ask.hidden, false);
-  assert.ok(ask.byClass('mk-render').length === 1 && parseFloat(ask.style.left) < 30 - 16, ask.style.left);
   stage.tool(WIPE).click();
-  assert.equal(ask.hidden, true, 'nothing masked any more: nothing to render');
   assert.equal(await viewer.current.userData.paint.readOverlay().then((read) => Math.max(...read.data)), 0);
-  // Masked again, then the marker put down: the box goes (the side panel's "Render Masked" stands in).
+  // Masked again, then the marker put down: the black goes, and the x with it.
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
   await settle();
-  assert.equal(ask.hidden, false);
   stage.tool('Orbit').click();
-  assert.deepEqual([cover.hidden, ask.hidden, stage.tool(WIPE).hidden], [true, true, true]);
+  assert.deepEqual([cover.hidden, stage.tool(WIPE).hidden], [true, true]);
   OMNI.unmount();
 });
 
-test('the box beside the mask takes words of the artist\'s own, if any: they go with the mask, and Enter renders', async () => {
+test('the side panel\'s field takes words of the artist\'s own, if any: they go with the mask, and Enter renders', async () => {
   const stage = await mount();
   stage.release();
   stage.tool('Mask marker').click();
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
   await settle();
-  const [ask] = stage.host.byClass('ot-ask');
-  const [field] = ask.byClass('mk-ask-input');
-  ask.byClass('mk-render')[0].click();
+  const [field] = stage.host.byClass('ot-mask-words')[0].byClass('mk-ask-input');
+  stage.render();
   await settle();
   assert.equal('words' in hub.job.params.retouch, false, 'none typed: none sent');
   store.jobs = [];                                   // (the repaint done)
@@ -354,7 +348,7 @@ test('a mask stroke is never saved, and a stroke of the marker leaves the mask a
   stage.tool('Mask marker').click();
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
   await settle();
-  assert.equal(stage.host.byClass('ot-ask')[0].hidden, false, 'something masked: "Render Masked" beside it');
+  assert.equal(stage.host.byClass('sv-wide')[0].textContent, 'Render Masked', 'something masked: the panel renders it');
   OMNI.unmount();                                  // what is left to save goes as the view goes
   await settle();
   assert.deepEqual(changes(), [], 'nothing saved of the mask');
@@ -369,7 +363,7 @@ test('a mask stroke is never saved, and a stroke of the marker leaves the mask a
   assert.deepEqual((await session.readOverlay()).data, mask, 'the mask as it was');
   stage.tool('Mask marker').click();
   await settle();
-  assert.equal(stage.host.byClass('ot-ask')[0].hidden, false);
+  assert.equal(stage.host.byClass('sv-wide')[0].textContent, 'Render Masked');
   OMNI.unmount();
   await settle();
   assert.deepEqual(changes(), [`PUT ${API}/omnitexture/paint`], 'the marker\'s stroke');
@@ -424,7 +418,7 @@ test('a prop that was never OmniTextured has the tools on its 3D model: the firs
   stage.release();
   stage.tool('Mask marker').click();
   strokeAt(viewer, { x: 20, y: 20, w: 6, h: 6 });
-  stage.host.byClass('mk-render')[0].click();
+  stage.render();
   await settle();
   assert.deepEqual(changes().slice(1), [`PUT ${API}/omnitexture/paint`, `PUT ${API}/omnitexture/mask`, 'POST /api/jobs']);
   // "Original" shows the model the 3D stage made: nothing of the paint or of the mask is on it.
@@ -444,7 +438,7 @@ test('a tool taken up in "All" moves the view to Base colour, and the repaint\'s
   assert.equal(viewer.view, 'basecolor', 'what the brushes paint, flat');
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
   await settle();
-  stage.host.byClass('mk-render')[0].click();        // "Render Masked": the marker goes down, the job paints ...
+  stage.render();        // "Render Masked": the marker goes down, the job paints ...
   await settle();
   const NEXT = 'omnitexture/ot_001/retouch_002/omnitexture.glb';
   store.jobs = [];                                    // ... and ends with the prop on its next step
@@ -552,6 +546,62 @@ test('while a whole Omni-Texture is painted no prop\'s model shows - the progres
   assert.deepEqual([busy().hidden, viewer.shown.length], [true, shown + 1]);
   store.jobs = [];
   stage.update();
+  OMNI.unmount();
+});
+
+test('taking up the mask marker has the hub ready its worker for the repaint that follows, once while the artist masks', async () => {
+  (await mount([begun()])).tool('Discard the mask (Ctrl+Z brings it back)').click();   // (the tests' before)
+  await settle();
+  const stage = await mount([begun()]);
+  hub.calls.length = 0;
+  const readied = () => hub.calls.filter((c) => c.endsWith('(prepare)'));
+  stage.update();
+  await settle();
+  assert.deepEqual(readied(), [], 'a result without repaints on screen, nothing masked: nothing to ready');
+  stage.tool('Mask marker').click();
+  await settle();
+  assert.deepEqual(readied(), [`POST ${API}/omnitexture/fade (prepare)`]);
+  assert.deepEqual(hub.asked, { mask: true, prepare: true });
+  strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
+  await settle();
+  stage.tool('Mask marker').click();
+  stage.tool('Mask marker').click();
+  await settle();
+  assert.equal(readied().length, 1, 'asked once: the worker stays while the artist goes on');
+  assert.deepEqual(changes(), [], 'nothing changed by it');
+  // A minute on, still masking: asked again (the hub lets an unused worker go after two). A hub that says a job
+  // is at work is asked again a few seconds later; one that only says no, not before the minute is over.
+  const now = Date.now;
+  let clock = now();
+  Date.now = () => clock;
+  try {
+    const again = async (later) => {
+      clock += later;
+      stage.update();
+      await settle();
+      return readied().length;
+    };
+    assert.equal(await again(59_000), 1);
+    hub.answer = () => ({ ready: false, busy: true });
+    assert.equal(await again(2_000), 2);
+    assert.deepEqual([await again(4_000), await again(2_000)], [2, 3], 'a job was at work: asked again soon');
+    hub.answer = () => ({ ready: false });
+    assert.deepEqual([await again(6_000), await again(6_000), await again(56_000)], [4, 4, 5], 'no: a minute');
+    // Nothing is asked while a job of the prop waits or runs, nor with the 3D model itself on screen.
+    store.jobs = [hubJob({ id: 'j_9', stage: 'omnitexture', status: 'running', prop_ids: ['p_1'], retouch: true,
+      progress: { fraction: 0.2, message: 'Painting what you masked' }, errors: {} })];
+    assert.equal(await again(120_000), 5, 'its own job at work: the worker is the job\'s');
+    store.jobs = [];
+    stage.host.all((e) => e.tagName === 'BUTTON' && e.textContent === 'Original')[0].click();
+    await settle();
+    assert.equal(await again(120_000), 5, 'the 3D model on screen: nothing of the result to repaint');
+  } finally {
+    Date.now = now;
+    hub.answer = null;
+    store.jobs = [];
+  }
+  (await mount([begun()])).tool('Discard the mask (Ctrl+Z brings it back)').click();   // (for the tests after)
+  await settle();
   OMNI.unmount();
 });
 
@@ -799,10 +849,10 @@ test('a fade waits until the hand paint is in the files', async () => {
   OMNI.unmount();
 });
 
-test('"Paint it again" and "Omni-Texture the chosen" wait until the hand paint is in the files', async () => {
+test('"OmniTex it again" and "Omni-Texture the chosen" wait until the hand paint is in the files', async () => {
   let stage = await mount();
   paintBase(stage);
-  stage.host.all((e) => e.tagName === 'BUTTON' && e.textContent === 'Paint it again')[0].click();
+  stage.host.all((e) => e.tagName === 'BUTTON' && e.textContent === 'OmniTex it again')[0].click();
   await waitsForThePaint(stage, ['POST /api/jobs']);
   OMNI.unmount();
 
@@ -818,7 +868,7 @@ test('"Render Masked" sends the mask once the hand paint is in the files', async
   stage.tool('Mask marker').click();
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
   paintBase(stage);
-  stage.host.byClass('mk-render')[0].click();
+  stage.render();
   await waitsForThePaint(stage, [`PUT ${API}/omnitexture/mask`, 'POST /api/jobs']);
   assert.equal(stage.host.byClass('mk-cover')[0].hidden, true, 'the mask marker put down');
   OMNI.unmount();
@@ -866,40 +916,14 @@ test('the × beside "Painted views" takes the whole Omni-Texture off: the prop s
   OMNI.unmount();
 });
 
-test('the view moves while the mask marker is up as with any tool; the box leaves while it does and takes its place again once the view rests', async () => {
+test('the mask marker\'s hint says where "Render Masked" is and how the view moves, as with any tool', async () => {
   const stage = await mount();
   stage.release();
   stage.tool('Mask marker').click();
   const [first, keys] = stage.host.byClass('pt-hint')[0].children.map((line) => line.textContent);
-  assert.ok(first.startsWith('Mask marker: paint over what to make again') && keys.includes('orbit'), `${first} / ${keys}`);
-  strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
-  await settle();
-  const [ask] = stage.host.byClass('ot-ask');
-  assert.equal(ask.hidden, false);
-  // The artist turns the model (Alt + drag, the wheel: the viewer's controls say so as they go).
-  const sights = viewer.renderer.reads;
-  lookFrom(SIDE);
-  viewer.controls.dispatchEvent(new Event('change'));
-  assert.equal(ask.hidden, true, 'out of the way while the view moves');
-  await settle();
-  assert.equal(ask.hidden, true, 'still moving, for all the page knows');
-  viewer.controls.dispatchEvent(new Event('change'));
-  await new Promise((resolve) => realTimeout(resolve, 260));
-  await settle();
-  assert.equal(ask.hidden, false, 'at rest: back, where the model and the mask now leave room');
-  assert.equal(viewer.renderer.reads, sights + 1, 'looked at once, when the view came to rest');
-  // The lens bent while masking moves the view too.
-  stage.tool('Inverse perspective').click();
-  assert.equal(ask.hidden, true);
-  await new Promise((resolve) => realTimeout(resolve, 260));
-  await settle();
-  assert.equal(ask.hidden, false);
-  stage.tool('Inverse perspective').click();
-  // With the marker down no box follows the view.
+  assert.ok(first.startsWith('Mask marker: paint over what to make again') && first.includes('on the right')
+    && keys.includes('orbit'), `${first} / ${keys}`);
   stage.tool('Orbit').click();
-  viewer.controls.dispatchEvent(new Event('change'));
-  await new Promise((resolve) => realTimeout(resolve, 260));
-  assert.equal(ask.hidden, true);
   OMNI.unmount();
 });
 
@@ -916,82 +940,54 @@ test('a tool taken up in the lit view shows the base colour; "Render Masked" put
   stage.update();
   await settle();
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
-  stage.host.byClass('mk-render')[0].click();
+  stage.render();
   await settle();
   assert.equal(stage.tool('Mask marker').classList.contains('on'), false);
   assert.equal(viewer.view, 'basecolor', 'the view stays where the tool left it');
   OMNI.unmount();
 });
 
-test('"No Facets" in the box, left of "Render Masked": on, the repaint asks for a depth map without the model\'s facets, and stays on for the next', async () => {
+test('the side panel\'s "Render Masked" has the mask\'s words above it and "No Facets" on its left, and as "OmniTex it again" neither; "No Facets" stays as it was set', async () => {
   const stage = await mount();
   stage.release();
-  stage.tool('Mask marker').click();
-  strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
+  stage.tool('Discard the mask (Ctrl+Z brings it back)').click();   // (the mask the test before left on the model)
   await settle();
-  const [ask] = stage.host.byClass('ot-ask');
-  const [toggle, render] = ask.byClass('mk-ask-row')[0].children;
-  assert.deepEqual([toggle.textContent, toggle.getAttribute('aria-pressed'), render.textContent], ['No Facets', 'false', 'Render Masked']);
-  assert.equal(ask.byClass('mk-ask-input')[0].getAttribute('rows'), '3');
-  render.click();
-  await settle();
-  assert.equal('smooth' in hub.job.params.retouch, false, 'off: the depth map as the model is');
-  store.jobs = [];
-  stage.update();
-  await settle();
-  stage.tool('Mask marker').click();
-  strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
-  await settle();
-  toggle.click();
-  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
-  render.click();
-  await settle();
-  assert.equal(hub.job.params.retouch.smooth, true);
-  // The artist's setting, as the lens is: the next view of the stage has it on still.
-  OMNI.unmount();
-  const again = await mount();
-  const next = again.host.byClass('ot-ask')[0].byClass('mk-ask-row')[0].children[0];
-  assert.equal(next.getAttribute('aria-pressed'), 'true');
-  next.click();                                      // (off again for the tests that follow)
-  OMNI.unmount();
-});
-
-test('the side panel\'s "Render Masked" has the box\'s words above it and "No Facets" on its left - the same words and setting in both places -, and as "Paint it again" neither', async () => {
-  const stage = await mount();
-  stage.release();
   const [again] = stage.host.byClass('sv-wide');
   const [row] = stage.host.byClass('ot-again');
   const [above] = stage.host.byClass('ot-mask-words');
   const [facets] = stage.host.byClass('ot-facets');
   const [sideField] = above.byClass('mk-ask-input');
-  const [ask] = stage.host.byClass('ot-ask');
-  const [boxField] = ask.byClass('mk-ask-input');
-  const boxFacets = ask.byClass('mk-ask-row')[0].children[0];
-  assert.deepEqual(row.children, [facets, again], '"No Facets" on the left part, the button on the rest');
+  assert.deepEqual(row.children.slice(0, 2), [facets, again], '"No Facets" on the left part, the button on the rest');
   const { children } = stage.host.byClass('sv-foot')[0];
   assert.equal(children.indexOf(above), children.indexOf(row) - 1, 'right above the button\'s row');
-  assert.deepEqual([again.textContent, above.hidden, facets.hidden], ['Paint it again', true, true]);
+  assert.deepEqual([again.textContent, above.hidden, facets.hidden], ['OmniTex it again', true, true]);
 
-  // Masked: the button is "Render Masked", the words above it and "No Facets" beside it, as in the box.
+  // Masked: the button is "Render Masked", the words above it and "No Facets" beside it.
   stage.tool('Mask marker').click();
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
   await settle();
   assert.deepEqual([again.textContent, above.hidden, facets.hidden], ['Render Masked', false, false]);
   assert.match(above.textContent, /Anything to add\? \(optional\)/);
   assert.deepEqual([sideField.getAttribute('rows'), facets.textContent], ['2', 'No Facets']);
-  // Typed in either field, the words are in both; "No Facets" lit in both.
-  sideField.value = 'rusty bolts';
+  // "No Facets" off: the depth map as the model is.
+  assert.equal(facets.getAttribute('aria-pressed'), 'false');
+  again.click();
+  await settle();
+  assert.equal('smooth' in hub.job.params.retouch, false);
+  store.jobs = [];
+  stage.update();
+  await settle();
+  stage.tool('Mask marker').click();
+  strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
+  await settle();
+  sideField.value = 'rusty bolts along the edge';
   sideField.fire('input');
-  assert.equal(boxField.value, 'rusty bolts');
-  boxField.value = 'rusty bolts along the edge';
-  boxField.fire('input');
-  assert.equal(sideField.value, 'rusty bolts along the edge');
   facets.click();
-  assert.deepEqual([facets, boxFacets].map((b) => b.getAttribute('aria-pressed')), ['true', 'true']);
+  assert.equal(facets.getAttribute('aria-pressed'), 'true');
 
-  // Still masked with the marker put down: the side panel's alone renders - Enter in its field, as the box's does.
+  // Still masked with the marker put down: Enter in the field renders, with the words and without the facets.
   stage.tool('Orbit').click();
-  assert.deepEqual([ask.hidden, above.hidden, facets.hidden], [true, false, false]);
+  assert.deepEqual([above.hidden, facets.hidden], [false, false]);
   sideField.fire('keydown', { key: 'Enter', shiftKey: false, isComposing: false });
   await settle();
   assert.deepEqual([hub.job.params.retouch.words, hub.job.params.retouch.smooth], ['rusty bolts along the edge', true]);
@@ -1001,7 +997,58 @@ test('the side panel\'s "Render Masked" has the box\'s words above it and "No Fa
   assert.deepEqual([row.hidden, above.hidden], [true, true]);
   store.jobs = [];
   stage.update();
-  facets.click();                                    // (off again for the tests that follow)
+  // The artist's setting, as the lens is: the next view of the stage has it on still.
+  OMNI.unmount();
+  const next = (await mount()).host.byClass('ot-facets')[0];
+  assert.equal(next.getAttribute('aria-pressed'), 'true');
+  next.click();                                      // (off again for the tests that follow)
+  OMNI.unmount();
+});
+
+test('beside "OmniTex it again": the prop\'s Detail given to the texture the 3D stage made, Qwen-Image left out; none while Detail is Original', async () => {
+  const p = prop(RESULT, [RESULT]);
+  p.omnitexture.repaints = [];
+  const stage = await mount([p]);
+  stage.release();
+  const [row] = stage.host.byClass('ot-again');
+  const [, again, own] = row.children;
+  assert.deepEqual([again.textContent, again.hidden, own.hidden], ['OmniTex it again', false, true]);
+  store.status.omnitexture_details = [{ kind: 'upscaled', ready: true }, { kind: 'detailed', ready: false }];
+  store.project.props[0].omnitexture.settings.detail = 'upscaled';
+  stage.update();
+  assert.deepEqual([own.textContent, own.hidden, own.disabled], ['Upscale its original', false, false]);
+  store.project.props[0].omnitexture.settings.detail = 'detailed';
+  stage.update();
+  assert.deepEqual([own.textContent, own.disabled], ['Detail its original', true], 'its network is not here yet');
+  assert.match(own.title, /SeedVR2.*not on this PC yet/s);
+  store.status.omnitexture_details[1].ready = true;
+  stage.update();
+  assert.equal(own.disabled, false);
+  // While something is masked the row is the mask's alone.
+  stage.tool('Mask marker').click();
+  assert.deepEqual([again.textContent, own.hidden], ['Render Masked', true]);
+  stage.tool('Orbit').click();
+  assert.deepEqual([again.textContent, own.hidden], ['OmniTex it again', false]);
+  own.click();
+  await settle();
+  assert.deepEqual(hub.job.params, { from_model: true }, 'the job takes the model\'s own texture as its painting');
+  OMNI.unmount();
+});
+
+test('a prop that was never OmniTextured, and is not chosen, still has "Render Masked" in the side panel while something on it is masked', async () => {
+  const stage = await mount([begun()]);
+  stage.release();
+  const [row] = stage.host.byClass('ot-again');
+  const [, again] = row.children;
+  assert.equal(row.hidden, true, 'nothing to paint again, nothing masked');
+  stage.tool('Mask marker').click();
+  strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
+  await settle();
+  assert.deepEqual([row.hidden, again.hidden, again.textContent], [false, false, 'Render Masked']);
+  assert.equal(stage.host.byClass('ot-mask-words')[0].hidden, false, 'with the field for its words');
+  stage.tool('Discard the mask (Ctrl+Z brings it back)').click();
+  stage.tool('Orbit').click();
+  assert.equal(row.hidden, true);
   OMNI.unmount();
 });
 
@@ -1014,18 +1061,21 @@ test('"Inverse perspective" under the mask marker bends the view, its slider say
   assert.deepEqual([viewer.camera.perspective, bend.getAttribute('aria-pressed'), glass.hidden], [1, 'false', true]);
   bend.click();
   assert.deepEqual([viewer.camera.perspective, bend.getAttribute('aria-pressed'), glass.hidden], [-1, 'true', false],
-    'half way along its slider: as inverse as a camera is perspective');
-  slider.value = 25;
+    'a quarter of the way along its slider: as inverse as a camera is perspective');
+  slider.value = 12.5;                               // (12.5 is no step of the page's slider: the arithmetic alone)
   slider.fire('input');
-  assert.equal(viewer.camera.perspective, 0, 'a quarter of the way: no perspective left');
+  assert.equal(viewer.camera.perspective, 0, 'an eighth of the way: no perspective left');
   slider.value = 100;
+  slider.fire('input');
+  assert.equal(viewer.camera.perspective, -7, 'the whole way: twice as far as it once went');
+  slider.value = 50;
   slider.fire('input');
   assert.equal(viewer.camera.perspective, -3);
   // The lens stays the artist's while the mask marker is up.
   stage.tool('Mask marker').click();
   assert.deepEqual([bend.disabled, slider.disabled], [false, false]);
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
-  stage.host.byClass('mk-render')[0].click();
+  stage.render();
   await settle();
   const { tan, wide } = hub.job.params.retouch;
   const half = Math.tan((viewer.camera.fov * Math.PI) / 360);
@@ -1059,9 +1109,135 @@ test('"Render Masked" sends the view as it is at the press, wherever the mask wa
   mask.click();
   assert.deepEqual(lookingFrom(), SIDE, 'the marker up again: the view stays where it is');
   stage.tool('Orbit').click();
-  stage.host.byClass('mk-render')[0].click();
+  stage.render();
   await settle();
   assert.deepEqual(hub.job.params.retouch.eye, SIDE, 'the camera Qwen-Image paints for is the one at the press');
   assert.deepEqual(lookingFrom(), SIDE);
+  OMNI.unmount();
+});
+
+test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detailed; what the hub cannot make is dimmed, and a result says what it was made with', async () => {
+  const p = prop(RESULT, [RESULT]);
+  p.omnitexture.repaints = [];
+  const stage = await mount([p]);
+  const box = stage.host.byClass('ot-detail')[0];
+  const buttons = () => box.all((e) => e.tagName === 'BUTTON');
+  const picked = () => buttons().filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.textContent);
+  assert.deepEqual(buttons().map((b) => b.textContent), ['Original', 'Upscaled(Better)', 'Detailed(Best)']);
+  assert.deepEqual(picked(), ['Original'], 'a prop that never said: as Qwen-Image paints it');
+  // The hub has not said which it can make: only Original. Then: the upscaler is here, the third kind is not.
+  assert.deepEqual(buttons().map((b) => b.disabled), [false, true, true]);
+  store.status.omnitexture_details = [{ kind: 'original', ready: true }, { kind: 'upscaled', ready: true }, { kind: 'detailed', ready: false }];
+  stage.update();
+  assert.deepEqual(buttons().map((b) => b.disabled), [false, false, true]);
+  assert.match(buttons()[2].title, /SeedVR2.*not on this PC yet: Spellcast3D downloads it at its next start\.$/s);
+  assert.doesNotMatch(buttons()[1].title, /not on this PC/);
+  buttons()[1].click();
+  assert.equal(store.project.props[0].omnitexture.settings.detail, 'upscaled');
+  stage.update();
+  assert.deepEqual(picked(), ['Upscaled(Better)']);
+  assert.equal(box.hidden, false);
+  // The result as painted says nothing of it; composed from larger pictures, what with and how long that took.
+  const row = () => {
+    const cells = stage.host.byClass('sv-stats')[0]?.children || [];
+    const at = cells.findIndex((cell) => cell.tagName === 'DT' && cell.textContent === 'Detail');
+    return at < 0 ? null : cells[at + 1].textContent;
+  };
+  assert.equal(row(), null);
+  const larger = 'omnitexture/ot_002/omnitexture.glb';
+  Object.assign(store.project.props[0].omnitexture, {
+    glb: larger, steps: [RESULT, larger], stats: { seconds: 150, detail_seconds: 42 },
+    bases: [{ glb: larger, detail: 'upscaled', views: [] }],
+  });
+  stage.update();
+  assert.equal(row(), 'Upscaled, 42 s more');
+  // Under it while it is "Detailed": how boldly SeedVR2 redraws, the prop's own too: 0 .. 50 %, 25 % unless set.
+  const [boldRow] = box.byClass('ot-fade');
+  const [slider] = boldRow.all((e) => e.tagName === 'INPUT');
+  assert.equal(boldRow.hidden, true, 'nothing to set for Upscaled');
+  store.status.omnitexture_details[2].ready = true;
+  store.project.props[0].omnitexture.settings.detail = 'detailed';
+  stage.update();
+  assert.deepEqual([boldRow.hidden, slider.value, slider.getAttribute('max'), boldRow.textContent],
+    [false, 25, '50', 'Boldness25 %']);
+  slider.value = 50;
+  slider.fire('input');
+  assert.equal(boldRow.textContent, 'Boldness50 %');
+  slider.fire('change');
+  assert.equal(store.project.props[0].omnitexture.settings.detail_boldness, 0.5);
+  stage.update();
+  assert.equal(slider.value, 50);
+  store.project.props[0].omnitexture.settings.detail_boldness = 1;     // (an older page's 100 %)
+  stage.update();
+  assert.equal(slider.value, 50, 'no bolder than 50 %');
+  // Under a heading of their own, apart from the result: the settings the next painting takes.
+  const [general] = stage.host.byClass('ot-general');
+  assert.ok(general.textContent.startsWith('General Render SettingsUsed the next time props are painted'));
+  assert.ok(general.byClass('ot-detail')[0] === box && general.byClass('ot-faster').length === 1);
+  assert.doesNotMatch(general.textContent, /Ctrl\+Z/);
+  // A prop that is not chosen is not painted: nothing to set.
+  store.project.props[0].omnitexture.settings.chosen = false;
+  stage.update();
+  assert.equal(box.hidden, true);
+  await flushSettings();                             // (its saves land here, not in the test after it)
+  OMNI.unmount();
+});
+
+test('a result with its Detail has a switch in its Detail row to show it as painted; Ctrl+Z and Ctrl+Y do not go between them', async () => {
+  const larger = 'omnitexture/ot_002/omnitexture.glb';
+  const made = (glb) => {
+    const p = prop(glb, [RESULT, larger]);
+    p.omnitexture.repaints = [];
+    p.omnitexture.bases = [{ glb: larger, detail: 'upscaled', views: [] }];
+    p.omnitexture.stats = { detail_seconds: 42 };
+    return p;
+  };
+  const stage = await mount([made(larger)]);
+  stage.release();
+  hub.answer = (path, body) => ({ prop: (store.project.props[0] = made(body.glb)) });
+  const detailRow = () => {
+    const cells = stage.host.byClass('sv-stats')[0].children;
+    return cells[cells.findIndex((cell) => cell.tagName === 'DT' && cell.textContent === 'Detail') + 1];
+  };
+  const switchOf = () => detailRow().all((e) => e.tagName === 'INPUT')[0];
+  assert.deepEqual([detailRow().textContent, switchOf().checked], ['Upscaled, 42 s more', true]);
+  hub.calls = [];
+  keyDown('z', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(changes(), [], 'Ctrl+Z leaves the Detail on');
+  switchOf().checked = false;
+  switchOf().fire('change');
+  await settle();
+  assert.deepEqual([changes().at(-1), hub.asked], [`POST ${API}/omnitexture/step`, { glb: RESULT }]);
+  stage.update();
+  await settle();
+  assert.ok(viewer.shown.at(-1).includes('ot_001'), 'the result as Qwen-Image painted it');
+  assert.deepEqual([detailRow().textContent, !!switchOf().checked], ['Upscaled: off', false]);
+  hub.calls = [];
+  keyDown('y', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(changes(), [], 'nor Ctrl+Y the Detail');
+  switchOf().checked = true;
+  switchOf().fire('change');
+  await settle();
+  assert.deepEqual([changes().at(-1), hub.asked], [`POST ${API}/omnitexture/step`, { glb: larger }]);
+  stage.update();
+  await settle();
+  hub.calls = [];
+  keyDown('z', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(changes(), [], 'switched on again: still none of Ctrl+Z\'s');
+  OMNI.unmount();
+  // A result composed again without larger pictures (a view taken off on another visit) stays as before: not this
+  // visit's change, so Ctrl+Z leaves it.
+  const other = 'omnitexture/ot_003/omnitexture.glb';    // (the page remembers the stamps of models it showed)
+  const plainBase = prop(other, [RESULT, other]);
+  plainBase.omnitexture.repaints = [];
+  plainBase.omnitexture.bases = [{ glb: other, views: [] }];
+  await mount([plainBase]);
+  hub.calls = [];
+  keyDown('z', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(changes(), [], 'nothing asked');
   OMNI.unmount();
 });

@@ -4,20 +4,32 @@ AO is the fraction of cosine-weighted hemisphere directions around the shading n
 that leave the surface without hitting it within ``max_distance``. Directions come from
 a Hammersley set of rays * subsamples points: the S x S samples of one texel take
 interleaved subsets of it, so together they cover the hemisphere as one well-spread set
-of 32 directions per texel. Each texel rotates the set by its own Cranley-Patterson
-offset (hashed from the texel index), which turns banding into fine noise and keeps the
-result reproducible. Directions below the geometric surface count as occluded.
+of 32 directions per texel. Each texel rotates the set by a Cranley-Patterson offset of
+its own (one of ROTATIONS, picked by a hash of the texel index), which turns banding into
+fine noise and keeps the result reproducible. Directions below the geometric surface
+count as occluded.
+
+The rays are most of a bake's work (32 per texel), so they are built with as little
+memory traffic as the arithmetic allows: the rotated sets come from a table made once
+(no square root or cosine per ray), the directions are turned into world space in one
+float32 pass, and they go to Embree as they are, in batches that stay in the
+processor's cache.
 """
 
 from __future__ import annotations
+
+import functools
 
 import numpy as np
 
 from .rays import Scene
 
 RAYS_PER_TEXEL = 32
-# Rays cast per occlusion query batch (bounds the (n, K, 3) temporaries).
-_BATCH_RAYS = 1 << 21
+# Rays cast per occlusion query batch: their float32 origins and directions (12 bytes each)
+# stay in the cache of the core that builds them.
+_BATCH_RAYS = 1 << 16
+# The offsets a texel's set of directions may be rotated by (a power of two).
+ROTATIONS = 1024
 
 
 def rays_per_sample(supersample: int) -> int:
@@ -37,12 +49,18 @@ def hammersley(count: int) -> np.ndarray:
     return np.stack([i / max(count, 1), bits.astype(np.float64) / 2.0 ** 32], axis=1)
 
 
-def texel_rotation(texel: np.ndarray) -> np.ndarray:
-    """(n, 2) offsets in [0, 1) from a 64-bit mix of the texel index (splitmix64)."""
+def _mix(texel: np.ndarray) -> np.ndarray:
+    """A 64-bit mix of each texel index (splitmix64)."""
     x = np.asarray(texel, dtype=np.uint64) + np.uint64(0x9E3779B97F4A7C15)
     x = (x ^ (x >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
     x ^= x >> np.uint64(31)
+    return x
+
+
+def texel_rotation(texel: np.ndarray) -> np.ndarray:
+    """(n, 2) offsets in [0, 1) from the mix of the texel index."""
+    x = _mix(texel)
     low = (x & np.uint64(0xFFFFFFFF)).astype(np.float64) / 2.0 ** 32
     high = (x >> np.uint64(32)).astype(np.float64) / 2.0 ** 32
     return np.stack([low, high], axis=1)
@@ -70,6 +88,34 @@ def cosine_directions(normal: np.ndarray, xi: np.ndarray) -> np.ndarray:
             + z[..., None] * normal[:, None])
 
 
+@functools.lru_cache(maxsize=8)
+def direction_table(rays: int, subsamples: int) -> np.ndarray:
+    """(ROTATIONS, subsamples, rays, 3) float32: the cosine-weighted directions around +Z that
+    sample s of a texel casts when the texel's set is rotated by offset j - the points
+    s, s + subsamples, ... of the Hammersley set, moved by texel_rotation(j)."""
+    pattern = hammersley(rays * subsamples)
+    xi = np.mod(pattern[None] + texel_rotation(np.arange(ROTATIONS))[:, None], 1.0)
+    around_z = cosine_directions(np.array([[0.0, 0.0, 1.0]]), xi.reshape(1, -1, 2))
+    table = around_z.reshape(ROTATIONS, rays, subsamples, 3).transpose(0, 2, 1, 3)
+    table = np.ascontiguousarray(table, dtype=np.float32)
+    table.setflags(write=False)
+    return table
+
+
+def _bases(normal: np.ndarray) -> np.ndarray:
+    """(n, 3, 3) float32: frame() of each unit normal with the normal as its third row, so a
+    direction around +Z times it is that direction around the normal."""
+    x, y, z = normal[:, 0], normal[:, 1], normal[:, 2]
+    s = np.where(z >= 0, np.float32(1.0), np.float32(-1.0))
+    a = np.float32(-1.0) / (s + z)
+    b = x * y * a
+    basis = np.empty((len(normal), 3, 3), dtype=np.float32)
+    basis[:, 0, 0], basis[:, 0, 1], basis[:, 0, 2] = 1.0 + s * x * x * a, s * b, -s * x
+    basis[:, 1, 0], basis[:, 1, 1], basis[:, 1, 2] = b, s + y * y * a, -y
+    basis[:, 2] = normal
+    return basis
+
+
 def ambient_occlusion(
     scene: Scene,
     points: np.ndarray,
@@ -91,21 +137,21 @@ def ambient_occlusion(
     count = len(points)
     rays = rays_per_sample(supersample)
     subsamples = supersample * supersample
-    pattern = hammersley(rays * subsamples)
+    table = direction_table(rays, subsamples)
+    reach = scene.in_units(max_distance)
+    lift = 1e-4 * scene.diag
     open_fraction = np.empty(count, dtype=np.float32)
     step = max(1, _BATCH_RAYS // rays)
     for start in range(0, count, step):
         part = slice(start, min(start + step, count))
-        n = normals[part]
-        g = geometric_normals[part]
-        pick = np.asarray(sub[part], dtype=np.int64)[:, None] % subsamples + subsamples * np.arange(rays)
-        xi = np.mod(pattern[pick] + texel_rotation(texel[part])[:, None, :], 1.0)
-        directions = cosine_directions(n, xi)
-        above = np.einsum("nkd,nd->nk", directions, g) > 0
-        origin = points[part] + (1e-4 * scene.diag) * g
-        hit = np.ones(above.shape, dtype=bool)
-        rows, cols = np.nonzero(above)
-        if rows.size:
-            hit[rows, cols] = scene.occluded(origin[rows], directions[rows, cols], max_distance)
-        open_fraction[part] = (~hit).sum(axis=1) / rays
+        g = np.asarray(geometric_normals[part], dtype=np.float64)
+        rotation = (_mix(texel[part]) & np.uint64(ROTATIONS - 1)).astype(np.intp)
+        sample = np.asarray(sub[part], dtype=np.intp) % subsamples
+        # (n, K, 3): each sample's directions around its shading normal
+        directions = np.matmul(table[rotation, sample], _bases(np.asarray(normals[part], dtype=np.float32)))
+        above = np.matmul(directions, g.astype(np.float32)[:, :, None])[..., 0] > 0
+        origins = np.repeat(scene.to_units(points[part] + lift * g), rays, axis=0)
+        # A direction below the surface is not cast (a ray of no length finds nothing): it counts as occluded.
+        hit = scene.occluded_units(origins, directions.reshape(-1, 3), np.where(above, reach, np.float32(0.0)).reshape(-1))
+        open_fraction[part] = np.count_nonzero(above & ~hit.reshape(above.shape), axis=1) / rays
     return open_fraction

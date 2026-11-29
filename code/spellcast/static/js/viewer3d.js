@@ -26,6 +26,14 @@ const LAYERS_KEPT = 4;  // ... and of the pictures shown alone on a model (setLa
 // A model is downloaded only once its prop has stayed on screen this long (ms): going through the props
 // with the arrow keys must not fetch and parse every model on the way.
 const LOAD_DELAY = 200;
+// A model that has stayed off the screen this long (ms) leaves the graphics card (ModelViews.offload): its pictures
+// stay in the page's memory, so the video memory is the tools', and a model that is back sooner (two models
+// compared, a look at another stage) is drawn at once.
+const OFFLOAD_AFTER = 5000;
+// How many times a texture seen at a slant is sampled along the slant (anisotropic filtering): without it a surface
+// turning away from the camera is drawn from a smaller copy of its texture and looks soft. "Faster 3D view" keeps
+// the plain sampling.
+const ANISOTROPY = 8;
 // How deep an inverse lens shows the model, of the way from the camera's own plane to where its lines of sight
 // meet: nearer to that point a surface would fill the picture many times over. Omni-Texture's worker looks no
 // deeper either (launchers/omnitexture_views.py LENS_REACH; a test holds the two together).
@@ -78,6 +86,13 @@ const grey = (v) => new THREE.Color(v, v, v);
 // A mid-grey, matte clay: a light one under the scene's lights and environment reads as a flat white
 // silhouette, so the shape was hard to judge. "None" uses it a quarter lighter (with the model's own normals):
 // under the studio's two lights alone the mid-grey read too dark there. The same in every stage.
+// The floor of a model's saved files, drawn while its Move / Rotate handles are up (setGizmo): a grid at their
+// origin, at the height 0, in the files' own units (a model is about 1 across) with cells a tenth of one, and the
+// origin's three axes.
+const FLOOR_SIZE = 4;
+const FLOOR_CELL = 0.1;
+const FLOOR_AXIS = 0x8b7dff;
+const FLOOR_LINE = 0x4a5263;
 const CLAY = { color: 0x7e8591, roughness: 0.92, metalness: 0, envMapIntensity: 0.4 };
 const NONE_CLAY = { ...CLAY, color: 0x9ea6b5 };
 
@@ -174,9 +189,12 @@ const isOpaque = (m) => !m.transparent && !(m.alphaTest > 0);
 
 /** The views of one loaded model: its own materials ("all") and the ones made for the other views. */
 class ModelViews {
-  constructor(object) {
+  /** anisotropy: how its textures are sampled at a slant (ANISOTROPY; 1: plainly). */
+  constructor(object, anisotropy = 1) {
     this.meshes = [];
     object.traverse((o) => { if (o.isMesh) this.meshes.push({ mesh: o, own: o.material }); });
+    this.anisotropy = anisotropy;
+    for (const texture of this.ownTextures()) texture.anisotropy = anisotropy;
     this.made = new Map();       // mode -> Map(own material -> material of that view)
     this.extraMaps = {};         // mode -> {url, colorspace, onLoad, texture?}: maps from outside the GLB
     this.wire = false;           // the triangle edges are drawn over the view (setWire)
@@ -206,6 +224,7 @@ class ModelViews {
       }, undefined, () => this.layers.delete(url));   // not there: the model stays as it is, a later ask tries again
       entry.texture.flipY = false;   // the GLB's own UVs are glTF's (v down)
       entry.texture.colorSpace = THREE.SRGBColorSpace;
+      entry.texture.anisotropy = this.anisotropy;
       if (like) {                    // the base colour map's UV set, wrapping and transform
         entry.texture.channel = like.channel;
         entry.texture.wrapS = like.wrapS;
@@ -275,6 +294,7 @@ class ModelViews {
     if (!extra.texture) {
       extra.texture = new THREE.TextureLoader().load(extra.url, extra.onLoad);
       extra.texture.flipY = false;   // it goes on the GLB's own UVs, which are glTF's (v down)
+      extra.texture.anisotropy = this.anisotropy;
       extra.texture.colorSpace = extra.colorspace === 'srgb' ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     }
     return extra.texture;
@@ -389,6 +409,28 @@ class ModelViews {
     }
   }
 
+  /** The pictures of the model's own materials, each once (a painting's passes are not among them: paint3d.js). */
+  ownTextures() {
+    const found = new Set();
+    for (const { own } of this.meshes) {
+      for (const material of [own].flat()) {
+        for (const value of Object.values(material)) if (value?.isTexture && !value.isRenderTargetTexture) found.add(value);
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Takes the model's pictures off the graphics card: its own maps, the maps from outside its file and its layers.
+   * Each stays in the page's memory, and three.js puts it back on the card the next time it is drawn. A painting's
+   * passes stay where they are: they hold strokes no file has yet.
+   */
+  offload() {
+    for (const texture of this.ownTextures()) texture.dispose();
+    for (const extra of Object.values(this.extraMaps)) extra.texture?.dispose();
+    this.layers.forEach((entry) => entry.texture.dispose());
+  }
+
   dispose() {
     this.apply('all');
     this.setWire(false);
@@ -406,6 +448,7 @@ class Viewer {
     this.container = null;
     this.scope = null;     // where the pointer or the focus must be for the F key to frame the model
     this.cache = new Map();   // url -> pivot Group (pivot.userData.views: its ModelViews)
+    this.leaving = new Map(); // pivot -> the timer that takes it off the graphics card (offloadLater)
     this.current = null;
     this.view = 'all';
     this.token = 0;
@@ -413,10 +456,16 @@ class Viewer {
     this.dirty = true;
     this.paintHook = null; // paint3d.js while a brush is up: it takes the presses it paints with
     this.orbiting = false; // a model's "all" view is on screen: OrbitLights light it (orbitLight)
+    this.lit = false;      // a model's "all" view is on screen (orbitLight's `on`), lit by OrbitLights or GROUND_LIGHTS
+    this.grounded = false; // ... the latter (setGroundLights)
     this.holdLight = false;   // those lights hold still (a brush is up)
     this.place = null;     // where the model last on screen stood (show's keepView)
     this.lightsAt = 0;     // when the lights of "all" last moved on (ms)
     this.layerUrl = null;  // the layer shown over the view (setLayer)
+    // Where the model on screen stands in its saved files (show's `placement`), and the handles that move it
+    // (setGizmo): the mode on, the pane's onPlaced, three's TransformControls and the floor drawn at the origin.
+    this.placed = { move: new THREE.Vector3(), turn: new THREE.Quaternion() };
+    this.gizmo = { mode: null, onPlaced: null, handles: null, floor: null, origin: new THREE.Vector3() };
   }
 
   /** Draws the scene again at the next frame. */
@@ -533,14 +582,28 @@ class Viewer {
    * Lights are darkened, never taken out, so every view has the same lights and a switch compiles no shaders.
    */
   orbitLight(on) {
-    const { key, rim, ambient } = this.scene.userData;
-    this.orbiting = on;
-    this.orbit.light(on);
+    const { key, rim, ambient, ground } = this.scene.userData;
+    this.lit = on;
+    const moving = on && !this.grounded;
+    this.orbiting = moving;
+    this.orbit.light(moving);
     key.intensity = on ? 0 : KEY_LIGHT.intensity;
     rim.intensity = on ? 0 : RIM_LIGHT.intensity;
-    ambient.intensity = on ? AMBIENT * ORBIT_AMBIENCE : AMBIENT;
-    this.scene.environmentIntensity = on ? ORBIT_AMBIENCE : 1;
+    ground.forEach((light, i) => { light.intensity = on && this.grounded ? GROUND_LIGHTS[i].intensity : 0; });
+    ambient.intensity = moving ? AMBIENT * ORBIT_AMBIENCE : AMBIENT;
+    this.scene.environmentIntensity = moving ? ORBIT_AMBIENCE : 1;
     this.dirty = true;
+  }
+
+  /**
+   * "All" lit by GROUND_LIGHTS - two lights shining down at the model from above, holding still - instead of the
+   * lights going round it (Export: the artist stands the model on the floor, and moving light would move its shading
+   * as they do).
+   */
+  setGroundLights(on) {
+    if (this.grounded === !!on) return;
+    this.grounded = !!on;
+    this.orbitLight(this.lit);
   }
 
   /** How far the lights of "all" reach, in model radii (ORBIT_REACH_WIDE for Retopo; none given: the usual). */
@@ -551,11 +614,32 @@ class Viewer {
     this.dirty = true;
   }
 
+  /**
+   * A model that is not on screen leaves the graphics card once it has stayed away OFFLOAD_AFTER: every model kept
+   * but the one on screen, and that one too while the viewer is in no pane.
+   */
+  offloadLater() {
+    for (const pivot of this.cache.values()) {
+      if ((pivot === this.current && this.container) || this.leaving.has(pivot)) continue;
+      this.leaving.set(pivot, setTimeout(() => {
+        this.leaving.delete(pivot);
+        if (pivot !== this.current || !this.container) pivot.userData.views.offload();
+      }, OFFLOAD_AFTER));
+    }
+  }
+
+  /** `pivot` is on screen again, or is let go: no timer takes it off the card. */
+  keepOnCard(pivot) {
+    clearTimeout(this.leaving.get(pivot));
+    this.leaving.delete(pivot);
+  }
+
   /** Detaches from `container` (only if it is still the one we are in). */
   detach(container) {
     if (!this.container || (container && container !== this.container)) return;
     this.token++;          // a show() still loading for this container resolves false
     this.stopLoading();
+    this.setGizmo(null);
     this.renderer.setAnimationLoop(null);
     this.orbitLight(false);
     this.resizer.unobserve(this.container);
@@ -563,6 +647,7 @@ class Viewer {
     document.removeEventListener('keydown', this.onKeyDown);
     this.renderer.domElement.remove();
     this.container = this.scope = null;
+    this.offloadLater();
   }
 
   /**
@@ -602,12 +687,15 @@ class Viewer {
    * colorspace}}) adds maps a GLB cannot carry, on its own UVs. keepView: `url` is another model of the
    * object last on screen (its high or low poly, its texture changed): it takes that model's place and the
    * camera stays where the artist left it, so the two can be compared up close - and that model stays on screen
-   * until this one is there, loaded at once.
+   * until this one is there, loaded at once. placement ({move, turn} | null): where the model stands in its saved
+   * files (the Retopo and Export pages): it is shown turned and moved so, about the files' origin (setGizmo draws
+   * it); every other page shows a model as it was made.
    */
-  async show(url, kind, { onProgress, extraMaps = {}, keepView = false } = {}) {
+  async show(url, kind, { onProgress, extraMaps = {}, keepView = false, placement = null } = {}) {
     this.init();
     const token = ++this.token;
     this.stopLoading();         // nobody waits for the previous model any more
+    this.setGizmo(null);        // the pane that shows a model puts its handles back
     // Where frame() put the model last on screen: one shown with keepView goes to the same place, also when a
     // model still loading had taken that one off the screen meanwhile.
     if (this.current) this.place = this.current.children[0].position.clone();
@@ -620,6 +708,7 @@ class Viewer {
         this.root.clear();      // don't keep showing the previous prop's model while this one loads
         this.current = null;
         this.dirty = true;
+        this.offloadLater();
         await new Promise((resolve) => setTimeout(resolve, LOAD_DELAY));
         if (token !== this.token) return false;
       }
@@ -637,13 +726,15 @@ class Viewer {
       }
       pivot = new THREE.Group();
       pivot.add(object);
-      pivot.userData.views = new ModelViews(object);
+      const sharp = plainEdges() ? 1 : Math.min(ANISOTROPY, this.renderer.capabilities.getMaxAnisotropy());
+      pivot.userData.views = new ModelViews(object, sharp);
     }
     this.cache.set(url, pivot);
     for (const [oldUrl, old] of this.cache) {
       if (this.cache.size <= CACHE_SIZE) break;
       if (old === pivot || old === this.current) continue;
       this.cache.delete(oldUrl);
+      this.keepOnCard(old);
       old.userData.paint?.dispose();         // a painted model's texture and passes (paint3d.js)
       old.userData.views.dispose();
       dispose(old);
@@ -658,7 +749,14 @@ class Viewer {
     this.root.clear();
     this.root.add(pivot);
     this.current = pivot;
+    this.keepOnCard(pivot);
+    this.offloadLater();        // the model it took the place of
     this.orbitLight(true);
+    // Turned as placed before it is centred; a model that takes another's place stands where that one stood, which
+    // holds the move already (the two are one prop's).
+    this.placed.move.fromArray(placement?.move || [0, 0, 0]);
+    this.placed.turn.fromArray(placement?.turn || [0, 0, 0, 1]);
+    pivot.children[0].quaternion.copy(this.placed.turn);
     if (place) {
       pivot.children[0].position.copy(place);
       this.orbit.fit(pivot);
@@ -667,6 +765,123 @@ class Viewer {
       this.frame();
     }
     return true;
+  }
+
+  // ---- where the model stands in its saved files, and the handles that put it there ---------------------------
+
+  /** The placement of the model on screen as the hub keeps it: {move: [x, y, z], turn: [x, y, z, w]}. */
+  placement() {
+    return { move: this.placed.move.toArray(), turn: this.placed.turn.toArray() };
+  }
+
+  /**
+   * Where the saved files' origin is on screen: the model's own origin, less its move. frame() centres the model in
+   * the view wherever it was placed, so the origin is worked out from the model, never kept.
+   */
+  fileOrigin() {
+    const object = this.current?.children[0];
+    return object ? object.position.clone().sub(this.placed.move) : new THREE.Vector3();
+  }
+
+  /**
+   * The Move ('move') or Rotate ('turn') handles on the model on screen, with the floor of its saved files drawn
+   * under it (a grid at their origin, the height 0); null takes both away. onPlaced(placement) is told after every
+   * drag, and after placeOnFloor() and placeBack(). The handles are three.js's TransformControls, loaded at their
+   * first use; a drag of theirs holds the camera still.
+   */
+  async setGizmo(mode, onPlaced = null) {
+    const gizmo = this.gizmo;
+    gizmo.mode = mode || null;
+    gizmo.onPlaced = mode ? onPlaced : null;
+    if (mode && !gizmo.handles) {
+      const { TransformControls } = await import('three/addons/controls/TransformControls.js');
+      if (!gizmo.handles) this.makeHandles(TransformControls);
+    }
+    this.syncGizmo();
+  }
+
+  makeHandles(TransformControls) {
+    const gizmo = this.gizmo;
+    const handles = new TransformControls(this.camera, this.renderer.domElement);
+    handles.setSize(0.85);
+    handles.addEventListener('change', () => { this.dirty = true; });
+    handles.addEventListener('dragging-changed', (e) => {
+      this.controls.enabled = !e.value;
+      if (e.value) gizmo.origin.copy(this.fileOrigin());   // the origin stays where it is while the model moves
+      else gizmo.onPlaced?.(this.readPlaced(gizmo.origin));
+    });
+    gizmo.handles = handles;
+    this.scene.add(handles.getHelper());
+    const floor = new THREE.Group();
+    const grid = new THREE.GridHelper(FLOOR_SIZE, FLOOR_SIZE / FLOOR_CELL, FLOOR_AXIS, FLOOR_LINE);
+    const axes = new THREE.AxesHelper(FLOOR_CELL * 2);
+    for (const lines of [grid, axes]) {
+      lines.material.transparent = true;
+      lines.material.opacity = lines === grid ? 0.55 : 0.9;
+      lines.material.depthWrite = false;
+      lines.raycast = () => {};
+    }
+    floor.add(grid, axes);
+    floor.visible = false;
+    gizmo.floor = floor;
+    this.scene.add(floor);
+  }
+
+  /** The handles and the floor as the mode and the model on screen ask (after a show, a frame, a placement). */
+  syncGizmo() {
+    const { mode, handles, floor } = this.gizmo;
+    if (!handles) return;
+    const object = mode && this.current ? this.current.children[0] : null;
+    if (object) {
+      handles.setMode(mode === 'turn' ? 'rotate' : 'translate');
+      handles.setSpace(mode === 'turn' ? 'local' : 'world');
+      if (handles.object !== object) handles.attach(object);
+      floor.position.copy(this.fileOrigin());
+    } else if (handles.object) {
+      handles.detach();
+      this.controls.enabled = true;     // a drag cut short by a new model must not leave the camera held
+    }
+    floor.visible = !!object;
+    this.dirty = true;
+  }
+
+  /** The model was moved or turned on screen, the files' origin staying at `origin` -> its placement, read back. */
+  readPlaced(origin) {
+    const object = this.current.children[0];
+    this.placed.move.copy(object.position).sub(origin);
+    this.placed.turn.copy(object.quaternion).normalize();
+    this.orbit.fit(this.current);       // the lights go round the model where it stands now
+    this.syncGizmo();
+    return this.placement();
+  }
+
+  /**
+   * Stands the model on the floor of its saved files, their origin under the middle of it (what a game engine
+   * expects of a prop or a character: dropped into a level, it stands on the ground). Its turn stays. -> the
+   * placement it has now, or null without a model.
+   */
+  placeOnFloor() {
+    const object = this.current?.children[0];
+    if (!object) return null;
+    const origin = this.fileOrigin();
+    this.current.updateMatrixWorld(true);
+    // From every vertex (precise): the box of a turned model's own box is larger than the model, and would leave it
+    // hovering over the floor.
+    const box = new THREE.Box3().setFromObject(object, true);
+    if (box.isEmpty()) return null;
+    const middle = box.getCenter(new THREE.Vector3());
+    object.position.add(new THREE.Vector3(origin.x - middle.x, origin.y - box.min.y, origin.z - middle.z));
+    return this.readPlaced(origin);
+  }
+
+  /** The model back as it was made, no move and no turn -> that placement, or null without a model. */
+  placeBack() {
+    const object = this.current?.children[0];
+    if (!object) return null;
+    const origin = this.fileOrigin();
+    object.position.copy(origin);
+    object.quaternion.identity();
+    return this.readPlaced(origin);
   }
 
   /** The views the model on screen offers: ['none', 'all', 'basecolor', ...], or [] (no texture maps). */
@@ -740,6 +955,7 @@ class Viewer {
     this.controls.minDistance = radius * 0.2;
     this.controls.maxDistance = radius * 8;
     this.controls.update();
+    this.syncGizmo();           // the files' floor follows the model to the middle of the view
     this.dirty = true;
     return true;
   }
@@ -820,6 +1036,12 @@ function makeRenderer(options = {}) {
 // The studio's lights, from where they shine: a warm key from the front right above, a cool rim from behind.
 const KEY_LIGHT = { color: 0xfff4e8, intensity: 1.4, from: [3, 5, 4] };
 const RIM_LIGHT = { color: 0xc8d4ff, intensity: 0.9, from: [-4, 2.5, -4] };
+// "All" in Export (setGroundLights): two lights shining down at the model at about 50 degrees, from its front left
+// and its back right, so every side has light from above and none from below.
+const GROUND_LIGHTS = [
+  { color: 0xfff4e8, intensity: 1.7, from: [-3, 5, 3] },
+  { color: 0xe8eeff, intensity: 1.2, from: [3, 5, -3] },
+];
 
 /**
  * The scene every model is shown in: a studio environment for the reflections, a key and a rim light (userData:
@@ -835,9 +1057,14 @@ function studio(renderer) {
     light.position.fromArray(from);
     return light;
   });
+  const ground = GROUND_LIGHTS.map(({ color, from }) => {
+    const light = new THREE.DirectionalLight(color, 0);
+    light.position.fromArray(from);
+    return light;
+  });
   const ambient = new THREE.HemisphereLight(0xffffff, 0x2a2d38, AMBIENT);
-  scene.add(key, rim, ambient);
-  Object.assign(scene.userData, { key, rim, ambient });
+  scene.add(key, rim, ...ground, ambient);
+  Object.assign(scene.userData, { key, rim, ground, ambient });
   return scene;
 }
 

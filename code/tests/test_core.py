@@ -361,7 +361,8 @@ def test_projects_and_props(tmp_path: Path) -> None:
                                             "triflow_quad_ratio": 0.95, "triflow_seed": 0},
                                "obj": None, "method": None, "source": None, "session_id": None, "stale": False,
                                "accepted": False, "variants": []}
-    assert first["projection"]["glb"] is None and first["projection"]["settings"]["texture_size"] == 2048
+    assert first["projection"]["glb"] is None and first["projection"]["settings"]["texture_size"] == 4096
+    assert first["mesh"]["settings"]["texture_size"] == 4096
     assert first["rig"] == {}
     store.patch_prop("Castle props", first["id"], {"images": {"settings": {"prompt": "barrel", "cfg_scale": 3.5,
                                                                            "checkpoint": "a.safetensors"}},
@@ -661,6 +662,121 @@ def test_gpu_exclusivity(tmp_path: Path) -> None:
 
     asyncio.run(main(True))
     asyncio.run(main(False))
+
+
+def test_the_card_lent_to_a_jobs_own_program_is_free_of_tools_until_it_comes_back(tmp_path: Path) -> None:
+    """lend_card: the tool on the card is stopped although a job is on it (the job is the one that asks), a tool
+    that takes the card at its start is not started meanwhile - asked for, early or warmed -, and the others are
+    left alone: the CPU tool, and one that holds nothing before its first job."""
+    async def main() -> None:
+        adapters = fake_adapters(tmp_path, pixal3d=FakeAdapter("pixal3d", "mesh", True, tmp_path, gpu_at_start=False))
+        async with manager(tmp_path, adapters) as pm:
+            await asyncio.gather(*(pm.ensure_running(tool) for tool in ("forge", "imesh", "pixal3d")))
+            forge_pid = pm.get("forge").proc.pid
+            pm.set_busy("forge", True)
+            async with pm.lend_card("making the painted views larger"):
+                assert not pid_alive(forge_pid) and pm.get("forge").state == "stopped"
+                assert pm.get("imesh").alive() and pm.get("pixal3d").alive()
+                with pytest.raises(ToolError, match="busy making the painted views larger. Fake forge can start once"):
+                    pm.start("forge")
+                with pytest.raises(ToolError, match="busy making"):
+                    await pm.ensure_running("forge")
+                assert pm.start_early("forge", displace=True) is False and pm.warm("forge") is False
+                assert pm.get("forge").state == "stopped"
+            pm.set_busy("forge", False)
+            assert (await pm.ensure_running("forge")).state == "ready"
+
+    asyncio.run(main())
+
+
+class PassAdapter(FakeAdapter):
+    """A tool that takes the props it made through one more pass together (afterwards / run_after): those whose
+    settings say "pass" - "ok" gets a patch, "fails" a warning, "raises" breaks the pass, "slow" waits for a
+    cancel."""
+
+    seen: list[dict[str, Any]]
+    ahead_of: list[tuple[list[str], int]]       # per job: the props it showed ahead, and how many were made by then
+    over = 0                                    # the jobs that said they were over
+
+    def ahead(self, stage: str, items: list[Any]) -> Any:
+        self.ahead_of = [*getattr(self, "ahead_of", []), ([item.prop_id for item in items], len(self.calls))]
+
+        def over() -> None:
+            self.over += 1
+        return over
+
+    def after_share(self, stage: str, item: Any) -> float:
+        return 0.4 if item.params.get("pass") else 0.0
+
+    def afterwards(self, stage: str, items: list[Any]) -> list[Any]:
+        return [item for item in items if item.params.get("pass")]
+
+    async def run_after(self, ctx: Any, items: list[Any]) -> None:
+        self.seen = []
+        async with ctx.lend_card("polishing"):
+            for n, item in enumerate(items, 1):
+                ctx.set_part({"key": "polish", "label": "Polishing", "position": n, "of": len(items)}, item.prop_id)
+                ctx.update(item.prop_id, "working", 0.5, "Polishing…")
+                self.seen.append(self.told())
+                how = item.params["pass"]
+                if how == "raises":
+                    raise RuntimeError("the pass broke")
+                while how == "slow" and not ctx.cancelled():
+                    await asyncio.sleep(0.02)
+                if ctx.cancelled():
+                    return
+                if how == "fails":
+                    ctx.warn(item.prop_id, "It stays as it was made.")
+                await ctx.finish(item.prop_id, {"polished": item.prop[self.stage]["result"]} if how == "ok" else None)
+
+
+def test_a_pass_after_a_jobs_props_says_where_each_is_and_keeps_what_was_made(tmp_path: Path) -> None:
+    """The props a job made go through the adapter's pass together: the job runs on and says where each one is
+    as a batch job does; a patch is saved at once; a prop the pass does not finish - a warning, the pass broke,
+    a cancel - stays made. The card was lent, so the job's tool starts again early once the job is over."""
+    store, ids = _project_with_props(tmp_path, 5)
+    for prop_id, how in zip(ids, ("ok", None, "fails", "raises", "ok")):
+        store.patch_prop("Demo", prop_id, {"images": {"settings": {"pass": how} if how else {"mode": "stage_error"}}})
+
+    async def main() -> None:
+        forge = PassAdapter("forge", "images", True, tmp_path)
+        async with manager(tmp_path, {"forge": forge}) as pm:
+            queue = JobQueue(pm, store, pm.settings, {"forge": forge}, pm.client)
+            forge.told = lambda: queue.list("Demo")[0]
+            queue.start()
+            done = await _wait_job(queue, (await queue.submit("images", "Demo", ids))["id"])
+            assert done["status"] == "error" and list(done["errors"]) == [ids[1]], "only the prop its stage failed"
+            assert _states(done) == ["done", "failed", "done", "done", "done"] and done["part"] is None
+            assert done["warnings"] == {ids[2]: "It stays as it was made."}
+            assert forge.ahead_of == [(ids, 0)] and forge.over == 1, "told of the props ahead, and of the job's end"
+            first, second, third = forge.seen       # the job, as the pass began each prop
+            assert first["status"] == "running" and first["part"] == {"key": "polish", "label": "Polishing",
+                                                                      "position": 1, "of": 4}
+            assert _states(first) == ["working", "failed", "waiting", "waiting", "waiting"]
+            assert first["props"][ids[0]]["message"] == first["progress"]["message"] == "Polishing…"
+            # The making filled 60 % of a bar the pass takes 40 % of: the pass goes on from there, never back.
+            assert [first["props"][p]["fraction"] for p in ids] == [0.8, 1.0, 0.6, 0.6, 0.6]
+            assert _states(second) == ["done", "failed", "working", "waiting", "waiting"]
+            assert _states(third) == ["done", "failed", "done", "working", "waiting"] and third["current_prop"] == ids[3]
+            made = [store.get_prop("Demo", prop_id)["images"] for prop_id in ids]
+            assert made[0]["polished"] == made[0]["result"] == "images/out.txt"
+            assert made[4]["result"] and "polished" not in made[4], "the pass broke before it: made all the same"
+            await wait_state(pm, "forge", {"ready"})    # stopped for the pass, started again early behind the job
+
+            slow = await queue.submit("images", "Demo", [ids[0]], {"pass": "slow"})
+            while not queue.get(slow["id"])["part"]:
+                await asyncio.sleep(0.02)
+            queue.cancel(slow["id"])
+            final = await _wait_job(queue, slow["id"])
+            assert final["status"] == "cancelled" and _states(final) == ["done"]
+            assert final["progress"]["message"] == "Cancelled."
+            # A job none of whose props asks for it has no pass: its tool stays, and it says so from its counters.
+            pid = pm.get("forge").proc.pid if pm.get("forge").alive() else (await pm.ensure_running("forge")).proc.pid
+            plain = await _wait_job(queue, (await queue.submit("images", "Demo", [ids[1]], {"mode": "ok"}))["id"])
+            assert plain["status"] == "done" and pm.get("forge").proc.pid == pid
+            await queue.close()
+
+    asyncio.run(main())
 
 
 def test_a_tool_that_takes_the_card_at_its_first_job_starts_early_beside_the_one_on_it(tmp_path: Path) -> None:

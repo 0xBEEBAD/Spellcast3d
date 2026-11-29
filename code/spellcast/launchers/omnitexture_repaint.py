@@ -113,6 +113,9 @@ class Repaints:
     def __init__(self, prop: Prop) -> None:
         self.prop = prop
         self.at: Look | None = None                  # the last look
+        # ... and what its picture takes of each texel, worked out from the look on while Qwen-Image draws
+        self._weighed: tuple[Look, Future] | None = None
+        self.weigher = ThreadPoolExecutor(1)
         self.encoders = ThreadPoolExecutor(4)        # a fade's models and layers, written side by side
         self.ahead = ThreadPoolExecutor(WARMERS)     # repaints worked out before "fades" lays them
         # ... and, one at a time, what nobody waits for yet: the slider's other fades of the repaint it is on (a
@@ -126,6 +129,7 @@ class Repaints:
 
     def close(self) -> None:
         self._stop_ahead.set()
+        self.weigher.shutdown(wait=True)
         self.ahead.shutdown(wait=True)
         self.aside.shutdown(wait=True)
         self.encoders.shutdown(wait=True)
@@ -140,7 +144,12 @@ class Repaints:
         """The worker's "look" through `lens`: mask is a picture of the texture's size, white where the artist
         masked. Without `pictures` only where a picture made through this camera before would go. `smooth`: the
         depth map without the model's facets (the page's "No Facets": smooth_depth)."""
+        if pictures:                                 # a repaint begins: what "fades" works out ahead gives way
+            self._stop_ahead.set()
+            self._stop_ahead = threading.Event()
         self.at, answer = self._look_through(lens, mask, pictures, smooth)
+        if pictures:
+            self._weighed = self.at, self.weigher.submit(self.weight, self.at, 1.0)
         return answer
 
     def _look_through(self, lens: PageLens, mask: Path, pictures: bool = False,
@@ -244,13 +253,18 @@ class Repaints:
         nearly twice as bright)."""
         prop, size = self.prop, look.lens.width
         whole = prop.picture(picture, size)
-        if keep is not None:
-            Image.fromarray(whole).save(keep)
-        to, sampled, a = self._onto(look, whole, self.weight(look, fade))
+        # The kept picture and the layer are written on threads of their own while the paint settles (each from
+        # what nothing changes any more), and are there when this returns.
+        writes = [prop.layers.submit(Image.fromarray(whole).save, keep)] if keep is not None else []
+        early, self._weighed = self._weighed, None
+        ahead = early is not None and early[0] is look and clamped_fade(fade) == 1.0
+        to, sampled, a = self._onto(look, whole, early[1].result() if ahead else self.weight(look, fade))
         prop.mix_in(to, sampled, a)
         if layer is not None:
-            prop.write_layer(layer, to, on_clay(sampled, a))
+            writes.append(prop.layers.submit(prop.write_layer, layer, to, on_clay(sampled, a)))
         prop.resettle()
+        for written in writes:
+            written.result()
         return {"painted": len(to)}
 
     def weight(self, look: Look, fade: float) -> np.ndarray:

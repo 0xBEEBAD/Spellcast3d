@@ -353,10 +353,10 @@ def configure_env(repo: Path) -> None:
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
     # torch's CPU allocator gives freed memory back to Windows only after a delay otherwise (pixal3d_server.py)
     os.environ.setdefault("MIMALLOC_PURGE_DELAY", "0")
-    # torch's default CUDA cache. On a 12 GB card a large prop (2M voxels) makes the cache hold ~17 GB for ~8.5 GB of
-    # tensors, the rest in shared system memory (slower, but it finishes); garbage_collection_threshold:0.8 +
-    # max_split_size_mb:512 did not lower that and ran out of memory beside another program (expandable_segments,
-    # which would, does not exist on Windows).
+    # torch's default CUDA cache: a large prop (2M voxels) peaks at 3.4 GB of tensors, 3.6 GB reserved, since the
+    # fork's lean VAEs. (Before them the cache held ~17 GB for ~8.5 GB of tensors; garbage_collection_threshold:0.8 +
+    # max_split_size_mb:512 did not lower that and ran out of memory beside another program, and expandable_segments,
+    # which would, does not exist on Windows.)
     os.environ.pop("PYTORCH_CUDA_ALLOC_CONF", None)
     os.environ.setdefault("TRITON_CACHE_DIR", str(Path(sys.prefix) / "triton-cache"))
     # numba's cache ignores the pycache prefix below: it would write its .nbi/.nbc files into TriFlow's __pycache__

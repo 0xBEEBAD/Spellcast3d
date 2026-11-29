@@ -579,9 +579,6 @@ div.sv-slot.filled:hover { border-color: var(--line-2); background: var(--field)
 .mk-ask-label { padding-left: 2px; font-size: 12.5px; color: var(--text-2); }
 .mk-ask-row { display: flex; align-items: center; gap: 8px; }
 .mk-ask-input { width: 170px; height: 30px; }
-.mk-ask-mask { white-space: normal; padding: 8px 10px 10px; }
-.mk-ask-mask > .mk-ask-input { width: 320px; height: auto; resize: none; }
-.mk-ask-mask > .mk-ask-row { justify-content: space-between; }
 /* A picture lifted out of the row under the picture (tilerow.js carry): it follows the pointer, and where the props
    column takes it (it shows where) the picture says so. */
 .tr-ghost {
@@ -620,8 +617,6 @@ div.sv-slot.filled:hover { border-color: var(--line-2); background: var(--field)
 .sv-model .seg-btn.sv-get .sv-model-note { color: var(--accent-2); }
 .sv-model > .progress { width: 100%; }
 .sv-model-error { color: var(--warn); }
-.license-line.research { color: var(--text-2); }
-.license-line.research .icon { color: var(--info); flex-shrink: 0; }
 
 /* ---- motion, small screens -------------------------------------------------------------------------- */
 

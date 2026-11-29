@@ -590,10 +590,16 @@ def test_prepare_a_retopo_obj(tmp_path: Path) -> None:
     _write_obj(obj, points, uvs, corners + [corners[0]])              # and one repeated
     high, high_faces = _icosphere(4)
     with rays.Scene(high * 1.01, high_faces) as scene:
+        later = lowpoly.prepare(obj, scene, resolution=256, chart_gap=False)
+        assert "min_chart_gap_px" not in later.stats            # left to measure beside the shading
+        later.measure_chart_gap()
         low = lowpoly.prepare(obj, scene, resolution=256)
+        assert later.stats == low.stats and later.gap_of is None
         assert low.repacked and low.ring == lowpoly.RING_REPACKED
         assert low.stats["flipped_triangles"] == 1 and low.stats["dropped_triangles"] == 1
         assert low.stats["triangles"] == len(faces) and low.stats["min_chart_gap_px"] >= 2
+        # The clean mesh's own points, as Retopo counts them; the files hold more (a seam's point once per side).
+        assert low.stats["vertices"] == len(points) < low.stats["render_vertices"]
         mesh = low.mesh
         np.testing.assert_allclose(np.linalg.norm(mesh.tangents[:, :3], axis=1), 1.0)
         assert np.all(np.abs(np.einsum("ij,ij->i", mesh.tangents[:, :3], mesh.normals)) < 1e-9)
@@ -811,6 +817,92 @@ def test_hammersley_and_cosine_directions() -> None:
     cos = directions[0] @ normal[0]
     assert cos.min() >= 0 and cos.mean() == pytest.approx(2 / 3, abs=2e-3)
     assert ao.rays_per_sample(1) == 32 and ao.rays_per_sample(2) == 8 and ao.rays_per_sample(3) == 4
+
+
+def test_the_table_of_directions_is_every_rotation_of_the_set_sample_by_sample() -> None:
+    """ambient_occlusion's directions come from a table: for each of ROTATIONS offsets, the Hammersley set moved by
+    it, laid around +Z and dealt out to the texel's samples as before - sample s takes points s, s + S * S, ..."""
+    for supersample in (1, 2, 3):
+        rays, subsamples = ao.rays_per_sample(supersample), supersample * supersample
+        table = ao.direction_table(rays, subsamples)
+        assert table.shape == (ao.ROTATIONS, subsamples, rays, 3) and table.dtype == np.float32
+        assert not table.flags.writeable and ao.direction_table(rays, subsamples) is table
+        np.testing.assert_allclose(np.linalg.norm(table, axis=-1), 1.0, atol=1e-6)
+        assert table[..., 2].min() >= 0 and table[..., 2].mean() == pytest.approx(2 / 3, abs=5e-3)
+        pattern = ao.hammersley(rays * subsamples)
+        for rotation in (0, 1, ao.ROTATIONS - 1):
+            xi = np.mod(pattern + ao.texel_rotation(np.array([rotation])), 1.0)
+            for sample in range(subsamples):
+                picked = xi[sample + subsamples * np.arange(rays)]
+                expected = ao.cosine_directions(np.array([[0.0, 0.0, 1.0]]), picked[None])[0]
+                np.testing.assert_allclose(table[rotation, sample], expected, atol=1e-6)
+    # around any normal: the same directions, turned (frame's basis, in float32)
+    normal = np.array([[0.36, -0.48, 0.8], [0.0, 0.0, -1.0], [0.6, 0.8, 0.0]], dtype=np.float32)
+    basis = ao._bases(normal)
+    np.testing.assert_allclose(np.einsum("nij,nkj->nik", basis, basis), np.broadcast_to(np.eye(3), (3, 3, 3)), atol=1e-6)
+    turned = np.matmul(ao.direction_table(8, 4)[:3, 0], basis)
+    np.testing.assert_allclose(np.einsum("nkd,nd->nk", turned, normal), ao.direction_table(8, 4)[:3, 0, :, 2], atol=1e-6)
+
+
+def test_occlusion_rays_in_the_scenes_own_units_and_a_ray_of_no_length() -> None:
+    ground, ground_faces = _grid(1, 100.0)
+    ground -= [50.0, 50.0, 0.0]
+    with rays.Scene(ground, ground_faces, threads=2) as scene:
+        above = np.array([[0.0, 0.0, 1.0], [3.0, -2.0, 0.5], [10.0, 10.0, 2.0]])
+        origins = scene.to_units(above)
+        assert origins.dtype == np.float32 and origins.flags.c_contiguous
+        down = np.ascontiguousarray(np.tile([0.0, 0.0, -1.0], (3, 1)), dtype=np.float32)
+        reach = np.full(3, scene.in_units(1.5), dtype=np.float32)
+        assert scene.occluded_units(origins, down, reach).tolist() == [True, True, False]       # 2.0 is too far
+        assert scene.occluded_units(origins, down, reach).tolist() == scene.occluded(above, down, 1.5).tolist()
+        assert scene.occluded_units(origins, down, np.zeros(3, np.float32)).tolist() == [False] * 3
+
+
+def test_a_mip_level_in_whole_numbers_is_the_rounded_mean() -> None:
+    """sampling._half sums each box in whole numbers; the level is what rounding the float mean gave: to the
+    nearest, a half to the even one, for 8- and 16-bit levels of any shape."""
+    rng = np.random.default_rng(5)
+    for dtype, top in ((np.uint8, 255), (np.uint16, 65535)):
+        for shape in ((1, 2, 1), (2, 1, 3), (2, 2, 4), (3, 5, 2), (7, 1, 3), (64, 33, 4)):
+            for _ in range(3):
+                level = rng.integers(0, top + 1, shape).astype(dtype)
+                h, w = shape[:2]
+                padded = level
+                if h > 1 and h % 2:
+                    padded = np.concatenate([padded, padded[-1:]], axis=0)
+                if w > 1 and w % 2:
+                    padded = np.concatenate([padded, padded[:, -1:]], axis=1)
+                h, w = padded.shape[:2]
+                rows, cols = max(1, h // 2), max(1, w // 2)
+                boxes = padded.astype(np.float64).reshape(rows, h // rows, cols, w // cols, shape[2]) * (65535 // top)
+                assert np.array_equal(sampling._half(level, 1.0 / top), np.round(boxes.mean(axis=(1, 3))).astype(np.uint16))
+    ties = np.array([[[0], [1]], [[0], [1]]], dtype=np.uint16)          # mean 0.5 -> 0; 1, 2, 2, 1 -> 1.5 -> 2
+    assert sampling._half(ties, 1 / 65535).tolist() == [[[0]]]
+    assert sampling._half(np.array([[[1], [2]], [[2], [1]]], np.uint16), 1 / 65535).tolist() == [[[2]]]
+
+
+def test_a_band_is_the_same_samples_whatever_rows_the_bands_hold() -> None:
+    """raster.Sampler makes one band at a time, in any order: together the bands of 5 rows are the samples the
+    bands of 64 rows are, texel by texel."""
+    rng = np.random.default_rng(2)
+    uv = rng.random((40, 2))
+    faces = rng.integers(0, 40, (30, 3))
+    resolution, supersample = 64, 2
+
+    def samples(rows: int, order: Any) -> np.ndarray:
+        sampler = raster.Sampler(uv, faces, resolution, supersample, ring=4.0, band_rows=rows)
+        assert sampler.bands == -(-resolution // rows)
+        bands = [sampler.band(index) for index in order(range(sampler.bands))]
+        for band in bands:
+            assert ((band.texel // resolution >= band.row0) & (band.texel // resolution < band.row0 + band.rows)).all()
+        table = np.concatenate([np.column_stack([b.texel, b.sub, b.tri, b.ring, np.round(b.bary * 1e9)]) for b in bands])
+        return table[np.lexsort(table.T[::-1])]
+
+    whole = samples(64, list)
+    assert len(whole) > 1000 and np.array_equal(whole, samples(5, reversed))
+    listed = np.concatenate([np.column_stack([b.texel, b.sub]) for b in raster.sample_bands(uv, faces, resolution, supersample,
+                                                                                         ring=4.0, band_rows=16)])
+    assert len(listed) == len(whole)
 
 
 def test_ao_of_an_open_plane_and_beside_a_wall() -> None:

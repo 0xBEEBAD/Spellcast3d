@@ -32,6 +32,7 @@ import datetime
 import itertools
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -82,6 +83,13 @@ _QUALITY_TAGS = frozenset({"masterpiece", "best quality", "high quality", "highe
 UV_LENIENCY = 1.0
 _OLD_UV_LENIENCY = 0.5
 _UV_DEFAULT_KEY = "uv_leniency_default"
+# The side of a prop's textures, the 3D model's and the bake's alike. Each stage lays its texture into the next
+# one's (3D model, Omni-Texture, bake), and at 2048 every laying lost detail: the models looked soft. 2048 was the
+# default before, and a new prop copies the last one's settings: in a project that does not say it was written since
+# (_TEXTURE_DEFAULT_KEY), a prop holding 2048 takes this one - once, so a 2048 picked later stays.
+TEXTURE_SIZE = 4096
+_OLD_TEXTURE_SIZE = 2048
+_TEXTURE_DEFAULT_KEY = "texture_size_default"
 # Per editable stage (a stage with a tool): the settings a new prop starts with, and its result keys.
 # A new stage needs one entry here (and a tool in paths.STAGES); the stages without a tool get {}.
 STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
@@ -129,7 +137,7 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         # texture is Pixal3D's either way. A new prop takes its project's Shape, the one picked last in it (the
         # project's "geometry", Pixal3D until one is: ProjectStore._geometry); a prop saved before there was a choice
         # keeps "pixal3d".
-        "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": 2048,
+        "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": TEXTURE_SIZE,
                      "geometry": "pixal3d"},
         # imported: {"materials", "warnings", "skipped", "overrides"} when the mesh is the artist's own model.
         # geometry: the one that made the mesh (None: imported, or none yet).
@@ -180,7 +188,7 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
     "projection": {
         # quality = supersampling 1/2/3 (Fast/Good/Best); ray_distance None = automatic, else % of the diagonal.
         # Checked by adapters/projection.py; keep in sync with launchers/spellbake/settings.py.
-        "settings": {"texture_size": 2048, "quality": 2, "ray_distance": None, "ao": True, "height": False,
+        "settings": {"texture_size": TEXTURE_SIZE, "quality": 2, "ray_distance": None, "ao": True, "height": False,
                      "hard_edge_angle": 60, "tangent_basis": "mikk", "normal_y": "opengl",
                      "repack_uvs": True, "export_obj": True, "export_fbx": True},
         "outputs": {"glb": None, "fbx": None, "obj": None, "maps": [], "source_mesh": None,
@@ -214,8 +222,9 @@ HAND_PAINT = "hand-paint.png"                   # RGBA of the texture's size, al
 # The retopology methods (paths.STAGE_TOOLS): a prop's retopo.settings.method picks the tool that makes its clean
 # meshes, and retopo.method says which one made the clean meshes it has.
 RETOPO_METHODS: tuple[str, ...] = paths.STAGE_TOOLS["retopo"]
-# The method every new prop starts with (_new_prop: it is not inherited from the prop before), and the one of a prop
-# that names none (rules.js retopoMethod says the same). A prop that picked keeps its own.
+# The method every new prop starts with until the artist picks another on the Retopo page (then that one, in every
+# project: ProjectStore.retopo_default; never inherited from the prop before), and the one of a prop that names none
+# (rules.js retopoMethod says the same). A prop that picked keeps its own.
 DEFAULT_RETOPO_METHOD = paths.TRIFLOW
 # The method that made a clean mesh which does not say (made before there were other methods).
 FIRST_RETOPO_METHOD = paths.IMESH
@@ -339,6 +348,23 @@ def check_retopo_sizes(value: Any) -> list[int | float]:
     return list(dict.fromkeys(sizes))
 
 
+def check_size_boxes(value: Any) -> list[int | float | None]:
+    """retopo.settings.size_boxes checked: what each box on the prop's tile holds, in its place (None: empty), so a
+    size typed into the second box stays there; `sizes` is what they ask for. ProjectError (400)."""
+    boxes = value if isinstance(value, list) and len(value) <= RETOPO_MAX_SIZES else None
+    checked = None if boxes is None else [None if v is None else _retopo_size(v) for v in boxes]
+    if checked is None or any(c is None and v is not None for c, v in zip(checked, boxes)):
+        raise ProjectError("The boxes on a prop's tile hold sizes or nothing. Type them again.")
+    return checked
+
+
+def retopo_skipped(prop: dict[str, Any]) -> bool:
+    """The artist emptied every box on the prop's tile in Retopo: no clean mesh is made of it, it is not baked, and
+    Export all saves its detailed model. rules.js retopoSkipped says the same."""
+    sizes = ((prop.get("retopo") or {}).get("settings") or {}).get("sizes")
+    return isinstance(sizes, list) and not sizes
+
+
 def retopo_sizes(settings: Any) -> list[int | float]:
     """The sizes retopo.settings ask for, in the order of the prop's boxes ([] when they are not valid)."""
     try:
@@ -365,6 +391,38 @@ def retopo_size_of(vertices: Any) -> int | float:
     return size
 
 
+# A prop's placement (prop["placement"], set with the Move / Rotate gizmo of the Retopo and Export pages): where its
+# model stands in the files of the export folder - {"move": [x, y, z], "turn": [x, y, z, w]}, a point p of the model
+# going to R p + t in the model's own axes (Y up, the front along +Z) and units, `turn` the unit quaternion of R.
+# None: the model as it was made (centred on its middle). Nothing but the saved files (exports.py) uses it: the bake,
+# the paintings and every stage's own view are of the model as made.
+PLACEMENT_REACH = 1000.0        # how far a model (about 1 across) may be moved, in its units
+
+
+def check_placement(value: Any) -> dict[str, list[float]] | None:
+    """A placement a page sends (PATCH), checked -> as the hub stores it (the quaternion made unit length, w not
+    negative), or None when it moves nothing. ProjectError (400) in the artist's words."""
+    if value is None:
+        return None
+    problem = ProjectError("The model's placement did not arrive whole. Reload the page (F5) and place it again.")
+    if not isinstance(value, dict) or set(value) != {"move", "turn"}:
+        raise problem
+    move, turn = value["move"], value["turn"]
+    numbers = [*move, *turn] if isinstance(move, list) and isinstance(turn, list) else []
+    if (len(numbers), len(move) if isinstance(move, list) else 0) != (7, 3) or not all(
+            isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) for n in numbers):
+        raise problem
+    length = math.sqrt(sum(float(n) ** 2 for n in turn))
+    if length < 1e-6 or any(abs(n) > PLACEMENT_REACH for n in move):
+        raise problem
+    sign = -1.0 if turn[3] < 0 else 1.0
+    move = [round(float(n), 6) for n in move]
+    turn = [round(sign * float(n) / length, 9) + 0.0 for n in turn]     # (+ 0.0: no "-0.0" in the file)
+    if not any(move) and turn[:3] == [0.0, 0.0, 0.0]:
+        return None
+    return {"move": move, "turn": turn}
+
+
 def check_retopo_settings(changes: dict[str, Any]) -> dict[str, Any]:
     """Retopo settings a page sends (PATCH), checked -> a copy with the numbers as the hub stores them. Only the
     method, the sizes and LATO.2's and TriFlow's numbers are checked here; Instant Meshes checks its own when it
@@ -376,6 +434,8 @@ def check_retopo_settings(changes: dict[str, Any]) -> dict[str, Any]:
                            f"Reload the page and pick it again.")
     if "sizes" in out:
         out["sizes"] = check_retopo_sizes(out["sizes"])
+    if "size_boxes" in out:
+        out["size_boxes"] = check_size_boxes(out["size_boxes"])
     for key in [key for key in RETOPO_NUMBERS if key in out]:
         out[key] = _setting_number(key, out[key])
     return out
@@ -394,6 +454,11 @@ def _normalize_retopo_settings(settings: dict[str, Any], old_uv_default: bool = 
         settings["sizes"] = check_retopo_sizes(settings.get("sizes"))
     except ProjectError:
         settings["sizes"] = list(defaults["sizes"])
+    if "size_boxes" in settings:
+        try:
+            settings["size_boxes"] = check_size_boxes(settings["size_boxes"])
+        except ProjectError:
+            del settings["size_boxes"]
     for key in RETOPO_NUMBERS:
         try:
             settings[key] = _setting_number(key, settings.get(key))
@@ -511,11 +576,27 @@ def _step_before(steps: list[str], step: str) -> str | None:
     return steps[steps.index(step) - 1] if step in steps[1:] else None
 
 
+# How much detail a prop's Omni-Texture gets (omnitexture.settings.detail): as Qwen-Image paints it, the first, or
+# its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
+OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
+# omnitexture.settings.detail_boldness: how freely the "detailed" kind redraws the views (launchers/detail_worker.py
+# lessened), up to OMNITEXTURE_BOLDEST - bolder redraws faces - and OMNITEXTURE_BOLDNESS unless set. rules.js
+# OMNI_BOLDNESS says the same.
+OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST = 0.25, 0.5
+
+
 def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
     """Omni-Texture settings a page sends (PATCH), checked -> a copy. ProjectError (400) in the artist's words."""
     out = dict(changes)
     if "chosen" in out and not isinstance(out["chosen"], bool):
         raise ProjectError("A prop is either chosen for Omni-Texture or not. Reload the page and click it again.")
+    if "detail" in out and out["detail"] not in OMNITEXTURE_DETAILS:
+        raise ProjectError("That is not a detail Omni-Texture knows. Reload the page and pick one again.")
+    if "detail_boldness" in out:
+        bold = out["detail_boldness"]
+        if isinstance(bold, bool) or not isinstance(bold, (int, float)) or not 0 <= bold <= 1:
+            raise ProjectError("That is not a boldness Omni-Texture knows. Reload the page and set it again.")
+        out["detail_boldness"] = round(min(float(bold), OMNITEXTURE_BOLDEST), 2)
     return out
 
 
@@ -1049,12 +1130,13 @@ def _auto_views(sources: list[str], sides: list[str | None] | None = None) -> li
     return sorted(views, key=lambda v: VIEW_ORDER.index(v["view"]))
 
 
-def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry: str = DEFAULT_GEOMETRY
-              ) -> dict[str, Any]:
+def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry: str = DEFAULT_GEOMETRY,
+              retopo: str = DEFAULT_RETOPO_METHOD) -> dict[str, Any]:
     """A fresh prop. It inherits the previous prop's stage settings (model, CFG, sizes...), not its prompt, not its
-    retopology method or clean-mesh sizes and not its geometry: every prop starts with DEFAULT_RETOPO_METHOD, the
-    default size and `geometry` (the project's Shape: ProjectStore._geometry), whatever the one before it has. Nor
-    its Tileable tick: a prop after a texture is an object again (a tileable one gets no 3D model: tileable_prop)."""
+    retopology method or clean-mesh sizes and not its geometry: every prop starts with `retopo` (the method the
+    artist picked last, in any project: ProjectStore.retopo_default), the default size and `geometry` (the project's
+    Shape: ProjectStore._geometry), whatever the one before it has. Nor its Tileable tick: a prop after a texture is
+    an object again (a tileable one gets no 3D model: tileable_prop)."""
     prop: dict[str, Any] = {"id": prop_id, "name": name, "created": now_iso(), "draft": False, "thumbs": {}}
     for stage in EDITABLE_STAGES:
         settings = copy.deepcopy(DEFAULT_STAGE_SETTINGS[stage])
@@ -1064,8 +1146,9 @@ def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry
     prop["images"]["settings"]["prompt"] = ""
     prop["images"]["settings"]["tileable"] = False
     prop["omnitexture"]["settings"]["chosen"] = False
-    prop["retopo"]["settings"]["method"] = DEFAULT_RETOPO_METHOD
+    prop["retopo"]["settings"]["method"] = retopo
     prop["retopo"]["settings"]["sizes"] = list(DEFAULT_STAGE_SETTINGS["retopo"]["sizes"])
+    prop["retopo"]["settings"].pop("size_boxes", None)
     prop["mesh"]["settings"]["geometry"] = geometry
     for stage, _tool in paths.STAGES:
         prop.setdefault(stage, {})   # stages without a tool yet (rig)
@@ -1106,6 +1189,8 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
     data["props"] = [p for p in props if isinstance(p, dict) and PROP_ID_RE.match(str(p.get("id", "")))]
     old_uv_default = data.get(_UV_DEFAULT_KEY) != UV_LENIENCY
     data[_UV_DEFAULT_KEY] = UV_LENIENCY                 # kept by the project's next write
+    old_texture_default = data.get(_TEXTURE_DEFAULT_KEY) != TEXTURE_SIZE
+    data[_TEXTURE_DEFAULT_KEY] = TEXTURE_SIZE           # likewise
     has_draft = False
     for prop in data["props"]:
         prop.setdefault("name", prop["id"])
@@ -1132,6 +1217,9 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
                 # default would make the mesh "to do" again).
                 saved = {**saved, "method": block["method"]}
             block["settings"] = {**DEFAULT_STAGE_SETTINGS[stage], **saved}
+            if (old_texture_default and stage in ("mesh", "projection")
+                    and block["settings"].get("texture_size") == _OLD_TEXTURE_SIZE):
+                block["settings"]["texture_size"] = TEXTURE_SIZE
             if stage == "mesh":
                 _normalize_mesh(block, saved, says_geometry)
             if stage == "omnitexture":
@@ -1162,7 +1250,9 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
                                                    for key in ("picture", "layer")}}
                         for v in b["views"] if isinstance(v, dict) and isinstance(v.get("folder"), str)],
                      **({"hidden": True, "shown": b["shown"]}
-                        if b.get("hidden") is True and isinstance(b.get("shown"), str) else {})}
+                        if b.get("hidden") is True and isinstance(b.get("shown"), str) else {}),
+                     # (composed from its views' larger pictures: adapters/omnitexture_detail.py)
+                     **({"detail": b["detail"]} if b.get("detail") in OMNITEXTURE_DETAILS[1:] else {})}
                     for b in bases if isinstance(b, dict) and isinstance(b.get("glb"), str)
                     and isinstance(b.get("views"), list)]
                 if not block["repaints"] and not block["bases"]:
@@ -1234,6 +1324,9 @@ class ProjectStore:
         self.root = root
         self.exports = exports if exports is not None else root.parent / paths.EXPORTS.name
         self._lock = threading.RLock()
+        # () -> the retopology method a new prop starts with. The hub answers with the one the artist picked last
+        # (its settings' retopo.default_method), so the pick holds for every later prop and project.
+        self.retopo_default: Callable[[], Any] = lambda: DEFAULT_RETOPO_METHOD
 
     # ---- projects -----------------------------------------------------------------------
     def list_projects(self) -> list[dict[str, Any]]:
@@ -1381,7 +1474,8 @@ class ProjectStore:
             props = [p for p in data["props"] if not p["draft"]]
             name = name.strip()[:MAX_PROP_NAME] if isinstance(name, str) else ""
             prop_id = self._new_prop_id(project, data["props"])
-            prop = _new_prop(prop_id, name or f"Prop {len(props) + 1}", props[-1] if props else None, self._geometry(data))
+            prop = _new_prop(prop_id, name or f"Prop {len(props) + 1}", props[-1] if props else None,
+                             self._geometry(data), self._retopo())
             self.prop_dir(project, prop_id).mkdir(parents=True, exist_ok=True)
             data["props"].append(prop)
             return copy.deepcopy(prop)
@@ -1397,16 +1491,20 @@ class ProjectStore:
             data = self._read(project)
             draft = next((p for p in data["props"] if p["draft"]), None)
             if draft is not None and draft["id"] not in busy:
-                geometry = self._geometry(data)     # never picked for the draft itself (the 3D stage shows no draft)
-                if draft["mesh"]["settings"].get("geometry") != geometry:
+                # never picked for the draft itself (the 3D and Retopo stages show no draft)
+                geometry, retopo = self._geometry(data), self._retopo()
+                if (draft["mesh"]["settings"].get("geometry"), draft["retopo"]["settings"].get("method")) != (geometry,
+                                                                                                             retopo):
                     draft["mesh"]["settings"]["geometry"] = geometry
+                    draft["retopo"]["settings"]["method"] = retopo
                     self._write(project, data)
                 return copy.deepcopy(draft)
             if draft is not None:
                 _pack(data, draft)
             props = [p for p in data["props"] if not p["draft"]]
             prop_id = self._new_prop_id(project, data["props"])
-            draft = {**_new_prop(prop_id, "", props[-1] if props else None, self._geometry(data)), "draft": True}
+            draft = {**_new_prop(prop_id, "", props[-1] if props else None, self._geometry(data), self._retopo()),
+                     "draft": True}
             self.prop_dir(project, prop_id).mkdir(parents=True, exist_ok=True)
             data["props"].append(draft)
             self._write(project, data)
@@ -1433,14 +1531,18 @@ class ProjectStore:
             shutil.rmtree(self.prop_dir(project, prop_id), ignore_errors=True)
 
     def patch_prop(self, project: str, prop_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        """{"name"?, "<stage>"?: {"settings": {...}}}; settings are shallow-merged. Only the draft may
+        """{"name"?, "placement"?, "<stage>"?: {"settings": {...}}}; settings are shallow-merged. Only the draft may
         have an empty name (it is named after its prompt when it becomes a prop). The retopo method, sizes and
         LATO.2's and TriFlow's numbers are checked (check_retopo_settings), and so are Qwen-Image's settings
-        (check_images_settings) and the 3D geometry (check_mesh_settings)."""
+        (check_images_settings) and the 3D geometry (check_mesh_settings). placement: where the prop's model stands
+        in its saved files (check_placement; null: as it was made)."""
         if not isinstance(changes, dict):
             raise ProjectError("Prop changes must be sent as a JSON object.")
         settings: dict[str, dict[str, Any]] = {}
+        placement = check_placement(changes.get("placement"))
         for key, value in changes.items():
+            if key == "placement":
+                continue
             if key == "name":
                 if not isinstance(value, str):
                     raise ProjectError("Please give the prop a name.")
@@ -1462,7 +1564,9 @@ class ProjectStore:
         with self._editing(project) as data:
             prop = _find_prop(data, prop_id, copy_=False)
             for key, value in changes.items():
-                if key == "name":
+                if key == "placement":
+                    prop["placement"] = placement
+                elif key == "name":
                     if not value.strip() and not prop["draft"]:
                         raise ProjectError("Please give the prop a name.")
                     prop["name"] = value.strip()[:MAX_PROP_NAME]
@@ -2266,6 +2370,10 @@ class ProjectStore:
     def _geometry(self, data: dict[str, Any]) -> str:
         """A new prop's geometry in this project (`data`): the Shape picked last in it (default_geometry)."""
         return default_geometry(data.get("geometry"))
+
+    def _retopo(self) -> str:
+        """A new prop's retopology method (retopo_default; DEFAULT_RETOPO_METHOD when that names none)."""
+        return retopo_method({"method": self.retopo_default()})
 
     def _trash_if_empty_untitled(self, project: str, busy: Collection[str]) -> None:
         """Move an untitled project without content (and without a job) to projects/.trash/."""

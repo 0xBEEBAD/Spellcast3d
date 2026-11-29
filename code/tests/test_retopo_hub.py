@@ -842,6 +842,33 @@ def api(tmp_path: Path) -> Any:
         yield app, client, adapters
 
 
+def test_the_method_picked_last_is_what_a_new_prop_starts_with_in_every_project(api: Any) -> None:
+    """The page saves a pick as the hub's setting retopo.default_method: new props and the draft start with it, in
+    this project and any other, until another is picked. A prop that has a method keeps it."""
+    app, client, _ = api
+    store: ProjectStore = app.state.hub.store
+    client.post("/api/projects", json={"name": "One"})
+    first = store.add_prop("One", "Barrel")
+    assert first["retopo"]["settings"]["method"] == TRIFLOW                      # until the first pick
+    draft = store.ensure_draft("One")
+    assert draft["retopo"]["settings"]["method"] == TRIFLOW
+    assert client.patch("/api/settings", json={"retopo": {"default_method": "blender"}}).status_code == 400
+    assert client.patch("/api/settings", json={"retopo": {"default_method": LATO2}}).json()["retopo"] == {
+        "default_method": LATO2}
+    assert store.add_prop("One", "Crate")["retopo"]["settings"]["method"] == LATO2
+    assert store.ensure_draft("One")["id"] == draft["id"]                        # the same draft, now with the default
+    assert store.ensure_draft("One")["retopo"]["settings"]["method"] == LATO2
+    assert store.get_prop("One", first["id"])["retopo"]["settings"]["method"] == TRIFLOW
+    client.post("/api/projects", json={"name": "Two"})
+    assert store.add_prop("Two", "Lamp")["retopo"]["settings"]["method"] == LATO2
+    # A store on its own (no hub settings), or a setting that names no method: TriFlow.
+    alone = ProjectStore(store.root.parent / "alone")
+    alone.create_project("P")
+    assert alone.add_prop("P", "Barrel")["retopo"]["settings"]["method"] == TRIFLOW
+    alone.retopo_default = lambda: "blender"
+    assert alone.add_prop("P", "Crate")["retopo"]["settings"]["method"] == TRIFLOW
+
+
 def test_api_jobs_with_a_tool_the_pick_and_the_license(api: Any) -> None:
     app, client, _ = api
     store: ProjectStore = app.state.hub.store
@@ -908,6 +935,33 @@ def test_saved_triflow_results_carry_no_warning(tmp_path: Path) -> None:
     assert saved.props == 3 and "Lamp\\Lamp_retopo.obj" in saved.files and "Crate\\Crate.glb" in saved.files
     assert saved.warnings == []
     assert exporter.save_prop("Demo", ids["Crate"], "projection", "glb").warnings == []
+
+
+def test_a_prop_whose_boxes_are_all_empty_skips_retopology_and_is_saved_as_its_detailed_model(tmp_path: Path) -> None:
+    """Every box on its tile emptied: Export all saves its 3D model even when a clean mesh and a bake are still
+    there; the boxes keep their places (size_boxes), checked like the sizes."""
+    from spellcast.projects import check_retopo_settings, retopo_skipped
+
+    store = ProjectStore(tmp_path / "projects")
+    ids = props_with_methods(store, {"Lamp": "triflow"})
+    obj = store.prop_dir("Demo", ids["Lamp"]) / "retopo" / "triflow.obj"
+    obj.parent.mkdir(parents=True, exist_ok=True)
+    obj.write_text("v 0 0 0\nvt 0 0\n", encoding="utf-8")
+    store.apply_stage_patch("Demo", ids["Lamp"], "retopo", {"obj": "retopo/triflow.obj", "method": TRIFLOW,
+                                                            "source": "mesh/mesh.glb"})
+    exporter = Exporter(store, FakeConverter(), lambda fmt: None)
+    assert "Lamp\\Lamp_retopo.obj" in exporter.save_all("Demo").files
+    store.patch_prop("Demo", ids["Lamp"], {"retopo": {"settings": check_retopo_settings(
+        {"sizes": [], "size_boxes": [None, None, None]})}})
+    prop = store.get_prop("Demo", ids["Lamp"])
+    assert retopo_skipped(prop) and prop["retopo"]["settings"]["size_boxes"] == [None, None, None]
+    files = exporter.save_all("Demo").files
+    assert not any(name.endswith("_retopo.obj") for name in files) and any("Lamp_high" in name for name in files)
+    assert check_retopo_settings({"sizes": [1], "size_boxes": [None, 1, None]})["size_boxes"] == [None, 1, None]
+    for wrong in ([None, "x"], [1, 2, 3, 4], "1", [None, 500]):
+        with pytest.raises(ProjectError):
+            check_retopo_settings({"size_boxes": wrong})
+    assert not retopo_skipped({"retopo": {"settings": {"sizes": [2]}}}) and not retopo_skipped({})
 
 
 # ---- one prop's unwrap beside the next prop's turn; the next stage's tool started early ------------------------

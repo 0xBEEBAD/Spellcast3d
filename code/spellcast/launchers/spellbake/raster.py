@@ -276,35 +276,48 @@ def _boundary_triangles(faces: np.ndarray) -> np.ndarray:
     return (count[inverse.reshape(-1)] == 1).reshape(-1, 3).any(axis=1)
 
 
-def sample_bands(
-    uv: np.ndarray,
-    faces: np.ndarray,
-    resolution: int,
-    supersample: int = 1,
-    *,
-    ring: float = 0.0,
-    band_rows: int = 256,
-) -> Iterator[SampleBand]:
-    """Every sample of an R x R map (R = ``resolution``, S = ``supersample``), band by band.
+class Sampler:
+    """Every sample of an R x R map (R = ``resolution``, S = ``supersample``), a band of rows at a time.
 
     ``uv`` are v-up coordinates indexed by ``faces``. Triangles with no UV area
-    (``tangents.DEGENERATE_UV_AREA``) produce no samples. Bands come top row first and
-    never overlap; a texel's samples all arrive in the band holding its row.
+    (``tangents.DEGENERATE_UV_AREA``) produce no samples. Bands never overlap, and a texel's
+    samples all arrive in the band holding its row, so the bands may be made in any order, on
+    any thread or in any process, and how many rows a band holds changes no sample.
     """
-    uv = np.asarray(uv, dtype=np.float64)
-    faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
-    samples = resolution * supersample
-    t = uv[faces]
-    t21, t31 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
-    keep = np.abs(t21[:, 0] * t31[:, 1] - t21[:, 1] * t31[:, 0]) >= DEGENERATE_UV_AREA
-    keep &= np.isfinite(t).all(axis=(1, 2))
-    fine = _Triangles(t[..., 0] * samples, (1.0 - t[..., 1]) * samples, keep)
-    coarse = (_Triangles(t[..., 0] * resolution, (1.0 - t[..., 1]) * resolution, keep & _boundary_triangles(faces))
-              if ring > 0 else None)
 
-    for row0 in range(0, resolution, band_rows):
-        rows = min(band_rows, resolution - row0)
-        tri, sx, sy, bary = _covered(fine, samples, row0 * supersample, (row0 + rows) * supersample)
+    def __init__(
+        self,
+        uv: np.ndarray,
+        faces: np.ndarray,
+        resolution: int,
+        supersample: int = 1,
+        *,
+        ring: float = 0.0,
+        band_rows: int = 256,
+    ) -> None:
+        uv = np.asarray(uv, dtype=np.float64)
+        faces = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+        self.resolution, self.supersample, self.ring, self.band_rows = resolution, supersample, ring, band_rows
+        samples = resolution * supersample
+        t = uv[faces]
+        t21, t31 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+        keep = np.abs(t21[:, 0] * t31[:, 1] - t21[:, 1] * t31[:, 0]) >= DEGENERATE_UV_AREA
+        keep &= np.isfinite(t).all(axis=(1, 2))
+        self._fine = _Triangles(t[..., 0] * samples, (1.0 - t[..., 1]) * samples, keep)
+        self._coarse = (_Triangles(t[..., 0] * resolution, (1.0 - t[..., 1]) * resolution,
+                                   keep & _boundary_triangles(faces))
+                        if ring > 0 else None)
+
+    @property
+    def bands(self) -> int:
+        """How many bands the map has, top rows first."""
+        return -(-self.resolution // self.band_rows)
+
+    def band(self, index: int) -> SampleBand:
+        resolution, supersample, fine, coarse = self.resolution, self.supersample, self._fine, self._coarse
+        row0 = index * self.band_rows
+        rows = min(self.band_rows, resolution - row0)
+        tri, sx, sy, bary = _covered(fine, resolution * supersample, row0 * supersample, (row0 + rows) * supersample)
         is_ring = np.zeros(len(tri), dtype=bool)
         if coarse is not None and supersample > 1 and len(tri):
             c_tri, c_sx, c_sy, c_bary = _complete(fine, resolution, supersample, row0, rows, tri, sx, sy)
@@ -317,13 +330,13 @@ def sample_bands(
         if coarse is not None:
             covered = np.zeros((rows, resolution), dtype=bool)
             covered.reshape(-1)[texel - row0 * resolution] = True
-            r_tri, r_texel, r_bary = _ring(coarse, resolution, ring, row0, row0 + rows, covered)
+            r_tri, r_texel, r_bary = _ring(coarse, resolution, self.ring, row0, row0 + rows, covered)
             tri = np.concatenate([tri, coarse.index[r_tri]])
             bary = np.concatenate([bary, r_bary])
             texel = np.concatenate([texel, r_texel])
             sub = np.concatenate([sub, np.zeros(len(r_tri), dtype=sub.dtype)])
             is_ring = np.concatenate([is_ring, np.ones(len(r_tri), dtype=bool)])
-        yield SampleBand(
+        return SampleBand(
             row0=row0,
             rows=rows,
             tri=tri.astype(np.int32),
@@ -332,3 +345,18 @@ def sample_bands(
             sub=sub.astype(np.int16),
             ring=is_ring,
         )
+
+
+def sample_bands(
+    uv: np.ndarray,
+    faces: np.ndarray,
+    resolution: int,
+    supersample: int = 1,
+    *,
+    ring: float = 0.0,
+    band_rows: int = 256,
+) -> Iterator[SampleBand]:
+    """The bands of a Sampler, top rows first."""
+    sampler = Sampler(uv, faces, resolution, supersample, ring=ring, band_rows=band_rows)
+    for index in range(sampler.bands):
+        yield sampler.band(index)

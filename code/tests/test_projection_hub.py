@@ -76,17 +76,24 @@ def ready_to_bake(store: ProjectStore, project: str, prop_id: str, low_poly: str
 
 class FakeConverter:
     """Stands in for exports.run_export_worker (the hub venv cannot run export_worker.py): writes the files
-    the worker would, and remembers each call as (source GLB, formats, name)."""
+    the worker would, and remembers each call as (source GLB, formats, name) - and the placements it was given, one
+    per call (None: the model as it is)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[Path, list[str], str]] = []
+        self.placements: list[dict[str, Any] | None] = []
 
-    def __call__(self, src: Path, outputs: dict[str, Path], name: str) -> dict[str, Any]:
+    def __call__(self, src: Path, outputs: dict[str, Path], name: str,
+                 placement: dict[str, Any] | None = None) -> dict[str, Any]:
         self.calls.append((Path(src), sorted(outputs), name))
+        self.placements.append(placement)
         result: dict[str, Any] = {"warnings": []}
         for fmt, folder in outputs.items():
             folder.mkdir(parents=True, exist_ok=True)
-            if fmt == "fbx":
+            if fmt == "glb":
+                (folder / f"{name}.glb").write_bytes(b"placed " + Path(src).read_bytes())
+                result["glb"] = {"files": [f"{name}.glb"]}
+            elif fmt == "fbx":
                 (folder / f"{name}.fbx").write_bytes(b"Kaydara FBX Binary " + Path(src).read_bytes())
                 result["fbx"] = {"files": [f"{name}.fbx"]}
             else:
@@ -165,7 +172,7 @@ def test_projection_is_a_second_stage_of_instant_meshes() -> None:
 
 def test_bake_settings_are_checked_in_artist_words() -> None:
     assert projection.bake_settings({}) == {
-        "texture_size": 2048, "quality": 2, "ray_distance": None, "hard_edge_angle": 60.0, "tangent_basis": "mikk",
+        "texture_size": 4096, "quality": 2, "ray_distance": None, "hard_edge_angle": 60.0, "tangent_basis": "mikk",
         "normal_y": "opengl", "ao": True, "height": False, "repack_uvs": True, "export_obj": True, "export_fbx": True}
     loose = projection.bake_settings({"texture_size": "1024", "quality": 3.0, "ray_distance": "2.5",
                                       "hard_edge_angle": -1, "ui_only": "dropped"})
@@ -224,8 +231,26 @@ def test_props_get_a_projection_block_that_goes_stale_with_its_inputs(tmp_path: 
     data["props"][0]["projection"] = {}
     file.write_text(json.dumps(data), encoding="utf-8")
     old = store.get_prop("P", pid)
-    assert old["projection"]["settings"]["texture_size"] == 2048 and old["projection"]["maps"] == []
+    assert old["projection"]["settings"]["texture_size"] == 4096 and old["projection"]["maps"] == []
     assert old["mesh"]["glb"] == "mesh/mesh.glb"
+
+    # The textures' old default side, 2048, becomes today's in a project from before it (a new prop copies the last
+    # one's settings, so it would stay for good), for the 3D model and the bake alike; another size stays. Once the
+    # project says it is from since, a 2048 the artist picked stays too.
+    assert DEFAULT_STAGE_SETTINGS["mesh"]["texture_size"] == 4096
+    data = json.loads(file.read_text(encoding="utf-8"))
+    for marked, kept, expected in (({}, 2048, 4096), ({}, 1024, 1024), ({"texture_size_default": 4096}, 2048, 2048)):
+        for stage in ("mesh", "projection"):
+            data["props"][0][stage].setdefault("settings", {})["texture_size"] = kept
+        file.write_text(json.dumps({**{k: v for k, v in data.items() if k != "texture_size_default"}, **marked}),
+                        encoding="utf-8")
+        read = store.get_prop("P", pid)
+        assert (read["mesh"]["settings"]["texture_size"], read["projection"]["settings"]["texture_size"]) == (expected,) * 2
+    # ... and the project's next write says so: a 2048 picked from then on is the artist's
+    store.patch_prop("P", pid, {"mesh": {"settings": {"texture_size": 2048}}})
+    assert json.loads(file.read_text(encoding="utf-8"))["texture_size_default"] == 4096
+    assert store.get_prop("P", pid)["mesh"]["settings"]["texture_size"] == 2048
+    assert store.add_prop("P", "The next one")["mesh"]["settings"]["texture_size"] == 2048      # copied, as any setting
 
 
 def test_model_files_are_saved_inside_their_folder(tmp_path: Path) -> None:
@@ -354,7 +379,7 @@ def test_a_projection_job_bakes_on_instant_meshes_and_saves_the_result(tmp_path:
                                         "path": "projection/bake_001/maps/basecolor.png"}
             assert [m["id"] for m in baked["maps"]] == ["basecolor", "normal", "orm"]
             assert (baked["source_mesh"], baked["source_retopo"]) == ("mesh/mesh.glb", "retopo/retopo.obj")
-            assert baked["stale"] is False and baked["stats"]["resolution"] == 2048
+            assert baked["stale"] is False and baked["stats"]["resolution"] == 4096
             assert baked["settings"] == DEFAULT_STAGE_SETTINGS["projection"]
             second = store.get_prop("Demo", ids[1])["projection"]
             assert second["obj"] is None and second["stats"]["resolution"] == 1024

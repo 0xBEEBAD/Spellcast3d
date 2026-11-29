@@ -982,7 +982,7 @@ test('the tool bar: the hint left of its glass, the tools in a column over its r
   const bar = createPaintBar({
     overlay: {
       button: mine, colour: '#ff00ff', hint: 'Mask: paint over what to make again', wipe: 'Discard the mask',
-      up: () => calls.push('up'), down: () => calls.push('down'), stroke: () => calls.push('stroke'),
+      up: () => calls.push('up'), down: () => calls.push('down'),
     },
     changed: (layer) => calls.push(layer),
     undo: (which) => {
@@ -1028,7 +1028,6 @@ test('the tool bar: the hint left of its glass, the tools in a column over its r
   assert.equal(viewer.holdLight, true);
 
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
-  assert.deepEqual(calls.splice(1, 1), ['stroke'], 'the stage hears of the stroke as it begins');
   assert.deepEqual(calls, ['up', 'overlay']);
   assert.equal(bar.pending(), false, 'nothing of an overlay stroke is saved');
   assert.equal((await bar.session().readOverlay()).data[8 * TEX + 8], 255);

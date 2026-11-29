@@ -85,6 +85,9 @@ LAUNCHERS: Path = PACKAGE / "launchers"
 INSTALL_STATE: Path = VENVS / "install-state.json"
 # What a running installer is doing (install.py --progress-file; schema in install/progress.py).
 INSTALL_PROGRESS: Path = VENVS / "install-progress.json"
+# The hub's word to its installer before Pixal3D's calibration: {"free": bool, "waiting_for": tool names}, true once
+# none of the hub's own tools holds video memory (procman.free_card_for_calibration writes it, components.py waits).
+CALIBRATION_CARD: Path = VENVS / "calibration-card.json"
 # Big archives the installer downloads (stable-diffusion.cpp's release zip, ...), kept so that a reinstall or a
 # repair never downloads them again; inside code/venvs, so gitignored and on the install drive.
 DOWNLOADS: Path = VENVS / "downloads"
@@ -132,6 +135,9 @@ MODELS_QWEN: Path = MODELS / "qwen-image"
 # installed with Qwen-Image (install/models.py ALBEDO_FILES): Omni-Texture turns each painted view into its albedo
 # before projecting it.
 MODELS_ALBEDO: Path = MODELS_QWEN / "albedo"
+# The networks of Omni-Texture's detail pass, which make the painted pictures larger before they go onto the model
+# (launchers/detail_worker.py, in Pixal3D's venv), installed with Qwen-Image (install/models.py DETAIL_PINS).
+MODELS_DETAIL: Path = MODELS_QWEN / "detail"
 # FLUX.3 Image Klein's weights (~6.8 GB at the default size, flat: its denoiser of the configured size, FLUX.2's VAE and
 # the Qwen3-VL-4B text encoder): an optional third model of the Images stage, downloaded only when the artist asks for
 # it on the Images page (spellcast/model_downloads.py); Qwen-Image's launcher serves it too (install/models.py).

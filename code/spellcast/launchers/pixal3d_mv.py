@@ -80,6 +80,16 @@ EDGE_RING = 0.02
 STRAY_AREA = 0.03
 STRAY_GAP = 0.05
 COND_SIZES = (512, 1024)  # SS and shape-512 stages read 512 px views, the 1024 stages 1024 px
+# A green or blue screen stays in the soft pixels of the prop's edge, and in what is drawn over it there (fur, hair):
+# background removal gives an alpha and leaves the colours, so a green rim reaches the 3D models. clean_rim takes it out
+# within SPILL_REACH px of the screen when the removed background's median colour has its green or blue channel above
+# both others by KEY_MARGIN (a key screen: 100 and more; grey, white, black and photographed backgrounds never - their
+# cut-outs stay byte for byte). REMOVED_ALPHA: under it a pixel is the background. UNMIX_TO: how much of the screen a
+# pixel may hold and still be taken apart from it (fully up to the first, blending into a plain despill at the second).
+SPILL_REACH = 8
+REMOVED_ALPHA = 13
+KEY_MARGIN = 64
+UNMIX_TO = (0.4, 0.6)
 
 # The four denoisers the two modes differ in (pipeline.json vs pipeline_mv.json), and the
 # conditioning models the multi-view pipeline replaces (app.IMAGE_COND_CONFIGS key -> pipeline attribute).
@@ -337,7 +347,61 @@ def matte(pipeline: Any, image: Any) -> Any:
     finally:
         if pipeline.low_vram:
             pipeline.rembg_model.cpu()
-    return out.convert("RGBA")
+    return clean_rim(out.convert("RGBA"))
+
+
+def clean_rim(rgba: Any) -> Any:
+    """A matte's answer with a green or blue screen taken out of the prop's edge (the screen's channel above both others
+    by KEY_MARGIN; any other background stays as it is, byte for byte). Within SPILL_REACH px of the screen, a pixel
+    tinted by it (that channel above both others) is taken apart as a keyer does: k = how much of the screen it holds,
+    measured by that channel's excess against the screen's own, and its colour = (pixel - k x screen) / (1 - k), so a
+    dark outline drawn over the screen stays dark. Where k is large (an almost clear pixel, or a green part of the prop
+    itself) the screen's channel is only held to the larger of the other two: it greys rather than goes black. The
+    alpha stays: the outline, the box and the framing do not move. In the box around the edge only: a few tens of
+    milliseconds on the CPU, while the views are cut out."""
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    pixels = np.array(rgba)
+    alpha = pixels[:, :, 3]
+    removed = alpha < REMOVED_ALPHA
+    backdrop = pixels[removed][::7, :3]
+    if len(backdrop) < 64:
+        return rgba
+    screen = np.median(backdrop, axis=0).astype(np.float32)
+    key = int(np.argmax(screen))
+    others = [c for c in range(3) if c != key]
+    strength = float(screen[key] - screen[others].max())
+    if key not in (1, 2) or strength < KEY_MARGIN:
+        return rgba
+    ys, xs = np.nonzero(~removed)
+    if len(xs) == 0:
+        return rgba
+    pad = SPILL_REACH + 1
+    y0, y1 = max(0, ys.min() - pad), min(alpha.shape[0], ys.max() + pad + 1)
+    x0, x1 = max(0, xs.min() - pad), min(alpha.shape[1], xs.max() + pad + 1)
+    box, a = pixels[y0:y1, x0:x1], alpha[y0:y1, x0:x1]
+    side = 2 * SPILL_REACH + 1
+    band = (cv2.dilate((a < REMOVED_ALPHA).astype(np.uint8), np.ones((side, side), np.uint8)) == 1) & (a > 0)
+    colours = box[band][:, :3].astype(np.float32)
+    excess = colours[:, key] - colours[:, others].max(axis=1)
+    tinted = excess > 0
+    if not tinted.any():
+        return rgba
+    c = colours[tinted]
+    k = np.minimum(excess[tinted] / strength, UNMIX_TO[1])[:, None]
+    unmixed = (c - k * screen) / (1.0 - k)
+    held = c.copy()
+    held[:, key] = c[:, others].max(axis=1)
+    weight = np.clip((k - UNMIX_TO[0]) / (UNMIX_TO[1] - UNMIX_TO[0]), 0.0, 1.0)
+    clean = np.clip((1.0 - weight) * unmixed + weight * held, 0.0, 255.0)
+    clean[:, key] = np.minimum(clean[:, key], clean[:, others].max(axis=1))
+    colours[tinted] = clean
+    edge = box[band]
+    edge[:, :3] = np.round(colours).astype(np.uint8)
+    box[band] = edge
+    return Image.fromarray(pixels, "RGBA")
 
 
 def cut_out_single(pipeline: Any, image: Any, crop_first: bool = True, keep: list[Any] | None = None) -> Any:

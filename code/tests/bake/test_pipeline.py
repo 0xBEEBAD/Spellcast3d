@@ -301,6 +301,103 @@ def test_same_files_on_any_thread_count(root: Path, tmp_path: Path) -> None:
     assert (one.folder / one.glb).read_bytes() == (three.folder / three.glb).read_bytes()
 
 
+def _same_files(a: Any, b: Any) -> None:
+    assert [entry.id for entry in a.maps] == [entry.id for entry in b.maps]
+    for entry in a.maps:
+        assert (a.folder / entry.file).read_bytes() == (b.folder / entry.file).read_bytes(), entry.id
+    assert (a.folder / a.glb).read_bytes() == (b.folder / b.glb).read_bytes()
+
+
+@pytest.mark.parametrize("changes", [
+    {},                                                                 # 4 samples a texel, ambient occlusion
+    {"quality": 1, "tangent_basis": "per_vertex", "height": True},
+    {"quality": 3, "ao": False, "normal_y": "directx", "repack_uvs": False},
+])
+def test_worker_processes_bake_the_same_files(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                              changes: dict[str, Any]) -> None:
+    """A large bake's bands are shaded, and its maps filled, by worker processes that read the job from shared
+    memory and write the maps into it: the files are the ones the bake's own process makes."""
+    from spellbake import bake as bakemod
+
+    case = fx.sphere_case(root)
+    settings = BakeSettings(**{"texture_size": 512, "quality": 2, "export_obj": False, "export_fbx": False, **changes})
+    monkeypatch.setattr(bakemod, "CREW_SIZE", 0)
+    own = bake(case.high, case.low, tmp_path / "own", settings, threads=4)
+    started = []
+    real = bakemod.crew.Crew
+
+    class Counted(real):                                                # type: ignore[misc, valid-type]
+        def __init__(self, size: int) -> None:
+            started.append(size)
+            super().__init__(size)
+
+    monkeypatch.setattr(bakemod.crew, "Crew", Counted)
+    monkeypatch.setattr(bakemod, "CREW_SIZE", 3)
+    crew = bake(case.high, case.low, tmp_path / "crew", settings, threads=4)
+    assert started == [3]
+    _same_files(own, crew)
+    assert {k: v for k, v in own.stats.items() if k != "seconds"} == {k: v for k, v in crew.stats.items() if k != "seconds"}
+
+
+def test_a_bake_goes_on_in_its_own_process_when_a_worker_fails(root: Path, tmp_path: Path,
+                                                             monkeypatch: pytest.MonkeyPatch,
+                                                             caplog: pytest.LogCaptureFixture) -> None:
+    """Workers that cannot do their part (here: they end as they start) cost the bake nothing but their help."""
+    from spellbake import bake as bakemod
+
+    case = fx.sphere_case(root)
+    settings = BakeSettings(texture_size=512, quality=1, export_obj=False, export_fbx=False)
+    monkeypatch.setattr(bakemod, "CREW_SIZE", 0)
+    own = bake(case.high, case.low, tmp_path / "own", settings, threads=2)
+    monkeypatch.setattr(bakemod, "CREW_SIZE", 2)
+    monkeypatch.setattr(bakemod.crew, "_BOOT", "import sys; sys.exit(3)  # {root!r}")
+    with caplog.at_level("WARNING", logger="spellbake"):
+        alone = bake(case.high, case.low, tmp_path / "alone", settings, threads=2)
+    assert any("worker processes failed" in record.getMessage() for record in caplog.records)
+    _same_files(own, alone)
+
+
+def test_workers_are_for_large_bakes_and_as_many_as_ram_allows(monkeypatch: pytest.MonkeyPatch) -> None:
+    from spellbake import bake as bakemod
+
+    size = lambda px, quality, threads=32: bakemod._crew_size(BakeSettings(texture_size=px, quality=quality), threads)   # noqa: E731
+    monkeypatch.setattr(bakemod.crew, "free_ram_mb", lambda: 64_000)
+    assert (size(4096, 2), size(4096, 1), size(2048, 2), size(2048, 1), size(1024, 2)) == (16,) * 5
+    assert (size(1024, 1), size(512, 2), size(512, 3)) == (0, 0, 0)       # done before workers would be of use
+    assert (size(4096, 2, threads=8), size(4096, 2, threads=3), size(4096, 2, threads=1)) == (4, 0, 0)
+    monkeypatch.setattr(bakemod.crew, "free_ram_mb", lambda: bakemod.CREW_LEAVES_MB + 5 * bakemod.WORKER_RAM_MB + 10)
+    assert size(4096, 2) == 5                                              # what RAM is free for
+    monkeypatch.setattr(bakemod.crew, "free_ram_mb", lambda: bakemod.CREW_LEAVES_MB + bakemod.WORKER_RAM_MB)
+    assert size(4096, 2) == 0                                              # one worker is no crew
+    monkeypatch.setattr(bakemod.crew, "free_ram_mb", lambda: None)
+    assert size(4096, 2) == 16
+    monkeypatch.setattr(bakemod, "CREW_SIZE", 2)
+    assert size(512, 1) == 2
+
+
+def test_a_cancelled_bake_ends_its_workers(root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from spellbake import bake as bakemod
+
+    case = fx.sphere_case(root)
+    crews = []
+    real = bakemod.crew.Crew
+
+    class Kept(real):                                                   # type: ignore[misc, valid-type]
+        def __init__(self, size: int) -> None:
+            super().__init__(size)
+            crews.append(list(self.workers))
+
+    monkeypatch.setattr(bakemod.crew, "Crew", Kept)
+    monkeypatch.setattr(bakemod, "CREW_SIZE", 2)
+    calls: list[float] = []
+    with pytest.raises(BakeCancelled):
+        bake(case.high, case.low, tmp_path, BakeSettings(texture_size=1024, quality=2),
+             progress=lambda fraction, message: calls.append(fraction), cancelled=lambda: any(f > 0.3 for f in calls),
+             threads=2)
+    assert len(crews) == 1 and all(worker.poll() is not None for worker in crews[0])
+    assert not (tmp_path / "projection.glb").exists()
+
+
 def test_cancel_in_process(root: Path, tmp_path: Path) -> None:
     case = fx.plane_case(root, "identity")
     calls = []

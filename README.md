@@ -33,7 +33,8 @@ Don't worry about Python, git or CUDA: they are inside the zip.
 
 1. Download `spellcast3d-<version>-windows.zip` from the
    [Releases page](https://github.com/IgorAherne/spellcast3d/releases)
-2. Unzip it to a **short** folder with only English letters, for example `C:\spellcast3d`.
+2. Unzip it to a **short** place with only English letters, for example straight into `C:\`: the zip holds one
+   folder, `spellcast3d`, so that gives `C:\spellcast3d`.
 3. Double-click `run-browser\run-spellcast3d.bat`.
 
 Initial startup takes a few minutes and opens your browser.</br>
@@ -99,6 +100,8 @@ notices some of them ask for.
 | Spellcast3D, including its baker | [AGPL-3.0](LICENSE) |
 | Qwen-Image 2.1 | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE) (renders/generations can be used commercially:</br>[Qwen's statement](https://x.com/QwenDevs/status/2101917379785838660)) |
 | Spellcast3D Albedo LoRA | [Qwen Research License](https://huggingface.co/IgorAherne/spellcast3d-marigold-albedo-qwen-image-2.1/blob/main/LICENSE) (renders/generations can be used commercially) |
+| 4xNomos2_hq_mosr (Omni-Texture's "Upscaled" detail) | [CC BY 4.0](https://huggingface.co/Phips/4xNomos2_hq_mosr), by Philip Hofmann |
+| SeedVR2-3B (Omni-Texture's "Detailed" detail) | [Apache-2.0](https://huggingface.co/ByteDance-Seed/SeedVR2-3B), by ByteDance Seed; run by [numz's SeedVR2 runner](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler) (Apache-2.0) |
 | FLUX.3 Klein (optional) | [FLUX Kommunity License](https://huggingface.co/unsloth/flux-3-image-klein-GGUF/blob/12ef13ce920d53f45fe805093910c899668b9e76/LICENSE.md) |
 | Forge Neo (optional) | [AGPL-3.0](https://github.com/IgorAherne/stable-diffusion-webui-forge/blob/neo/LICENSE), and the licence of each image model you use with it |
 | Pixal3D | [MIT](https://github.com/IgorAherne/Pixal3D/blob/master/LICENSE); parts it downloads: [RMBG-2.0](https://huggingface.co/briaai/RMBG-2.0), [nvdiffrast](https://github.com/NVlabs/nvdiffrast/blob/main/LICENSE.txt), [nvdiffrec](https://github.com/NVlabs/nvdiffrec/blob/main/LICENSE.txt), [DINOv3](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md) |

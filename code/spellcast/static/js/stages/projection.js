@@ -18,7 +18,7 @@ import {
   afterMove, boxFile, boxHeading, busyLayer, discordCorner, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine, gateOpen,
   jobState, rowAction, statsBlock, thumbUrl, toolGate,
 } from './common.js';
-import { bakeFresh, highPoly, omniChosen, omniOwn, omniTextured, omnitextureUsed } from './rules.js';
+import { bakeFresh, highPoly, omniChosen, omniOwn, omniTextured, omnitextureUsed, retopoSkipped } from './rules.js';
 import { createPaintBar } from './paintbar.js';
 import { DEFAULT_VIEW, exportButtons, modelPane, rememberWireframe, toastSaved, wireframeOn } from './preview.js';
 
@@ -45,14 +45,20 @@ const friendly = (v) => {
 const percent = (v, digits = 1) => `${(v * 100).toFixed(digits)} %`;
 
 /**
- * What the panel says of a prop's bake: {model, projection: [label, value] rows, warnings}. The model first - the
- * vertices the saved files hold (split at the UV seams and hard edges) and its texture -, then how the projection went.
+ * What the panel says of a prop's bake: {model, projection: [label, value] rows, warnings}. The model first - its
+ * vertices as Retopo counts them, how many the saved files hold when that is more (a point on a UV seam or a hard edge
+ * is one vertex per side there, in every file format) and its texture -, then how the projection went. A bake made
+ * before the clean mesh's own count was kept says the files' alone.
  */
 export function bakeFacts(p) {
   const st = p.projection?.glb ? p.projection.stats || {} : {};
+  const count = (n) => (typeof n === 'number' ? n.toLocaleString('en-US') : null);
+  const own = count(st.vertices);
+  const split = count(st.render_vertices);
   return {
     model: [
-      ['Vertices', typeof st.render_vertices === 'number' ? st.render_vertices.toLocaleString('en-US') : null],
+      ['Vertices', own ?? split],
+      ['Split at UV seams', own && split && own !== split ? `${split} in the saved files` : null],
       ['Texture', st.resolution ? `${st.resolution} × ${st.resolution} px` : null],
     ],
     projection: [
@@ -71,7 +77,12 @@ const STALE = 'Retopo, 3D model or Omni-Texture changed: bake again';
 const awaitsOmniTexture = (p) => omniChosen(p) && !omniTextured(p);
 
 /** Why this prop can't be baked yet, or ''. */
+// A prop whose retopology the artist skipped (rules.retopoSkipped): nothing to bake.
+const SKIPPED = 'Skipped: its retopology is skipped (its boxes in Retopo are empty), so it is not baked. Export all '
+  + 'saves its detailed model.';
+
 function notReady(p) {
+  if (retopoSkipped(p)) return SKIPPED;
   if (!p.mesh?.glb) return 'This prop has no 3D model yet.';
   if (!p.retopo?.obj) return 'This prop has no clean mesh yet: retopologize it first.';
   if (p.retopo.stats?.has_uv === false) return 'The clean mesh has no UVs. Retopologize it again, then bake.';
@@ -135,7 +146,7 @@ function buildProp(prop) {
   let framed = false;
   async function renderMedia(p) {
     const t = target(p);
-    const stale = side === 'low' && !!t.baked && !bakeFresh(p);
+    const stale = side === 'low' && !!t.baked && !bakeFresh(p) && !retopoSkipped(p);
     pane.badges(
       t.note ? h('span', { class: 'chip' }, icon('info'), t.note) : null,
       stale ? h('span', { class: 'chip warn', title: 'The 3D model, its Omni-Texture or the clean mesh changed after this bake. Bake again to update the textures.' },
@@ -172,7 +183,7 @@ function buildProp(prop) {
   const heading = boxHeading();
   const size = segmented([
     { value: 512, label: '512' }, { value: 1024, label: '1K' }, { value: 2048, label: '2K' }, { value: 4096, label: '4K' },
-  ], s.texture_size ?? 2048, (v) => set({ texture_size: v }));
+  ], s.texture_size ?? 4096, (v) => set({ texture_size: v }));
   const quality = segmented([
     { value: 1, label: 'Fast', title: '1 sample per texel' },
     { value: 2, label: 'Good', title: '4 samples per texel: smooth edges' },
@@ -350,6 +361,7 @@ function buildEmpty() {
 function status(prop) {
   const job = jobState('projection', prop);
   if (job) return job;
+  if (retopoSkipped(prop)) return { state: 'skipped', message: SKIPPED };
   if (prop.projection?.glb) {
     return bakeFresh(prop) ? { state: 'done', message: 'Has its baked textures' } : { state: 'stale', message: STALE };
   }
@@ -388,7 +400,7 @@ export default {
   title: 'Projection',
   ctaLabel: 'Export all',
   ctaIcon: 'folder',
-  ctaHover: 'Saves every prop’s finished model, each prop in its own folder, and opens the project folder, ready to drag into your game engine.',
+  ctaHover: 'Saves every prop’s finished model, each prop in its own folder of the project’s exports folder, ready to drag into your game engine.',
   plus: null,
 
   mount(el, c) {

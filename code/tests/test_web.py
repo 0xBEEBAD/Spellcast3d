@@ -506,3 +506,14 @@ def test_the_folder_grouping_rules_are_the_same_on_the_page_and_in_the_hub() -> 
     assert run.returncode == 0, run.stdout + run.stderr
     assert json.loads(run.stdout) == [[name, [[path, side] for path, side in files]]
                                       for name, files in propfiles.group_prop_files(names)]
+
+
+def test_the_boldness_the_page_starts_from_and_stops_at_is_the_hubs() -> None:
+    """rules.js OMNI_BOLDNESS == projects.OMNITEXTURE_BOLDNESS and OMNITEXTURE_BOLDEST."""
+    from spellcast import projects
+
+    script = (f"import {{ OMNI_BOLDNESS }} from {json.dumps(RULES.as_uri())};\n"
+              "console.log(JSON.stringify(OMNI_BOLDNESS));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {"unset": projects.OMNITEXTURE_BOLDNESS, "most": projects.OMNITEXTURE_BOLDEST}

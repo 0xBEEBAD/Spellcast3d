@@ -35,6 +35,11 @@ on with the next prop. A batch job fails the prop that was on the card then (it 
 time: a prop that crashes the tool would do it again) and sends the others once more, into the same
 scratch folder, so the tool can go on from what it had saved there. A cancelled job never starts its tool
 again.
+
+A tool may take the props a job has made through one more pass together, once the last of them is made
+(ToolAdapter.afterwards / run_after: Omni-Texture's detail pass, which needs the graphics card without Qwen-Image
+on it). The job runs on meanwhile and says where each prop is as a batch job does; a prop keeps what it was made
+into whatever becomes of the pass.
 """
 
 from __future__ import annotations
@@ -44,13 +49,14 @@ import logging
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
 from . import paths
 from .adapters import base
-from .adapters.base import BatchContext, BatchItem, StageContext, StageError, ToolAdapter, ToolNeedsRestart
+from .adapters.base import (AfterContext, BatchContext, BatchItem, StageContext, StageError, ToolAdapter,
+                            ToolNeedsRestart)
 from .procman import READY, ProcessManager, ToolError, ToolProcess
 from .projects import ProjectError, ProjectStore, check_retopo_settings, chosen_tool, now_iso
 from .settings import SettingsStore
@@ -131,6 +137,9 @@ class Job:
     behind: dict[str, tuple[float, str]] = field(default_factory=dict)
     # prop id -> how it ended (PROP_DONE, PROP_FAILED, PROP_CANCELLED: cut short by a cancel), as each prop ends
     ended: dict[str, str] = field(default_factory=dict)
+    # prop id -> the share of its progress bar the pass after the job takes (ToolAdapter.after_share): its making
+    # fills the rest, so the bar goes on from there when the pass begins
+    shares: dict[str, float] = field(default_factory=dict)
     # The picture the tool is making for current_prop as it looks so far (StageContext.preview): (its bytes, the step
     # it shows, the part of the prop's picture it is of - None: all of it), kept in memory only and gone when the
     # prop lets go of the tool or ends. `previews` counts them: each one gets a URL of its own (to_dict).
@@ -144,6 +153,14 @@ class Job:
     part: dict[str, Any] | None = None
     loading: str | None = None
     work: str | None = None
+
+    def made(self) -> float:
+        """How much of the job's props' bars their making has filled once they ended (making)."""
+        return sum(self.making(prop_id) for prop_id in self.ended)
+
+    def making(self, prop_id: str) -> float:
+        """The share of the prop's bar its making fills: all of it, but what the pass after the job takes (shares)."""
+        return 1.0 - self.shares.get(prop_id, 0.0)
 
     def prop_states(self) -> dict[str, dict[str, Any]]:
         """{prop id: {"state", "fraction", "message"}}: where each prop of the job is (adapters.base.PROP_STATES).
@@ -165,7 +182,8 @@ class Job:
                 state, (fraction, message) = base.WORKING, self.behind[prop_id]
             elif prop_id in ended:
                 state = base.PROP_FAILED if prop_id in self.errors else ended[prop_id]
-                fraction = 0.0 if ended[prop_id] == base.PROP_CANCELLED else 1.0
+                fraction = (0.0 if ended[prop_id] == base.PROP_CANCELLED
+                            else self.making(prop_id) if state == base.PROP_DONE else 1.0)
             elif self.status == RUNNING:
                 state = base.WORKING if index == lead else base.WAITING
                 if state == base.WORKING:
@@ -393,6 +411,10 @@ class JobQueue:
         """Projects with a job that is waiting or running."""
         return {job.project for job in list(self._jobs.values()) if job.status in ACTIVE}
 
+    def tools_at_work(self) -> set[str]:
+        """The tools a job is starting or running on right now."""
+        return {job.tool for job in list(self._jobs.values()) if job.status in (STARTING_TOOL, RUNNING)}
+
     def active_props(self, project: str, stage: str | None = None) -> set[str]:
         """Ids of the project's props with a job (of `stage`, else of any stage) that is waiting or running."""
         return {prop_id for job in list(self._jobs.values()) if job.status in ACTIVE and job.project == project
@@ -493,17 +515,27 @@ class JobQueue:
             return
         batch = job.stage in adapter.batch_stages
         job.status = RUNNING
+        after = False
+        over = None if batch else await self._ahead(job, adapter)
         self.procman.set_busy(tool_id, True)
         try:
             if batch:
                 await self._run_batch(job, adapter, tp)
             else:
                 await self._run_props(job, adapter, tp)
+                after = await self._run_after(job, adapter)
+                if not after:           # no pass after all (cancelled, or no prop needs one): the bars are whole
+                    job.shares.clear()
+                    job.fraction = max(job.fraction, job.made() / max(1, len(job.prop_ids)))
         finally:
             self.procman.set_busy(tool_id, False)
+            if over is not None:
+                over()
+        if after:       # the pass may have had the card to itself: the tool starts again for what the artist does next
+            self.procman.start_early(tool_id, wish={"stage": job.stage})
         if job.cancel_requested:
             total = len(job.prop_ids)
-            finished = (sum(1 for entry in job.props.values() if entry["state"] == base.PROP_DONE) if batch
+            finished = (sum(1 for entry in job.props.values() if entry["state"] == base.PROP_DONE) if job.props
                         else job.done - job.cut_short)
             self._finish(job, CANCELLED, "Cancelled." if total == 1 else
                          f"Cancelled after {finished} of {total} props. What was already finished is kept.")
@@ -575,6 +607,88 @@ class JobQueue:
             raise
         if restart:     # the last prop left the tool needing a fresh start: the next job starts it afresh
             await self.procman.stop(tool_id)
+
+    # ---- one more pass over the props a job has made --------------------------------------------
+    async def _ahead(self, job: Job, adapter: ToolAdapter) -> Callable[[], None] | None:
+        """The job's props as they stand, shown to the adapter before they are made (ToolAdapter.ahead) -> what
+        to call once the job is over."""
+        items: list[BatchItem] = []
+        for prop_id in job.prop_ids:
+            try:
+                prop, prop_dir, params = await self._prop_input(job, prop_id)
+            except ProjectError:
+                continue
+            items.append(BatchItem(prop_id=prop_id, prop=prop, params=params, prop_dir=prop_dir))
+        try:
+            job.shares = {item.prop_id: min(0.9, max(0.0, float(adapter.after_share(job.stage, item))))
+                          for item in items}
+            return adapter.ahead(job.stage, items)
+        except Exception:
+            log.exception("Job %s: nothing is started ahead of the pass after its %s props", job.id, job.stage)
+            return None
+
+    async def _run_after(self, job: Job, adapter: ToolAdapter) -> bool:
+        """The props the job made, taken through one more pass together (ToolAdapter.afterwards names them,
+        run_after does it) -> whether there was one. From there the job says where each prop is (Job.props): the
+        ones in the pass as the adapter reports them, the others as they ended. A prop the pass does not finish -
+        it failed there, or the job was cancelled - stays made as it was."""
+        if job.cancel_requested:
+            return False
+        made: list[BatchItem] = []
+        for prop_id in job.prop_ids:
+            if job.ended.get(prop_id) != base.PROP_DONE:
+                continue
+            try:
+                prop, prop_dir, params = await self._prop_input(job, prop_id)
+            except ProjectError:
+                continue                    # (deleted since it was made)
+            made.append(BatchItem(prop_id=prop_id, prop=prop, params=params, prop_dir=prop_dir))
+        items = adapter.afterwards(job.stage, made) if made else []
+        if not items:
+            return False
+        job.props = {prop_id: _prop_entry(entry["state"]) for prop_id, entry in job.prop_states().items()}
+        for item in items:
+            job.props[item.prop_id] = _prop_entry(base.WAITING, job.making(item.prop_id))
+        job.current_prop, job.preview = None, None
+        self._tally(job)
+        try:
+            await adapter.run_after(self._after_context(job), items)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("Job %s: the pass after its %s props failed", job.id, job.stage)
+        finally:
+            for item in items:              # made before the pass, whatever became of it
+                if job.props[item.prop_id]["state"] not in ENDED:
+                    job.props[item.prop_id] = _prop_entry(base.PROP_DONE)
+            job.part = job.current_prop = None
+            self._tally(job)
+        return True
+
+    def _after_context(self, job: Job) -> AfterContext:
+        def update(prop_id: str, state: str, fraction: float, message: str) -> None:
+            if state in (base.WAITING, base.WORKING, base.RESTING) and job.props[prop_id]["state"] not in ENDED:
+                made = job.making(prop_id)          # (the pass's own 0 .. 1 on the rest of the prop's bar)
+                job.props[prop_id] = _prop_entry(state, made + (1.0 - made) * min(1.0, max(0.0, fraction)), message)
+                self._tally(job)
+
+        async def finish(prop_id: str, patch: dict[str, Any] | None) -> None:
+            if patch:
+                await asyncio.to_thread(self.store.apply_stage_patch, job.project, prop_id, job.stage, patch)
+            job.props[prop_id] = _prop_entry(base.PROP_DONE)
+            self._tally(job)
+
+        def set_part(part: dict[str, Any] | None, current: str | None) -> None:
+            job.part = {key: part.get(key) for key in ("key", "label", "position", "of")} if part else None
+            job.current_prop = current if current in job.props else None
+            self._tally(job)
+
+        def warn(prop_id: str, text: str) -> None:      # (after what its own stage said, if anything)
+            job.warnings[prop_id] = " ".join(words for words in (job.warnings.get(prop_id), str(text)) if words)
+
+        return AfterContext(project=job.project, stage=job.stage, settings=self.settings.get(),
+                            cancelled=lambda: job.cancel_requested, update=update, finish=finish, warn=warn,
+                            set_part=set_part, lend_card=self.procman.lend_card)
 
     # ---- a job whose tool takes all the props at once -------------------------------------------
     async def _run_batch(self, job: Job, adapter: ToolAdapter, tp: ToolProcess) -> None:
@@ -811,11 +925,11 @@ class JobQueue:
             if job.current_prop != prop_id:
                 return                      # the next prop is on the card: its words show, not this unwrap's
             try:
-                f = min(1.0, max(0.0, float(fraction)))
+                f = min(1.0, max(0.0, float(fraction))) * job.making(prop_id)
             except (TypeError, ValueError):
                 f = 0.0
             job.prop_fraction = f
-            job.fraction = max(job.fraction, (job.done + f) / total)
+            job.fraction = max(job.fraction, (job.made() + f) / total)
             job.message = str(message)
 
         def preview(picture: bytes | None, step: int = 0, box: list[float] | None = None) -> None:
@@ -893,7 +1007,7 @@ class JobQueue:
         job.ended[prop_id] = (base.PROP_CANCELLED if cut else
                               base.PROP_FAILED if prop_id in job.errors else base.PROP_DONE)
         job.done += 1
-        job.fraction = max(job.fraction, job.done / total) if job.current_prop != prop_id else job.done / total
+        job.fraction = max(job.fraction, job.made() / total) if job.current_prop != prop_id else job.made() / total
         return restart
 
     async def _unwrap(self, job: Job, src: Path, dst: Path, uv_leniency: float,

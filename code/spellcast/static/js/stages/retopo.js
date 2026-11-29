@@ -1,7 +1,8 @@
 // Stage 4, Retopo: each prop's 3D model is rebuilt as clean, light meshes with UVs, one per size the prop asks for
 // (the boxes on its tile on the left: thousands of vertices, 0.25 for 250, up to three; tileSizes / sizeTile), and the
-// artist picks the one the prop keeps. Each prop picks its method at the top of the workbench (every new prop starts
-// with TriFlow, whatever the prop before it picked): TriFlow or LATO.2 (AI tools on the graphics card) or Instant
+// artist picks the one the prop keeps. Each prop picks its method at the top of the workbench - a pick is also the
+// default from then on: the props without a clean mesh take it, and every new prop starts with it, in every project
+// (pickMethod; TriFlow until the first pick): TriFlow or LATO.2 (AI tools on the graphics card) or Instant
 // Meshes (the processor), whose interactive viewer, a click away, also shapes a mesh by hand with guide strokes - its
 // Accept keeps that one. TriFlow is free for non-commercial use only, and says so wherever it is picked. A size
 // outside the vertices a method places is made with the nearest count it places, and the page says so.
@@ -17,7 +18,7 @@ import { api, localUrl, propApi } from '../api.js';
 import { h, plural } from '../dom.js';
 import { icon } from '../icons.js';
 import { ACTIVE_JOB, boxesOf, bump, getProp, jobFor, projectId, store, toolName, toolStatus } from '../store.js';
-import { pollStatusSoon, queueSettings, replaceProp, startJob } from '../actions.js';
+import { pollStatusSoon, queueSettings, replaceProp, savePlacement, startJob, updateUi } from '../actions.js';
 import { field, segmented, seedInput, sliderField, spinner } from '../controls.js';
 import { attempt, confirmDialog, toast } from '../ui.js';
 import { licenseChip, licenseLine } from '../licenses.js';
@@ -27,24 +28,31 @@ import {
 } from './common.js';
 import { modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
-  RETOPO_SIZES, planCount, planSummary, retopoFresh, retopoMethod, retopoMissing, retopoPlan, retopoReady,
-  retopoSizeName, retopoSizes, retopoSwitched, retopoUsed, retopoVariant, retopoVertices, tileable,
+  RETOPO_SIZES, planCount, planSummary, retopoBoxes, retopoFresh, retopoMethod, retopoMissing, retopoPlan, retopoReady,
+  retopoSizeName, retopoSizes, retopoSkipped, retopoSwitched, retopoUsed, retopoVariant, retopoVertices, tileable,
 } from './rules.js';
+
+// A prop whose boxes on its tile are all empty: the artist skips its retopology (rules.retopoSkipped).
+const SKIPPED = 'Skipped: no clean mesh, no bake - Export all saves its detailed model';
+const SKIPPED_NOTE = 'Its boxes on its tile on the left are empty, so its retopology is skipped: no clean mesh is made, '
+  + 'Projection leaves it out, and Export all saves its detailed model. Type how many thousand vertices a clean mesh '
+  + 'gets in one of them to make one.';
 
 // The methods, in the picker's order: TriFlow, the one a prop starts with, first. Their hints say what each
 // is like (on hover).
 const METHODS = [
   { value: 'triflow', label: 'TriFlow',
     title: 'AI retopology that lays the surface out in quad-like pairs of triangles. Runs on the graphics card, about a '
-      + 'minute per clean mesh, and needs about 10 GB of video memory. Free for non-commercial use.' },
+      + 'minute per clean mesh, on about 4 GB of video memory. Free for non-commercial use.' },
   { value: 'lato2', label: 'LATO.2',
     title: 'AI retopology: an even, clean triangle mesh. Runs on the graphics card, about a minute per clean mesh.' },
   { value: 'imesh', label: 'Instant Meshes',
     title: 'Quads, which you can also shape by hand with guide strokes in its interactive viewer. Runs on the processor.' },
 ];
 const TRIFLOW_QUADS = 0.95;
-// TriFlow's peak video memory was about 10 GB on a 12 GB card; below this (an 8 GB card) the page says it may not fit.
-const TRIFLOW_VRAM_MB = 9000;
+// TriFlow's peak video memory is about 4 GB on the biggest props (3.6 GB of tensors measured, plus the card's own
+// share); below this (a 4 GB card) the page says it may not fit. An 8 GB card runs it at full speed.
+const TRIFLOW_VRAM_MB = 5500;
 const SIZES_TITLE = 'How many thousand vertices its clean meshes get (0.25 is 250): one for each number, then you '
   + 'pick one. Leave a box empty for fewer.';
 const CTA_HOVER = 'Bakes the detail and colours of every 3D model (or its Omni-Texture) onto its picked clean mesh, in '
@@ -116,9 +124,9 @@ function viewerUrl(url) {
 
 /**
  * The props the stage is about: objects with a 3D model, or one being made. One without has nothing to make clean
- * (a tileable texture never has): it holds nobody back.
+ * (a tileable texture never has), and one whose retopology is skipped wants none: it holds nobody back.
  */
-const inStage = (p) => !tileable(p) && (!!p.mesh?.glb || !!jobFor('mesh', p.id));
+const inStage = (p) => !tileable(p) && !retopoSkipped(p) && (!!p.mesh?.glb || !!jobFor('mesh', p.id));
 
 /**
  * Why the call to action holds the props back: how many still need a pick, their clean meshes, or wait for the ones
@@ -139,6 +147,53 @@ export function waitingHint(props) {
 // ---- the method picker over both kinds of view ------------------------------------------------------
 
 /**
+ * The props that take the method picked on prop `id` with it: every other prop (the draft too) that has no clean mesh
+ * and is not being retopologized, unless the artist picked its method by hand (project.ui.retopo_picked) - so one
+ * pick is enough for a project of new props, and a prop set apart on purpose stays apart.
+ */
+export function methodFollowers(id, method) {
+  const picked = store.project?.ui?.retopo_picked || {};
+  return (store.project?.props || []).filter((p) => p.id !== id && !picked[p.id] && retopoMethod(p) !== method
+    && !p.retopo?.obj && !p.retopo?.variants?.length && !jobFor('retopo', p.id));
+}
+
+/** A prop is set to `method`: the clean meshes that method made for it before are its own again, on screen at once
+ * (the hub does the same when the method is saved); its thumbnail showed the other method's, so it is drawn again. */
+function setMethod(p, method) {
+  const retopo = retopoSwitched(p.retopo, method);
+  if (retopo !== p.retopo) {
+    p.retopo = retopo;
+    if (p.thumbs) delete p.thumbs.retopo;
+  }
+  queueSettings(p.id, 'retopo', { method });
+}
+
+/**
+ * The artist picked `method` on prop `id`: it is that prop's, the props that follow take it too (methodFollowers),
+ * and it is the method every new prop starts with from now on, in every project (the hub's settings,
+ * retopo.default_method) - said in a toast, with what could not be saved when the hub refused.
+ */
+export function pickMethod(id, method) {
+  const p = getProp(id);
+  if (!p || retopoMethod(p) === method) return;
+  const followers = methodFollowers(id, method);
+  for (const prop of [p, ...followers]) setMethod(prop, method);
+  updateUi({ retopo_picked: { ...(store.project.ui?.retopo_picked || {}), [id]: true } });
+  const switched = followers.filter((f) => !f.draft).length;
+  const keep = boxesOf().some((b) => b.id !== id && retopoMethod(b) !== method);
+  const name = toolName(method);
+  api('PATCH', '/api/settings', { retopo: { default_method: method } }).then((settings) => {
+    store.settings = settings;
+    toast(`${name} is now the default for all the props: new props start with it`
+      + `${switched ? `, and ${plural(switched, 'prop')} here without a clean mesh ${switched === 1 ? 'was' : 'were'} `
+        + 'switched to it' : ''}.${keep ? ' The props that have their clean meshes, or a method you picked for them, keep '
+        + 'theirs.' : ''}`, 'info', 8000);
+  }).catch((e) => {
+    toast(`${name} is picked for this prop, but could not be kept as the default for new props: ${e.message || e}`, 'warn');
+  });
+}
+
+/**
  * "Retopologize with [TriFlow | LATO.2 | Instant Meshes]" at the top of the workbench, saved per prop
  * (retopo.settings.method), then `extra` (the viewer's way back). Each method keeps the clean meshes it made for the
  * prop (rules.retopoSwitched: those under 50,000 vertices), so picking a method again shows them, their numbers and
@@ -150,16 +205,7 @@ function methodBar(id, ...extra) {
   const seg = segmented(METHODS.map((m) => ({
     value: m.value, title: m.title, label: [m.label, licenseChip(m.value)],
   })), retopoMethod(getProp(id)), (method) => {
-    const p = getProp(id);
-    if (!p || retopoMethod(p) === method) return;
-    // The clean meshes this method made before are the prop's again, on screen at once (the hub does the same when
-    // the method is saved); the thumbnail shows the other method's, so it is drawn again.
-    const retopo = retopoSwitched(p.retopo, method);
-    if (retopo !== p.retopo) {
-      p.retopo = retopo;
-      if (p.thumbs) delete p.thumbs.retopo;
-    }
-    queueSettings(id, 'retopo', { method });
+    pickMethod(id, method);
     ctx?.refresh?.();
   });
   seg.classList.add('rt-methods');
@@ -336,7 +382,11 @@ function buildProp(prop) {
   // No map buttons: this stage is about the edges, and buttons only the 3D model has would resize the view at
   // each High / Low (the camera stays put for the comparison). The Wireframe toggle is there for both sides, far
   // from them, under the viewport: the pointer over High or Low rings it, as Images' buttons ring the Resolution.
-  const pane = modelPane({ tools: [sides], maps: false, wideLights: true });
+  const pane = modelPane({
+    tools: [sides], maps: false, wideLights: true,
+    // Where the prop stands in its saved files: the handles are a press away, on the view's left edge.
+    placing: { stage: 'retopo', get: () => getProp(id)?.placement || null, set: (placement) => savePlacement(id, placement) },
+  });
   for (const button of sides.buttons) button.addEventListener('pointerenter', () => pane.maps.ringWireframe());
   const busy = busyLayer('retopo');
   const variants = variantSwitch(id, (size) => {
@@ -437,8 +487,7 @@ function buildProp(prop) {
   const madeNote = h('div', { class: 'sv-warning', hidden: true }, icon('alert'), h('span'));
   const infoNote = h('p', { class: 'hint rt-info', hidden: true });   // what the tool says about a result, no alarm
   const changedNote = h('p', { class: 'hint rt-changed', hidden: true }, 'Settings changed: make it again to use them.');
-  const sizesNote = h('p', { class: 'hint rt-sizes', hidden: true },
-    'Type how many thousand vertices its clean meshes get in the boxes on its tile on the left.');
+  const sizesNote = h('p', { class: 'hint rt-sizes', hidden: true }, SKIPPED_NOTE);
 
   let starting = false;    // until the job is queued: a double click must not queue it twice
   const makeLabel = h('span');
@@ -510,8 +559,8 @@ function buildProp(prop) {
     const vram = store.status?.gpu?.vram_total_mb;
     vramNote.hidden = method !== 'triflow' || !vram || vram >= TRIFLOW_VRAM_MB;
     if (!vramNote.hidden) {
-      vramNote.lastChild.textContent = 'TriFlow can use about 10 GB of video memory on big props, and this graphics '
-        + `card has ${Math.round(vram / 1024)} GB: it may be slow or run out. LATO.2 and Instant Meshes need less.`;
+      vramNote.lastChild.textContent = 'TriFlow can use about 4 GB of video memory on big props, and this graphics '
+        + `card has ${Math.round(vram / 1024)} GB: it may be slow or run out. Instant Meshes runs on the processor.`;
     }
     error.sync(p);
     busy.sync(p);
@@ -759,6 +808,7 @@ function buildEmpty() {
 function status(prop) {
   const job = jobState('retopo', prop);
   if (job) return job;
+  if (retopoSkipped(prop)) return { state: 'skipped', message: SKIPPED };
   const method = retopoMethod(prop);
   if (prop.retopo?.obj && !retopoFresh(prop)) {
     if (madeWith(prop) !== method && !prop.retopo.stale && (!prop.retopo.source || prop.retopo.source === prop.mesh?.glb)) {
@@ -778,7 +828,6 @@ function status(prop) {
   }
   const gate = toolGate('retopo', method);
   if (!gateOpen(gate)) return { state: 'unreachable', message: gate.text };
-  if (!retopoSizes(prop).length) return { state: 'idle', message: 'Type a size in the boxes on its picture' };
   return { state: 'idle', message: 'Not retopologized yet' };
 }
 
@@ -850,11 +899,17 @@ export default {
    * The unit is short: three boxes as wide as "12.25" and "k vertices" did not fit the tile.
    */
   tileSizes: (prop) => (prop.draft || tileable(prop) ? null
-    : { values: retopoSizes(prop), ...RETOPO_SIZES, unit: 'k verts', title: SIZES_TITLE }),
+    : { values: retopoBoxes(prop), ...RETOPO_SIZES, unit: 'k verts', title: SIZES_TITLE }),
 
-  /** What was typed in them: the prop's sizes, each once, saved like any setting. */
-  sizeTile(id, numbers) {
-    queueSettings(id, 'retopo', { sizes: [...new Set(numbers)].slice(0, RETOPO_SIZES.count) });
+  /**
+   * What was typed in them: the prop's sizes, each once, saved like any setting - and what each box holds in its
+   * place (`places`, null for an empty box), so a size typed into the second box stays there.
+   */
+  sizeTile(id, numbers, _ctx, places = null) {
+    const sizes = [...new Set(numbers)].slice(0, RETOPO_SIZES.count);
+    queueSettings(id, 'retopo', {
+      sizes, ...(places ? { size_boxes: places.slice(0, RETOPO_SIZES.count).map((v) => v ?? null) } : {}),
+    });
   },
 
   /** The tool of "Retopo All"'s first job starts as the stage opens, taking the card from a tool idling on it. */

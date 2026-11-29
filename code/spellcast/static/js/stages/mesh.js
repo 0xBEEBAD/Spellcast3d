@@ -326,7 +326,7 @@ function buildProp(prop) {
   });
   const texture = segmented([
     { value: 1024, label: '1K' }, { value: 2048, label: '2K' }, { value: 4096, label: '4K' },
-  ], s.texture_size ?? 2048, (v) => set({ texture_size: v }));
+  ], s.texture_size ?? 4096, (v) => set({ texture_size: v }));
   const seed = seedInput(s.seed ?? 0, (v) => set({ seed: v }), { randomMeansMinusOne: false });
   const faster = fasterSwitch('mesh');     // the hub's, for every prop (faster.js)
   const more = h('details', { class: 'fold' }, h('summary', null, 'More'), h('div', { class: 'sv-group' }, faster));

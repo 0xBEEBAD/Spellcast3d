@@ -493,13 +493,19 @@ def _export_pool() -> concurrent.futures.ThreadPoolExecutor:
         return _export
 
 
+# trimesh's GLB export writes a texture with Pillow's own WebP settings (quality 80), which took an eighth of a base
+# colour's fine detail away (its mean gradient; 34 dB against the pixels baked) before any later stage read it. At
+# 95, Omni-Texture's own (omnitexture_worker.WEBP_QUALITY), the detail stays (44 dB) for 0.3 s more per 4096 map.
+WEBP_QUALITY = 95
+
+
 def _webp(pixels: Any) -> bytes:
-    """The WebP file trimesh's GLB export makes of a texture (gltf._append_image: `img.save(f, format="WEBP")` on
-    the PIL picture of these pixels), made here ahead of it."""
+    """The WebP file of a texture that the GLB gets in place of trimesh's own (gltf._append_image would encode the
+    PIL picture of these pixels at Pillow's defaults), made here ahead of it."""
     from PIL import Image
 
     buffer = io.BytesIO()
-    Image.fromarray(pixels).save(buffer, format="WEBP")
+    Image.fromarray(pixels).save(buffer, format="WEBP", quality=WEBP_QUALITY, method=4)
     return buffer.getvalue()
 
 

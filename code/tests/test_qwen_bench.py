@@ -191,6 +191,7 @@ def test_pin_decides_over_a_variable_of_the_benchs_own_shell(theirs: str, tmp_pa
     copy, _seen = bench.write_config_copy(folder, bench.switches_for("none"))
     monkeypatch.setenv(bench.PIN_ENV, theirs)
     monkeypatch.setattr(launcher, "total_ram_mb", lambda: 31_909)
+    monkeypatch.setattr(launcher, "free_ram_mb", lambda: 27_909)        # a quiet PC, whatever this one is busy with
     plain = bench.server_launch(7790, {"ports": {}}, folder, copy)
     assert plain.env[bench.PIN_ENV] == theirs == QwenAdapter().launch_spec(7790, {"ports": {}}).env[bench.PIN_ENV]
     others = {name: value for name, value in plain.env.items() if name != bench.PIN_ENV}

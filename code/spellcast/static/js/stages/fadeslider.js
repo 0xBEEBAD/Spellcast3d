@@ -84,6 +84,8 @@ export function createFadeSlider(propId, { before, faded, changed }) {
    * pictures), on any of them.
    */
   const ready = (every) => prepare(every ? { all: true } : {});
+  /** The artist is masking: ready for a repaint of the model on screen. */
+  const readyToMask = () => prepare({ mask: true });
 
   row.addEventListener('pointerenter', () => {
     if (picked?.fadable && !fading) prepare({ glb: picked.glb });
@@ -104,5 +106,5 @@ export function createFadeSlider(propId, { before, faded, changed }) {
     if (picked && +range.value !== picked.fade) apply(picked, +range.value);
   });
 
-  return { row, show, ready, fading: () => fading };
+  return { row, show, ready, readyToMask, fading: () => fading };
 }

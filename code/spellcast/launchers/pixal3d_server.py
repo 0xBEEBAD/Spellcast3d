@@ -186,7 +186,7 @@ class GenerateRequest(BaseModel):
     seed: int = 0                     # < 0 = random (/spellcast/generate; a batch refuses it: BatchItem)
     resolution: int = 1024            # 1024 | 1536
     decimation_target: int = 300_000
-    texture_size: int = 2048
+    texture_size: int = 4096
     views: list[ViewSpec] | None = None   # 1: that slice alone; 2+: multi-view (a front one required)
     views_dir: str | None = None          # where to save the views the model saw (<n>_<view>.png)
     geometry: str = "pixal3d"             # GEOMETRIES (a batch only; /spellcast/generate is Pixal3D's own)
@@ -1773,7 +1773,7 @@ class BatchHooks:
         the engine keeps the texture network and the decoders on a big card only where that fits beside them).
         Measured on the golden meshes: geometry 1,034-1,444 MiB and bake 1,068-1,234 at 2048; bake 2,454-2,498 at
         4096. 500 + 500 per 1024 px of texture width: 1,500 at 2048, 2,500 at 4096, 4,500 at 8192."""
-        size = int(getattr(req.payload, "texture_size", 2048) or 2048)
+        size = int(getattr(req.payload, "texture_size", 4096) or 4096)
         return max(1_500, 500 + 500 * size // 1024)
 
     def finish(self, req: Any, mesh: Any, notes: dict[str, Any]) -> Any:
