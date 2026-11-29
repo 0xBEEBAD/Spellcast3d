@@ -1,16 +1,22 @@
 # Spellcast3D
 
-A free, open-source app specifically designed to <i>efficiently</i> make game-ready 3D props **on your own PC**, in a browser.</br>
-You need 8GB vram NVIDIA gpu and 16GB ram.
+A free, open-source app specifically designed to <b>efficiently</b> make many game-ready 3D assets.</br>
+Runs **on your own PC**, in a browser. You need 8GB vram NVIDIA gpu and 16GB ram.
+
+<div align="center">
+  <a href="https://www.youtube.com/watch?v=PVsLIxGTDQM">
+    <img src="spellcast_yt_video_demo_banner.jpg" alt="Watch the Video" />
+  </a>
+</div>
 
 Using asynchronous loading and Qwen-Image 2.1 + Pixal3D + TriFlow / LATO.2 / Instant Meshes.</br>
 Highly optimized by Claude Fable 5.2 over many iterations, down to c++ level.
 
-The core idea is to develop several 3D props simultaneously, when moving between stages.</br>
+The core idea is to develop several 3D assets simultaneously, when moving between stages.</br>
 **All Images -> All 3D Generations -> All Retopology -> All Projection**</br>
-Each neural net loads once per stage, and every 3D prop uses it.</br>
-Saves a lot of time, because we're not juggling networks back and fourth.</br>
-So - the more 3D props you create at once, the more time you save.
+Each neural net loads once per stage, and every 3D asset uses it.</br>
+Saves a lot of time, because we're not juggling networks back and forth.</br>
+So - the more 3D assets you create at once, the more time you save.
 
 ![4 assets made one at a time load a neural net 12 times; stage by stage, only 3 times](spellcast3d-stage-by-stage.gif)
 
@@ -21,12 +27,6 @@ So - the more 3D props you create at once, the more time you save.
 | Omni-Texture | optional: repaints the colours, sharper, from 8 sides | Qwen-Image 2.1</br>Our albedo LoRA: [Marigold V2](https://github.com/huawei-bayerlab/marigold-v2)'s recipe |
 | Retopo | clean low-poly mesh with UVs | [TriFlow](https://github.com/IgorAherne/triflow), [LATO.2](https://github.com/IgorAherne/LATO2-stableprojectorz) or [Instant Meshes](https://github.com/IgorAherne/instant-meshes-py) |
 | Projection | bakes the detailed textures onto the clean mesh</br>Export GLB, FBX, OBJ + PBR maps | Spellcast3D's own baker |
-
-<div align="center">
-  <a href="https://www.youtube.com/watch?v=PVsLIxGTDQM">
-    <img src="spellcast_yt_video_demo_banner.jpg" alt="Watch the Video" />
-  </a>
-</div>
 
 ## Requirements
 
@@ -51,7 +51,7 @@ The AI tools then install in the background (30 to 90 minutes, mostly downloads)
 
 ## Image generators
 
-Pick one per prop on the Images page, under *Model*:
+Pick one per asset on the Images page, under *Model*:
 
 | Model | Speed</br>(1024 x 1024, RTX 3060) | Notes |
 |---|---|---|
@@ -90,7 +90,7 @@ Already have neural nets? Put them there first to skip download (see [`models/RE
 | `models\lato2` | LATO.2 | 4.8 GB |
 | `models\triflow` | TriFlow | 1.3 GB |
 
-Finished props are saved into the `exports` folder, one folder per prop.
+Finished assets are saved into the `exports` folder, one folder per asset.
 
 ## Updating
 
