@@ -244,8 +244,8 @@ async function showInputs(prop, shown) {
   const given = lines.map(([, number, own, name]) => figure(file(own ? name : `${base}/${name}`),
     shown.repaint ? repaintGiven(record.retouch, !!record.redrawn)[Number(number)] || `Picture ${number}`
       : viewCaption(Number(number), own, name) + seenAt(Number(number))));
-  // A result of before sheets were drawn from noise: its sheet started from the model with its own texture, one
-  // step in, without that being a picture Qwen-Image saw.
+  // A sheet of a model with its own texture starts from that model, one step in, without it being a picture
+  // Qwen-Image sees.
   if (!shown.repaint && !lines.some(([, , own, name]) => !own && name === start)) {
     given.push(figure(whole(start), 'Not a picture it sees: what the painting starts from, one step in - the model '
       + 'with the texture the 3D stage gave it'));
