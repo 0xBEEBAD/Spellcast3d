@@ -245,6 +245,11 @@ def test_a_requirements_file_elsewhere_leaves_out_what_is_windows_alone() -> Non
     assert kept == ["# triton-windows is named in a comment", "torch==2.8.0", "triton==3.4.0",
                     "uvicorn[standard]==0.53.0", "pyreadline3-not-it==1", "uvloop==0.23.0"]
     assert components.requirements_elsewhere(["uvicorn==0.53.0"]) == ["uvicorn==0.53.0"], "plain uvicorn: no uvloop"
+    # kornia_rs' Linux builds 0.1.11 .. 0.1.14 need AVX2 (an illegal instruction at import on older processors)
+    assert components.requirements_elsewhere(["kornia==0.8.2", "kornia_rs==0.1.14", "kornia-rs==0.1.13"]) == [
+        "kornia==0.8.2", "kornia_rs==0.1.15", "kornia_rs==0.1.15"]
+    tested = components.PIXAL3D_CONSTRAINTS.read_text(encoding="utf-8").splitlines()
+    assert "kornia_rs==0.1.14" in tested and "kornia_rs==0.1.15" in components.requirements_elsewhere(tested)
     for file in (components.HUB_REQUIREMENTS, components.IMESH_REQUIREMENTS,
                  *components.INSTALL_DIR.glob("requirements-*.txt")):
         text = file.read_text(encoding="utf-8").splitlines()

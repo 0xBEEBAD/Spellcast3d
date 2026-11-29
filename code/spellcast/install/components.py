@@ -84,16 +84,30 @@ def cuda_over(ctx: Ctx, venv_id: str, title: str) -> None:
 WINDOWS_ONLY = ("triton-windows", "pyreadline3")
 # ... and what a requirement brings along only off Windows, pinned like everything else: {what asks for it: its pin}.
 ELSEWHERE_ALSO = {"uvicorn[standard]": "uvloop==0.23.0"}
+# ... and the pins that differ there: {project: its pin}. kornia_rs' Linux builds 0.1.11 .. 0.1.14 need AVX2: on a
+# processor without it (an i7-3770, say) the import alone ends the process with an illegal instruction, and kornia
+# imports it. 0.1.15 runs there (tried on that processor).
+ELSEWHERE_PINS = {"kornia-rs": "kornia_rs==0.1.15"}
+
+
+def _requirement_key(requirement: str) -> str:
+    """The project a requirement line names, as _package_key spells it."""
+    return _package_key(re.split(r"[=<>!~\[; ]", requirement.strip(), maxsplit=1)[0])
 
 
 def _windows_only(requirement: str) -> bool:
-    return _package_key(re.split(r"[=<>!~\[; ]", requirement.strip(), maxsplit=1)[0]) in WINDOWS_ONLY
+    return _requirement_key(requirement) in WINDOWS_ONLY
 
 
 def requirements_elsewhere(lines: list[str]) -> list[str]:
-    """A requirements file's lines as a system other than Windows installs them: without WINDOWS_ONLY's, with
-    ELSEWHERE_ALSO's pins."""
-    kept = [line for line in lines if line.lstrip().startswith("#") or not _windows_only(line)]
+    """A requirements (or constraints) file's lines as a system other than Windows installs them: without
+    WINDOWS_ONLY's, with ELSEWHERE_PINS' pins in place of the file's and ELSEWHERE_ALSO's added."""
+    kept = []
+    for line in lines:
+        if line.lstrip().startswith("#"):
+            kept.append(line)
+        elif not _windows_only(line):
+            kept.append(ELSEWHERE_PINS.get(_requirement_key(line), line))
     return kept + [pin for asks, pin in ELSEWHERE_ALSO.items() if any(line.startswith(asks) for line in kept)]
 
 
@@ -1334,7 +1348,8 @@ class Pixal3D(Component):
         pinned = {_package_key(req.split("==")[0]) for req in general if "==" in req}
         lines = []
         try:
-            for line in PIXAL3D_CONSTRAINTS.read_text(encoding="utf-8").splitlines():
+            tested = PIXAL3D_CONSTRAINTS.read_text(encoding="utf-8").splitlines()
+            for line in tested if os.name == "nt" else requirements_elsewhere(tested):
                 line = line.strip()
                 if line and not line.startswith("#") and _package_key(line.split("==")[0]) not in pinned:
                     lines.append(line)
