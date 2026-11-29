@@ -742,7 +742,10 @@ function buildProp(prop) {
     value: d.value,
     label: h('span', { class: 'sv-model-text' }, h('span', { class: 'sv-model-name' }, d.name),
       d.note ? h('small', { class: 'sv-model-note' }, d.note) : null),
-  })), omniDetailAsked(prop), (v) => queueSettings(id, 'omnitexture', { detail: v }));
+  })), omniDetailAsked(prop), (v) => {
+    queueSettings(id, 'omnitexture', { detail: v });
+    sync(cur());            // (the slider under it and the foot's second button follow at once)
+  });
   detail.setAttribute('aria-label', 'Detail');
   const bold = h('input', {
     type: 'range', class: 'range', min: 0, max: 100, step: 25, value: 0, title: BOLD, 'aria-label': 'Boldness',
