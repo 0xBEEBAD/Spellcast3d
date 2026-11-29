@@ -632,10 +632,11 @@ def _spawn_worker(worker: Path, request_file: Path) -> subprocess.Popen[str]:
     if not worker.is_file():
         raise HTTPException(500, f"The bake program is missing ({worker}). Run tools/update.bat or download "
                                  f"Spellcast3D again.")
-    # stderr is inherited: it lands in this tool's log.
+    # stderr is inherited: it lands in this tool's log. Off Windows the worker leads a process group of its own,
+    # which _kill_tree kills whole.
     return subprocess.Popen([sys.executable, str(worker), str(request_file)], cwd=str(worker.parent),
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, encoding="utf-8",
-                            errors="replace")
+                            errors="replace", start_new_session=os.name != "nt")
 
 
 def _read_worker(proc: subprocess.Popen[str], progress: Callable[[float, str], None]) -> WorkerOutcome:
@@ -666,8 +667,12 @@ def _read_worker(proc: subprocess.Popen[str], progress: Callable[[float, str], N
 
 
 def _kill_tree(proc: subprocess.Popen[str]) -> None:
-    """taskkill /T /F: the worker and anything it started, then make sure it is gone."""
-    if proc.poll() is None:
+    """The worker and anything it started (Windows: taskkill /T /F; elsewhere its process group), then make sure
+    it is gone."""
+    if proc.poll() is None and os.name != "nt":
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    elif proc.poll() is None:
         taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
         subprocess.run([str(taskkill), "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
                        capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

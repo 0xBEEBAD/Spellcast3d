@@ -22,7 +22,7 @@
 
 	WHAT YOU NEED
 
-	-  Windows 10 or 11 (64-bit)
+	-  Windows 10 or 11 (64-bit), or Linux (see LINUX below)
 	-  NVIDIA graphics card with 8 GB of video memory or more, from the GTX 10xx series on
 	   (for example GTX 1070, RTX 2060 SUPER, RTX 3060, RTX 4060). Every stage runs on
 	   all of them; RTX 30xx and newer are the fastest.
@@ -86,6 +86,39 @@
 	first use it (the image generator within a minute, Pixal3D a few minutes, LATO.2 and TriFlow
 	about a minute).
 	Keep the black window open while you work. Close it when you're done - that stops everything.
+
+-------------------------------------------------------------------------------
+
+	LINUX
+
+	Spellcast3D also runs on Linux, with the same cards (GTX 10xx and newer) and the same stages.
+	Everything in this file holds there too; only the start is different.
+
+	What you need besides the list above:
+
+	-  a 64-bit Linux with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, or later
+	-  NVIDIA's own driver, 570 or newer (the command  nvidia-smi  must work)
+	-  git and curl                       (Ubuntu / Debian:  sudo apt install git curl)
+
+	There is no zip for Linux. Get the folder with git, into a place without spaces in its path:
+
+		git clone https://github.com/IgorAherne/Spellcast3d.git spellcast3d
+		cd spellcast3d
+		./run-browser/run-spellcast3d.sh
+
+	The first start downloads Spellcast3D's own Python (31 MB) into the folder, then goes on as
+	described above: the calibration notice, the page at http://127.0.0.1:7770, the AI tools
+	installing in the background. Nothing is installed into your system and no  sudo  is asked
+	for. If a tool needs a system library your Linux lacks, the page says which, with the line
+	that installs it.
+
+	Where this file names a .bat file, use its .sh twin:
+
+		run-browser/run-spellcast3d.sh       start (keep its terminal open; Ctrl+C stops everything)
+		tools/update.sh                      update
+
+	On a computer without a desktop (a server reached over SSH) no browser opens: open the
+	address yourself, for example through  ssh -L 7770:127.0.0.1:7770 <the server>.
 
 -------------------------------------------------------------------------------
 

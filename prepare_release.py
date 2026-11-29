@@ -56,6 +56,7 @@ from spellcast.install import layout  # noqa: E402  (stdlib only)
 from spellcast.install import models as tool_models  # noqa: E402  (stdlib only)
 from spellcast.install import sdcpp  # noqa: E402  (stdlib only)
 from spellcast.install import submodules as nested  # noqa: E402  (stdlib only)
+from spellcast.install import wheels as prebuilt  # noqa: E402  (stdlib only)
 
 RELEASE = ROOT / "release"
 CACHE = RELEASE / "cache"
@@ -1570,6 +1571,43 @@ def check_qwen_downloads(r: Report) -> None:
             r.ok(f"{repo}@{revision[:7]}: {len(files)} file(s) as pinned")
 
 
+def check_linux_wheels(r: Report) -> None:
+    """Linux' prebuilt wheels (install/wheels.py: downloads, not files of the checkout) are assets of their release
+    exactly as pinned, every one a component installs among them. No network: a warning."""
+    r.section("Linux' prebuilt wheels (pinned downloads)")
+    from spellcast.install import components
+
+    wanted = {*prebuilt.PIXAL3D_LINUX, *components.Imesh.linux_wheels, *components.Lato2.wheel_projects,
+              *components.Triflow.wheel_projects}
+    unpinned = sorted(wanted - set(prebuilt.LINUX))
+    if unpinned:
+        r.fail(f"code/spellcast/install/{prebuilt.LINUX_PINS_FILE.name} pins no Linux wheel of "
+               f"{', '.join(unpinned)}: a Linux install fails there")
+    release = f"{prebuilt.LINUX_RELEASE.repo} {prebuilt.LINUX_RELEASE.tag}"
+    try:
+        assets = {a["name"]: a for a in _get_json(prebuilt.LINUX_RELEASE.api).get("assets", [])}
+    except urllib.error.HTTPError as e:
+        (r.fail if e.code == 404 else r.warn)(f"could not ask GitHub about {release} ({e})"
+                                              + ("" if e.code == 404 else "; check again online"))
+        return
+    except (urllib.error.URLError, OSError, ValueError, AttributeError) as e:
+        r.warn(f"could not ask GitHub about {release} ({e}); check again online")
+        return
+    bad = 0
+    for project, (name, size, sha256) in sorted(prebuilt.LINUX.items()):
+        asset = assets.get(name)
+        if asset is None:
+            bad += 1
+            r.fail(f"{release} has no {name}: upload it there (code/release/wheels has its build script)")
+        elif asset.get("size") != size or asset.get("digest", f"sha256:{sha256}") != f"sha256:{sha256}":
+            bad += 1
+            r.fail(f"{name} of {release} is not the pinned file (size {asset.get('size')}, {asset.get('digest')}): "
+                   f"check it and update code/spellcast/install/{prebuilt.LINUX_PINS_FILE.name}")
+    if not bad and not unpinned:
+        r.ok(f"{release}: {len(prebuilt.LINUX)} wheel(s) as pinned "
+             f"({mb(sum(size for _name, size, _sha in prebuilt.LINUX.values()))})")
+
+
 def check_hi3d_downloads(r: Report) -> None:
     """Hi3D's pinned files (install/models.py HI3D_FILES, installed with Pixal3D) are still on HuggingFace as pinned: the
     LFS files by size and SHA-256, the small ones (plain git files there, whose SHA-256 the API does not give) by size;
@@ -1607,6 +1645,7 @@ def cmd_check(_args: argparse.Namespace) -> int:
     check_triflow_wheels(r)
     check_old_cpus(r)
     check_qwen_downloads(r)
+    check_linux_wheels(r)
     check_hi3d_downloads(r)
     check_files(r)
     print(f"\n{r.errors} error(s), {r.warnings} warning(s).")
