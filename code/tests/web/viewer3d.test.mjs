@@ -182,7 +182,7 @@ const { viewer } = await import(new URL('js/viewer3d.js', STATIC));
 function rig(urls) {
   Object.assign(viewer, {
     renderer: {}, root: new THREE.Group(), orbit: new OrbitLights(new THREE.Scene()), current: null, place: null,
-    scene: { userData: { key: {}, rim: {}, ground: [{}, {}], ambient: {} } },
+    scene: { userData: { key: {}, rim: {}, ground: [{}, {}], ambient: {}, fill: {} } },
     camera: new THREE.PerspectiveCamera(32, 1, 0.01, 1000),
     controls: { target: new THREE.Vector3(), enabled: true, update() {} },
   });
@@ -429,7 +429,7 @@ test('the painter reads the camera through its lens: a pointer\'s line of sight,
 });
 
 test('"All" in Export is lit by two lights shining down that hold still; elsewhere by the lights going round', () => {
-  const lights = { key: {}, rim: {}, ground: [{}, {}], ambient: {} };
+  const lights = { key: {}, rim: {}, ground: [{}, {}], ambient: {}, fill: {} };
   const shown = [];
   const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), {
     scene: { userData: lights }, orbit: { light: (on) => shown.push(on) }, grounded: false, lit: false,
@@ -439,8 +439,14 @@ test('"All" in Export is lit by two lights shining down that hold still; elsewhe
   v.setGroundLights(true);
   assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.every((l) => l.intensity > 0), lights.key.intensity], [false, false, true, 0],
     'the same view, now under the lights from above');
+  // "All" has a white light from everywhere besides, a fifth of a surface's colour, under either kind of lights.
+  assert.ok(Math.abs(lights.fill.intensity / Math.PI - 0.2) < 1e-9);
   v.orbitLight(false);
-  assert.deepEqual([lights.ground.map((l) => l.intensity), lights.key.intensity > 0], [[0, 0], true], 'a map view: the studio');
+  assert.deepEqual([lights.ground.map((l) => l.intensity), lights.key.intensity > 0, lights.fill.intensity], [[0, 0], true, 0],
+    'a map view: the studio');
+  v.orbitLight(true);
+  assert.ok(lights.fill.intensity > 0);
+  v.orbitLight(false);
   v.orbitLight(true);
   v.setGroundLights(false);
   assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.map((l) => l.intensity)], [true, true, [0, 0]]);

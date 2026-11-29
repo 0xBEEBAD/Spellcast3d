@@ -407,7 +407,7 @@
 	             Nothing is painted until you press "Omni-Texture the chosen": going on to Retopo
 	             or to Project textures never starts it, and a prop you ticked but did not paint
 	             keeps the colours it has.
-	             "Detail" on the right says how fine a prop's painted views lie on its model, once
+	             "Detail" on the right says how fine the props' painted views lie on their models, once
 	             all the chosen props are painted (Qwen-Image leaves the graphics card for it and
 	             comes back after):
 	             -  "Original": as Qwen-Image paints them;
@@ -420,15 +420,15 @@
 	             With "Detailed", a "Boldness" slider shows under it (25 % unless you move it): at 0
 	             SeedVR2 keeps closest to what was painted; up to 50 %, it invents more of its own -
 	             new plates, rivets and wear. It takes no longer. Detail, Boldness and "Faster image
-	             generation" sit under "General Render Settings": they are used the next time props
-	             are painted and change nothing of the model shown.
+	             generation" sit under "General Render Settings": they are the whole project's - set
+	             on one prop, they are set on all -, are used the next time props are painted and
+	             change nothing of the model shown. A new project starts with "Detailed".
 	             At the bottom of the right panel, "OmniTex it again" has Qwen-Image paint the prop
 	             anew. Beside it, with Detail on Upscaled or Detailed, stands "Upscale its original" or
 	             "Detail its original": that leaves Qwen-Image out. The texture the 3D stage gave the
 	             prop is seen from the same 8 sides, made finer by that network and put back onto the
 	             model - a new Omni-Texture in place of the one the prop has.
-	             The larger views only pay off on a 4K texture (the 3D stage's "Texture size"). It is
-	             the prop's own choice and holds from the next time the prop is painted. A result made
+	             The larger views only pay off on a 4K texture (the 3D stage's "Texture size"). A result made
 	             with it has a switch in its "Detail" row at the top of the right panel: off shows the
 	             result as it was painted, on shows it with its Detail.
 	             On the right, "Painted views" lists the pictures that went onto the model. Hover one

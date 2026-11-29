@@ -40,6 +40,15 @@ def _own_hi3d_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pyte
 
 
 @pytest.fixture(autouse=True)
+def _own_detail_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The folder of Omni-Texture's detail networks is each test's own, empty one: a job of a test runs no detail
+    pass because this PC happens to have them (every prop asks for "detailed" unless set otherwise)."""
+    from spellcast import paths
+
+    monkeypatch.setattr(paths, "MODELS_DETAIL", tmp_path_factory.mktemp("detail"))
+
+
+@pytest.fixture(autouse=True)
 def _no_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
     """The installer's downloader reaches only a server of the test's own (127.0.0.1): a test that forgets to replace a
     step fails at once instead of downloading GBs of AI models. Tests that replace models.download_file are not

@@ -12,7 +12,7 @@ import { attempt } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, discordCorner, donateCorner, emptyState, fadeIn, focusBox, thumbUrl,
 } from './common.js';
-import { modelPane } from './preview.js';
+import { DEFAULT_VIEW, modelPane } from './preview.js';
 import { omnitextureUsed, retopoSkipped } from './rules.js';
 
 const EXPORTED = '“Export all” in Projection saves every finished prop into its own folder in the project’s exports '
@@ -47,9 +47,12 @@ function bestModel(p) {
   return null;
 }
 
+let lastView = DEFAULT_VIEW;   // the map view picked last, kept from prop to prop
+
 function buildProp(prop) {
   const pane = modelPane({
     discord: true,
+    onView: (mode) => { lastView = mode; },
     // Two lights shining down at it from above, holding still: the artist stands it on the floor here, and lights
     // that go round it would move its shadows under it.
     groundLights: true,
@@ -79,7 +82,7 @@ function buildProp(prop) {
       pane.message(emptyState('cube', 'No 3D model yet', 'This prop becomes 3D in the 3D stage first.'));
       return;
     }
-    pane.show(model.url, model.kind, afterMove(ctx, model.snapshot));
+    pane.show(model.url, model.kind, { view: lastView, ...afterMove(ctx, model.snapshot) });
   };
   return { key: prop.id, el, update, destroy: () => pane.destroy() };
 }

@@ -92,7 +92,8 @@ def test_projects_saved_before_omnitexture_open_on_the_stage_they_had(tmp_path: 
                       "Retopo": "retopo"}
     # A block that is not right is repaired: chosen is True or False, views a list of paths.
     block = store.get_prop("Row2", "p_025d38")["omnitexture"]
-    assert block == {"settings": {"chosen": False}, "views": [], "projected": [], "layers": [], "sheets": [],
+    assert block == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25}, "views": [], "projected": [],
+                     "layers": [], "sheets": [],
                      "steps": [], "repaints": [], "bases": [], "glb": None, "source_mesh": None,
                      "stale": False, "stats": None, "painted": False}
 
@@ -103,12 +104,13 @@ def test_the_choice_is_a_setting_a_new_prop_never_inherits(tmp_path: Path) -> No
     store = ProjectStore(tmp_path / "projects")
     store.create_project("P")
     prop = store.add_prop("P", "Barrel")
-    assert prop["omnitexture"] == {"settings": {"chosen": False}, "glb": None, "source_mesh": None, "views": [],
+    assert prop["omnitexture"] == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25},
+                                    "glb": None, "source_mesh": None, "views": [],
                                     "projected": [], "layers": [], "sheets": [], "steps": [], "repaints": [],
                                     "bases": [], "stale": False, "stats": None, "painted": False}
     pid = prop["id"]
     assert store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": True}}})["omnitexture"]["settings"] == {
-        "chosen": True}
+        "chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     with pytest.raises(ProjectError, match="either chosen for Omni-Texture or not"):
         store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": "yes"}}})
     with pytest.raises(ProjectError):
@@ -263,12 +265,13 @@ def test_a_omnitexture_job_runs_on_qwen_for_the_chosen_props(api: Any, paint: Fa
     assert [(c["prop"], c["stage"]) for c in paint.calls] == [(crate, "omnitexture"), (barrel, "omnitexture")]
     port = client.get("/api/status").json()["tools"][paths.QWEN]["port"]
     assert all(c["base_url"] == f"http://127.0.0.1:{port}" for c in paint.calls), "Qwen-Image's own server"
-    assert paint.calls[0]["params"] == {"chosen": True}
+    assert paint.calls[0]["params"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     prop = next(p for p in client.get("/api/projects/Demo").json()["props"] if p["id"] == barrel)
     assert prop["omnitexture"]["glb"] == "omnitexture/ot_002/omnitexture.glb"
     assert prop["omnitexture"]["views"] == ["omnitexture/ot_002/view_1.png"]
     assert (prop["omnitexture"]["stale"], prop["omnitexture"]["source_mesh"]) == (False, "mesh/mesh.glb")
-    assert prop["omnitexture"]["settings"] == {"chosen": True} and omnitexture_used(prop)
+    assert prop["omnitexture"]["settings"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25}
+    assert omnitexture_used(prop)
     assert client.get("/api/status").json()["stage_tools"]["omnitexture"] == [paths.QWEN]
 
     paint.fail = "Qwen-Image 2.1 could not paint this model."
@@ -999,6 +1002,9 @@ def test_a_job_from_the_models_own_texture_asks_qwen_image_nothing(tmp_path: Pat
     painting, put onto the model as it comes (in one tone from every side: nothing to agree), no lighting taken off
     - for the detail pass after the job to draw finer. Its result is an Omni-Texture like any other, and says what
     it was made from. With Detail on Original there is nothing for it to do."""
+    from spellcast.adapters import omnitexture_detail
+
+    monkeypatch.setattr(omnitexture_detail, "available", lambda kind: True)     # (its network is on this PC)
     asked: list[dict[str, Any]] = []
     for case, worker in (("alone", FakeWorker()), ("sheet", FakeSheetWorker([[0, 2], [1]], side=1536))):
         albedo = FakeAlbedo()
@@ -2696,7 +2702,11 @@ def test_a_result_composed_from_larger_pictures_says_so_in_the_project_file_too(
 def test_a_prop_that_asks_for_detail_has_its_worker_keep_the_plan_for_the_pass(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Asked right after the load, beside the model the job writes; an older job's plan the pass never used goes.
-    A prop left as painted keeps none."""
+    A prop left as painted keeps none, nor one whose kind's network is not on this PC (no pass follows)."""
+    from spellcast.adapters import omnitexture_detail
+
+    here = {"upscaled"}
+    monkeypatch.setattr(omnitexture_detail, "available", lambda kind: kind in here)
     old = tmp_path / "prop" / "omnitexture" / "ot_000" / omnitexture.PLAN
     old.parent.mkdir(parents=True)
     old.write_bytes(b"plan")
@@ -2705,8 +2715,11 @@ def test_a_prop_that_asks_for_detail_has_its_worker_keep_the_plan_for_the_pass(
     assert Path(worker.calls[1]["out"]).parent.name == "ot_001.tmp"
     assert omnitexture.kept_plan(tmp_path / "prop", ST).is_file()
     assert omnitexture.detail_asked({"detail": "original"}) is omnitexture.detail_asked({}) is None
-    _patch, worker, _ = _paint(tmp_path / "plain", monkeypatch, FakeAlbedo(), params={"detail": "original"})
-    assert "keep_plan" not in [call["cmd"] for call in worker.calls]
+    for case, detail in (("plain", "original"), ("absent", "detailed")):
+        _patch, worker, _ = _paint(tmp_path / case, monkeypatch, FakeAlbedo(), params={"detail": detail})
+        assert "keep_plan" not in [call["cmd"] for call in worker.calls], case
+    assert [omnitexture.detail_here({"detail": kind}) for kind in ("upscaled", "detailed", "original")] == [
+        "upscaled", None, None]
 
 
 class FakeHandPaint(FakeFades):

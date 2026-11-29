@@ -244,7 +244,7 @@ export function createMaskBar({ busy: stageBusy = () => false, changed: told = (
   }, 'No Facets');
   const side = {
     words: h('div', { class: 'ot-mask-words', hidden: true },
-      h('span', { class: 'mk-ask-label' }, 'Anything to add? (optional)'), wordsField),
+      h('span', { class: 'mk-ask-label' }, 'Explain: (optional)'), wordsField),
     facets,
   };
   // Under the marker: "Inverse perspective" (the module's `lens`), and to its left while it is on, how far.

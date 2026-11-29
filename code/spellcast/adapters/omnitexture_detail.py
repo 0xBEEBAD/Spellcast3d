@@ -206,9 +206,22 @@ def _compose_room(items: list[BatchItem]) -> int:
 
 
 async def run(ctx: AfterContext, items: list[BatchItem]) -> None:
-    """The pass (the module doc), for the props `afterwards` named (ToolAdapter.run_after)."""
-    total = len(items)
+    """The pass (the module doc), for the props `afterwards` named (ToolAdapter.run_after). A prop whose kind's
+    network is not on this PC is told so and keeps its painting: the card is not lent for it (every prop asks for
+    "detailed" until the artist picks another, whether its network was downloaded or not)."""
     plans = [_plan_of(item) for item in items]
+    here = [item for item in items if available(str(wanted(item.params)))]
+    for item in items:
+        if not any(item is other for other in here):
+            ctx.warn(item.prop_id, NOT_HERE)
+            await ctx.finish(item.prop_id, None)
+    items = here
+    if not items:
+        for plan in plans:
+            with contextlib.suppress(OSError):
+                plan.unlink(missing_ok=True)
+        return
+    total = len(items)
     for item in items:
         ctx.update(item.prop_id, WAITING, 0.0, WAITS)
     composing: list[asyncio.Task[None]] = []
@@ -219,16 +232,12 @@ async def run(ctx: AfterContext, items: list[BatchItem]) -> None:
         room = asyncio.Semaphore(_compose_room(items))
         try:
             position = 0
-            for kind in [*NETWORKS, *sorted({wanted(item.params) for item in items} - set(NETWORKS))]:
+            for kind in NETWORKS:
                 loaded = False
                 for item in (item for item in items if wanted(item.params) == kind):
                     position += 1
                     if ctx.cancelled():
                         return
-                    if not available(kind):
-                        ctx.warn(item.prop_id, NOT_HERE)
-                        await ctx.finish(item.prop_id, None)
-                        continue
                     network = NETWORKS[kind]
                     ctx.set_part({"key": kind, "label": network.doing, "position": position, "of": total},
                                  item.prop_id)

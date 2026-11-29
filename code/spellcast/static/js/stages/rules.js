@@ -447,9 +447,13 @@ export const omniViewsHidden = (block) => !!block?.glb && baseOf(block)?.hidden 
 // How fine a prop's painted views go onto its model (projects.py OMNITEXTURE_DETAILS): as Qwen-Image paints them,
 // or made larger first by a network (adapters/omnitexture_detail.py).
 export const OMNI_DETAILS = ['original', 'upscaled', 'detailed'];
-/** The detail a prop asks for, the next time it is painted (omnitexture.settings.detail). */
+const OMNI_DETAIL_UNSET = 'detailed';      // (projects.py OMNITEXTURE_DETAIL)
+/**
+ * The detail a prop asks for, the next time it is painted (omnitexture.settings.detail): its project's, the same
+ * for every prop of it (projects.py OMNITEXTURE_SHARED).
+ */
 export const omniDetailAsked = (box) => (OMNI_DETAILS.includes(box?.omnitexture?.settings?.detail)
-  ? box.omnitexture.settings.detail : OMNI_DETAILS[0]);
+  ? box.omnitexture.settings.detail : OMNI_DETAIL_UNSET);
 /** Boldness: unless set, and at most (projects.OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST: bolder redraws faces). */
 export const OMNI_BOLDNESS = { unset: 0.25, most: 0.5 };
 /** How freely "Detailed" redraws the prop's views (omnitexture.settings.detail_boldness), 0 .. OMNI_BOLDNESS.most. */

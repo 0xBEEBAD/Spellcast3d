@@ -591,7 +591,7 @@ class Viewer {
    * Lights are darkened, never taken out, so every view has the same lights and a switch compiles no shaders.
    */
   orbitLight(on) {
-    const { key, rim, ambient, ground } = this.scene.userData;
+    const { key, rim, ambient, ground, fill } = this.scene.userData;
     this.lit = on;
     const moving = on && !this.grounded;
     this.orbiting = moving;
@@ -600,6 +600,7 @@ class Viewer {
     rim.intensity = on ? 0 : RIM_LIGHT.intensity;
     ground.forEach((light, i) => { light.intensity = on && this.grounded ? GROUND_LIGHTS[i].intensity : 0; });
     ambient.intensity = moving ? AMBIENT * ORBIT_AMBIENCE : AMBIENT;
+    fill.intensity = on ? ALL_FILL : 0;
     this.scene.environmentIntensity = moving ? ORBIT_AMBIENCE : 1;
     this.dirty = true;
   }
@@ -1189,8 +1190,9 @@ function studio(renderer) {
     return light;
   });
   const ambient = new THREE.HemisphereLight(0xffffff, 0x2a2d38, AMBIENT);
-  scene.add(key, rim, ...ground, ambient);
-  Object.assign(scene.userData, { key, rim, ground, ambient });
+  const fill = new THREE.AmbientLight(0xffffff, 0);
+  scene.add(key, rim, ...ground, ambient, fill);
+  Object.assign(scene.userData, { key, rim, ground, ambient, fill });
   return scene;
 }
 
@@ -1198,6 +1200,9 @@ function studio(renderer) {
 // fifth: a little fill, so no side is black, low enough for the moving lights to read.
 const AMBIENT = 0.35;
 const ORBIT_AMBIENCE = 0.2;
+// "All" also has a white light from everywhere, so that a side its lights are not on is not dark: a fifth of a
+// surface's own colour (an ambient light's share of it is its strength over pi).
+const ALL_FILL = 0.2 * Math.PI;
 
 /** A job is at work (not only queued): the viewer then draws only what the artist moves. */
 const jobWorks = () => (store.jobs || []).some((j) => j.status === 'running' || j.status === 'starting_tool');

@@ -23,7 +23,7 @@ import {
 } from './common.js';
 import { asideHint, effectiveViews, frontOnly, madeWith, meshFresh, meshGeometry, smallViewsHint, tileable } from './rules.js';
 import { fasterSwitch } from './faster.js';
-import { exportButtons, modelPane, rememberWireframe, wireframeOn } from './preview.js';
+import { DEFAULT_VIEW, exportButtons, modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
   NO_MODEL, detectedMaps, importModelBox, modelDropTarget, pickModelFiles, usableModelFiles,
 } from './modelimport.js';
@@ -123,6 +123,7 @@ let root = null;         // host > root: the prop view and the import progress o
 let ctx = null;
 let view = null;         // the prop view on screen: {key, el, update(prop), destroy()}
 let shownId = null;      // the prop shown last, kept while nobody picks another
+let lastView = DEFAULT_VIEW;   // the map view picked last, kept from prop to prop
 let importing = null;    // {text, fraction} while the artist's model becomes a new prop
 const importBar = progressBar(null);
 const importText = h('span');
@@ -202,7 +203,7 @@ function buildProp(prop) {
   const s = settings();
 
   // ---- left: the model -----------------------------------------------------------------------
-  const pane = modelPane();
+  const pane = modelPane({ onView: (mode) => { lastView = mode; } });
   pane.maps.offerWireframe(wireframeOn('mesh', false), (on) => rememberWireframe('mesh', on));
   const busy = busyLayer('mesh');
   const convertText = h('div', { class: 'sv-busy-text' });
@@ -236,7 +237,7 @@ function buildProp(prop) {
       return;
     }
     if (glb) {
-      pane.show(boxFile(p, glb, 'mesh'), 'glb', afterMove(ctx, thumbUrl(p, 'mesh')));
+      pane.show(boxFile(p, glb, 'mesh'), 'glb', { view: lastView, ...afterMove(ctx, thumbUrl(p, 'mesh')) });
       return;
     }
     const picture = chosen && !working ? h('img', { class: 'sv-ghost-pic', src: boxFile(p, chosen, 'images'), alt: '', draggable: 'false' }) : null;

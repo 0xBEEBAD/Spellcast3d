@@ -522,6 +522,15 @@ def detail_asked(params: Mapping[str, Any] | None) -> str | None:
     return kind if isinstance(kind, str) and kind in projects.OMNITEXTURE_DETAILS[1:] else None
 
 
+def detail_here(params: Mapping[str, Any] | None) -> str | None:
+    """The kind of detail the pass after the job gives the prop: the one its settings ask for, where that kind's
+    network is on this PC (omnitexture_detail.available); else None."""
+    from . import omnitexture_detail            # (it imports this module)
+
+    kind = detail_asked(params)
+    return kind if kind and omnitexture_detail.available(kind) else None
+
+
 def detail_boldness(params: Mapping[str, Any] | None) -> float:
     """How freely the "detailed" kind redraws a prop's views: its settings' detail_boldness, 0 ..
     projects.OMNITEXTURE_BOLDEST (projects.OMNITEXTURE_BOLDNESS unless set)."""
@@ -1039,7 +1048,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         if len(asked.more) > 1 and not asked.from_model:        # (ahead: the first picture's request finds it made)
             asked.shared = line.ask({"cmd": "together", "pictures": [str(path) for _side, path in asked.more],
                                      "out": str(work / EXAMPLES_SHARED)})
-        if detail_asked(params):        # (apart: without it the pass's worker makes the plan itself)
+        if detail_here(params):         # (apart: without it the pass's worker makes the plan itself)
             line.ask({"cmd": "keep_plan", "out": str(work / PLAN)}, apart=True)     # (beside the model: kept_plan)
         # The worker beside Qwen-Image (the module doc): while a picture is drawn it makes that picture's mask
         # (which waits for its plan) and the next picture's inputs and mask, then puts the picture before onto

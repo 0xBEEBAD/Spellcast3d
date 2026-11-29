@@ -967,7 +967,7 @@ test('the side panel\'s "Render Masked" has the mask\'s words above it and "No F
   strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
   await settle();
   assert.deepEqual([again.textContent, above.hidden, facets.hidden], ['Render Masked', false, false]);
-  assert.match(above.textContent, /Anything to add\? \(optional\)/);
+  assert.match(above.textContent, /Explain: \(optional\)/);
   assert.deepEqual([sideField.getAttribute('rows'), facets.textContent], ['2', 'No Facets']);
   // "No Facets" off: the depth map as the model is.
   assert.equal(facets.getAttribute('aria-pressed'), 'false');
@@ -1008,6 +1008,7 @@ test('the side panel\'s "Render Masked" has the mask\'s words above it and "No F
 test('beside "OmniTex it again": the prop\'s Detail given to the texture the 3D stage made, Qwen-Image left out; none while Detail is Original', async () => {
   const p = prop(RESULT, [RESULT]);
   p.omnitexture.repaints = [];
+  p.omnitexture.settings.detail = 'original';
   const stage = await mount([p]);
   stage.release();
   const [row] = stage.host.byClass('ot-again');
@@ -1113,15 +1114,20 @@ test('"Render Masked" sends the view as it is at the press, wherever the mask wa
   OMNI.unmount();
 });
 
-test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detailed; what the hub cannot make is dimmed, and a result says what it was made with', async () => {
+test('the side panel\'s Detail is the project\'s: Detailed until another is picked, then every prop\'s; what the hub cannot make is dimmed, and a result says what it was made with', async () => {
   const p = prop(RESULT, [RESULT]);
   p.omnitexture.repaints = [];
-  const stage = await mount([p]);
+  const other = { ...prop(RESULT, [RESULT]), id: 'p_2', name: 'Crate' };
+  other.omnitexture.settings.chosen = false;
+  const stage = await mount([p, other]);
   const box = stage.host.byClass('ot-detail')[0];
   const buttons = () => box.all((e) => e.tagName === 'BUTTON');
   const picked = () => buttons().filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.textContent);
   assert.deepEqual(buttons().map((b) => b.textContent), ['Original', 'Upscaled(Better)', 'Detailed(Best)']);
-  assert.deepEqual(picked(), ['Original'], 'a prop that never said: as Qwen-Image paints it');
+  assert.deepEqual(picked(), ['Detailed(Best)'], 'a project that never said');
+  store.project.props[0].omnitexture.settings.detail = 'original';
+  stage.update();
+  assert.deepEqual(picked(), ['Original']);
   // The hub has not said which it can make: only Original. Then: the upscaler is here, the third kind is not.
   assert.deepEqual(buttons().map((b) => b.disabled), [false, true, true]);
   store.status.omnitexture_details = [{ kind: 'original', ready: true }, { kind: 'upscaled', ready: true }, { kind: 'detailed', ready: false }];
@@ -1130,7 +1136,12 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   assert.match(buttons()[2].title, /SeedVR2.*not on this PC yet: Spellcast3D downloads it at its next start\.$/s);
   assert.doesNotMatch(buttons()[1].title, /not on this PC/);
   buttons()[1].click();
-  assert.equal(store.project.props[0].omnitexture.settings.detail, 'upscaled');
+  assert.deepEqual(store.project.props.map((each) => each.omnitexture.settings.detail), ['upscaled', 'upscaled'],
+    'picked on one prop: every prop of the project has it');
+  await flushSettings();
+  assert.deepEqual([hub.calls.filter((call) => call.startsWith('PATCH')), hub.asked],
+    [['PATCH /api/projects/Props/props/p_1'], { omnitexture: { settings: { detail: 'upscaled' } } }],
+    'saved through the prop shown: the hub gives it to the others');
   stage.update();
   assert.deepEqual(picked(), ['Upscaled(Better)']);
   assert.equal(box.hidden, false);
@@ -1161,7 +1172,7 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   slider.fire('input');
   assert.equal(boldRow.textContent, 'Boldness50 %');
   slider.fire('change');
-  assert.equal(store.project.props[0].omnitexture.settings.detail_boldness, 0.5);
+  assert.deepEqual(store.project.props.map((each) => each.omnitexture.settings.detail_boldness), [0.5, 0.5]);
   stage.update();
   assert.equal(slider.value, 50);
   store.project.props[0].omnitexture.settings.detail_boldness = 1;     // (an older page's 100 %)
@@ -1172,10 +1183,10 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   assert.ok(general.textContent.startsWith('General Render SettingsUsed the next time props are painted'));
   assert.ok(general.byClass('ot-detail')[0] === box && general.byClass('ot-faster').length === 1);
   assert.doesNotMatch(general.textContent, /Ctrl\+Z/);
-  // A prop that is not chosen is not painted: nothing to set.
+  // There for a prop that is not chosen too: they are the project's.
   store.project.props[0].omnitexture.settings.chosen = false;
   stage.update();
-  assert.equal(box.hidden, true);
+  assert.deepEqual([box.hidden, general.hidden], [false, false]);
   await flushSettings();                             // (its saves land here, not in the test after it)
   OMNI.unmount();
 });
