@@ -94,11 +94,15 @@ def cfg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None
 
 @pytest.fixture
 def qwen_here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Qwen's folders in tmp_path: models/qwen-image, code/venvs (with qwen/sdcpp) and code/venvs/downloads."""
+    """Qwen's folders in tmp_path: models/qwen-image, code/venvs (with qwen/sdcpp) and code/venvs/downloads. SeedVR2's
+    runner is there (it is code, no pinned file: test_seedvr2s_runner_is_downloaded_with_qwen_images_files)."""
     monkeypatch.setattr(paths, "VENVS", tmp_path / "venvs")
     monkeypatch.setattr(paths, "QWEN_SDCPP", tmp_path / "venvs" / "qwen" / "sdcpp")
     monkeypatch.setattr(paths, "DOWNLOADS", tmp_path / "venvs" / "downloads")
     monkeypatch.setattr(components.Qwen, "models_dir", tmp_path / "models" / "qwen-image")
+    runner = tmp_path / "models" / "qwen-image" / models.SEEDVR2_CODE / models.SEEDVR2_CODE_LANDMARK
+    runner.parent.mkdir(parents=True)
+    runner.write_text("", encoding="utf-8")
     monkeypatch.setattr(models, "user_hf_caches", lambda: [])
     monkeypatch.setattr(models, "EXTRA_SOURCES", [])
     monkeypatch.delenv("SPELLCAST_MODELS_FROM", raising=False)
@@ -170,12 +174,12 @@ def test_the_model_size_follows_the_config_but_not_the_fingerprint(qwen_here: Pa
     # the Turbo's denoiser (the default model) and the shared files; never the full model's (an optional download)
     assert set(q.manifest) == {"qwen-image-2.1-turbo-Q4_K_M.gguf", models.QWEN_VAE, models.QWEN_TEXT_ENCODER,
                                models.QWEN_VISION, *models.ALBEDO_PINS, *models.DETAIL_PINS}
-    assert round(q.models_gb, 2) == 12.42
+    assert round(q.models_gb, 2) == 16.31                             # (SeedVR2's 3.9 GB: Omni-Texture's "Detailed")
     cfg(TEMPLATE.replace("quality = Q4_K_M", "quality = Q8_0"))
     assert "qwen-image-2.1-turbo-Q8_0.gguf" in q.manifest and "qwen-image-2.1-turbo-Q4_K_M.gguf" not in q.manifest
     assert not any(name in q.manifest for name in ("qwen-image-2.1-Q8_0.gguf", "qwen-image-2.1-Q4_K_M.gguf"))
     assert q.fingerprint() == before                                  # a new size: no new venv, only a new file
-    assert round(q.models_gb, 2) == 15.86 and q.size_gb > q.models_gb + 2
+    assert round(q.models_gb, 2) == 19.75 and q.size_gb > q.models_gb + 2
 
 
 def test_the_pinned_qwen_models_cover_every_size(tmp_path: Path) -> None:
@@ -186,12 +190,23 @@ def test_the_pinned_qwen_models_cover_every_size(tmp_path: Path) -> None:
         assert size > 600_000_000 and len(sha) == 64 and int(sha, 16) >= 0
     # Omni-Texture's upscaler (the detail pass) and the README that names its author and licence (CC BY 4.0)
     assert paths.MODELS_DETAIL == paths.MODELS_QWEN / "detail"
-    assert models.DETAIL_PINS == {
+    assert {rel: pin for rel, pin in models.DETAIL_PINS.items() if not rel.startswith("detail/seedvr2/")} == {
         "detail/2xLexicaRRDBNet_Sharp.safetensors": (
             33_478_206, "c3f31fc2acbd93cd42d339f92928709d366abe760bf09126ed1a5bb2505d1fd9"),
         "detail/README.md": (2_438, "abc0c6f1868b1cb6f75b8e6429af328eb0353f1d7c63fa024d99df8fe866e76a")}
     assert models.QWEN_SOURCES["detail/2xLexicaRRDBNet_Sharp.safetensors"] == (
         "Phips/2xLexicaRRDBNet_Sharp", "0bf13a6f0b36e82cc8fb2f3cb1c29811ffecc8fe", "2xLexicaRRDBNet_Sharp.safetensors")
+    # "Detailed": SeedVR2-3B's weights from numz/SeedVR2_comfyUI (HuggingFace's LFS ids), its runner's two wheels from
+    # PyPI (sha256 of the files there)
+    dit = "detail/seedvr2/seedvr2_ema_3b_fp8_e4m3fn.safetensors"
+    assert models.DETAIL_PINS[dit] == (3_391_544_696, "3bf1e43ebedd570e7e7a0b1b60d6a02e105978f505c8128a241cde99a8240cff")
+    assert models.QWEN_SOURCES[dit] == ("numz/SeedVR2_comfyUI", "09ced71023636e9bc8cdf9cdecfb2625d1e691e8",
+                                        "seedvr2_ema_3b_fp8_e4m3fn.safetensors")
+    assert models.qwen_url(dit) == models.hf_url(*models.QWEN_SOURCES[dit])
+    for wheel, (size, sha, url) in models.SEEDVR2_WHEELS.items():
+        assert models.DETAIL_PINS[wheel] == (size, sha) and wheel not in models.QWEN_SOURCES
+        assert models.qwen_url(wheel) == url and url.startswith("https://files.pythonhosted.org/")
+        assert url.endswith(wheel.rsplit("/", 1)[1])
     assert models.QWEN_DENOISERS["Q4_K_M"] == (4_199_565_024,
                                                "631d532e7ca71e8d90a87c71d3699761a812039d22e3370e87498d87754660fe")
     # the Turbo: unsloth/Qwen-Image-2.1-Turbo-GGUF @ 5d1f9f7 (HuggingFace's LFS ids), 96 bytes more in every size
@@ -211,7 +226,7 @@ def test_the_pinned_qwen_models_cover_every_size(tmp_path: Path) -> None:
     # every pin, both models in every size, for prepare_release.py check
     assert len(models.QWEN_PINS) == 2 * len(config.QUALITIES) + len(models.QWEN_SHARED_FILES) + \
         len(models.QWEN_TEXT_ENCODERS) - 1                  # the default text encoder is among the shared files
-    assert set(models.QWEN_PINS) == set(models.QWEN_SOURCES)
+    assert set(models.QWEN_PINS) == set(models.QWEN_SOURCES) | set(models.SEEDVR2_WHEELS)     # (the wheels: PyPI's)
     q = _qwen()
     assert q.model_url("qwen-image-2.1-Q3_K_M.gguf") == ("https://huggingface.co/unsloth/Qwen-Image-2.1-GGUF/resolve/"
                                                          "2c31ccd392b367a6637841a143813320a02dff55/"
@@ -978,6 +993,7 @@ def test_the_cuda_pins_are_pytorchs_dlls_on_this_pc() -> None:
 def test_a_dry_run_only_prints_what_would_happen(qwen_here: Path, cfg: Callable[[str], None],
                                                  monkeypatch: pytest.MonkeyPatch) -> None:
     cfg(TEMPLATE)
+    shutil.rmtree(qwen_here / "models")                 # (a fresh install: not even SeedVR2's runner is there)
     monkeypatch.setattr(models, "download_file", lambda *a: pytest.fail("downloaded"))
     ctx = _RecordingCtx(dry_run=True)
     q = _qwen()
@@ -1366,3 +1382,26 @@ def test_the_text_encoder_size_in_use_follows_the_rule_of_the_denoisers(tmp_path
     assert "Turbo qwen-image-2.1-turbo-Q4_K_M.gguf (not downloaded)" in models.qwen_files_words("Q4_K_M", folder=tmp_path)
     shared = models.qwen_shared_files("UD-Q6_K_XL", tmp_path)
     assert models.QWEN_TEXT_ENCODER not in shared and models.qwen_text_encoder("UD-Q6_K_XL")[0] in shared
+
+
+def test_seedvr2s_runner_is_downloaded_with_qwen_images_files(qwen_here: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runner of Omni-Texture's "Detailed" is code from GitHub, unpacked beside SeedVR2's weights: a missing one
+    is a missing file of Qwen-Image's, fetched after its models (as LATO.2's DINOv2 code is)."""
+    q = _qwen()
+    runner = q.models_dir / models.SEEDVR2_CODE
+    shutil.rmtree(runner)
+    assert components.SEEDVR2_RUNNER in q.missing_files()
+    got: list[Path] = []
+
+    def download(dst: Path, log: Any) -> None:
+        got.append(dst)
+        (dst / models.SEEDVR2_CODE_LANDMARK).parent.mkdir(parents=True)
+        (dst / models.SEEDVR2_CODE_LANDMARK).write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(models, "download_seedvr2_code", download)
+    monkeypatch.setattr(models, "download_file", lambda url, dst, size, sha, log: pytest.fail("no model is missing"))
+    monkeypatch.setattr(components.Qwen, "missing_files", lambda self: [] if got else [components.SEEDVR2_RUNNER])
+    q._download_models(_RecordingCtx())
+    assert got == [runner]
+    assert models.SEEDVR2_CODE_URL.endswith(f"{models.SEEDVR2_CODE_COMMIT}.zip") and models.SEEDVR2_CODE_TOP.endswith(
+        f"-{models.SEEDVR2_CODE_COMMIT}/")

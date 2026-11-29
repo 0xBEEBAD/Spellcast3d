@@ -31,6 +31,44 @@ def test_the_hub_and_the_program_agree_on_the_kinds_the_scale_and_the_file() -> 
     assert set(dw.KINDS) == set(omnitexture_detail.NETWORKS) and dw.SCALE == omnitexture.DETAIL_SCALE
     assert (dw.UPSCALER,) == omnitexture_detail.NETWORKS[dw.UPSCALED].files == (models.DETAIL_UPSCALER,)
     assert paths.MODELS_DETAIL / dw.UPSCALER == paths.MODELS_QWEN / next(iter(models.DETAIL_PINS))
+    # SeedVR2's files where the install puts them (install/models.py) and the hub looks for them
+    seedvr2 = f"{dw.SEEDVR2}/"
+    assert {f"{seedvr2}{dw.SEEDVR2_DIT}", f"{seedvr2}{dw.SEEDVR2_VAE}", *(seedvr2 + w for w in dw.SEEDVR2_WHEELS),
+            f"{seedvr2}{dw.SEEDVR2_RUNNER}/inference_cli.py"} == set(omnitexture_detail.NETWORKS[dw.DETAILED].files)
+    assert models.SEEDVR2_CODE == f"detail/{dw.SEEDVR2}/{dw.SEEDVR2_RUNNER}"
+
+
+def test_a_sheets_figures_are_found_from_its_depth_picture_each_with_room_around_it() -> None:
+    """The figures stand apart on the sheet: each one's crop holds its outline and FIGURE_AROUND beyond it (inside
+    the sheet), its sides whole multiples of FIGURE_STEP; a speck is none; the mask is the figure's alone."""
+    import numpy as np
+
+    outline = np.zeros((512, 640), bool)
+    outline[40:300, 30:200] = True              # a figure
+    outline[100:460, 380:620] = True            # another, reaching the right edge's room
+    outline[480:484, 10:14] = True              # a speck
+    found = dw.figures(outline)
+    assert len(found) == 2
+    for (left, top, right, bottom, mask), (y0, y1, x0, x1) in zip(found, ((40, 300, 30, 200), (100, 460, 380, 620))):
+        assert (right - left) % dw.FIGURE_STEP == 0 and (bottom - top) % dw.FIGURE_STEP == 0
+        assert left <= max(0, x0 - dw.FIGURE_AROUND) and right >= min(640, x1 + dw.FIGURE_AROUND)
+        assert top <= max(0, y0 - dw.FIGURE_AROUND) and bottom >= min(512, y1 + dw.FIGURE_AROUND)
+        assert 0 <= left and right <= 640 and 0 <= top and bottom <= 512 and mask.shape == (bottom - top, right - left)
+        assert mask[(y0 + y1) // 2 - top, (x0 + x1) // 2 - left] and mask.sum() < mask.size
+    assert not found[0][4][:, -1].any(), "the other figure is not in this one's mask"
+
+
+def test_the_detailed_kind_keeps_the_given_pictures_broad_tone() -> None:
+    """toned(): a picture redrawn a little brighter and tinted comes back in the given one's tone, made small again,
+    while what it drew sharper stays."""
+    torch.manual_seed(4)
+    small = torch.nn.functional.interpolate(torch.rand(1, 3, 12, 12), size=(64, 64), mode="bicubic").clamp(0, 1)
+    edges = (torch.rand(1, 3, 128, 128) > 0.97).float() * 0.3
+    fine = torch.nn.functional.interpolate(small, scale_factor=2, mode="bicubic") * 1.1 + 0.05 + edges
+    toned = dw.toned(small, fine)
+    again = lambda picture: torch.nn.functional.interpolate(picture, scale_factor=0.5, mode="area")     # noqa: E731
+    assert (again(fine) - small).mean().abs() > 0.05 and (again(toned) - small).mean().abs() < 0.01
+    assert (toned - fine).abs().max() < 0.2, "only the broad tone moves: the sharp marks stay"
 
 
 def test_the_network_reads_a_file_with_the_first_esrgans_layer_names(tmp_path: Path) -> None:

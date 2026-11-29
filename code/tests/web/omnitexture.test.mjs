@@ -1136,7 +1136,7 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   store.status.omnitexture_details = [{ kind: 'original', ready: true }, { kind: 'upscaled', ready: true }, { kind: 'detailed', ready: false }];
   stage.update();
   assert.deepEqual(buttons().map((b) => b.disabled), [false, false, true]);
-  assert.match(buttons()[2].title, /Not part of this Spellcast3D yet\.$/);
+  assert.match(buttons()[2].title, /SeedVR2.*not on this PC yet: Spellcast3D downloads it at its next start\.$/s);
   assert.doesNotMatch(buttons()[1].title, /not on this PC/);
   buttons()[1].click();
   assert.equal(store.project.props[0].omnitexture.settings.detail, 'upscaled');

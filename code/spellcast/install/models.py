@@ -191,15 +191,48 @@ ALBEDO_PINS: Manifest = {           # its files' paths in models/qwen-image
     f"{_ALBEDO}/arb_objaverse_credits.csv": (878_671, "f7df4f458fbd13e6de4b69c33ea2df4733c0707b8192724e231d83bc3d36517c"),
 }
 # Omni-Texture's detail pass (launchers/detail_worker.py), in models/qwen-image/detail (paths.MODELS_DETAIL): the
-# network that makes the painted pictures twice as large. 2xLexicaRRDBNet_Sharp by Philip Hofmann, CC BY 4.0 - its
-# README, which names him and the licence, comes with it.
+# networks that make the painted pictures twice as large.
+# - "upscaled": 2xLexicaRRDBNet_Sharp by Philip Hofmann, CC BY 4.0 - its README, which names him and the licence,
+#   comes with it.
 DETAIL_HF_REPO = "Phips/2xLexicaRRDBNet_Sharp"
 DETAIL_HF_REVISION = "0bf13a6f0b36e82cc8fb2f3cb1c29811ffecc8fe"
 DETAIL_UPSCALER = "2xLexicaRRDBNet_Sharp.safetensors"
 _DETAIL = paths.MODELS_DETAIL.relative_to(paths.MODELS_QWEN).as_posix()
+# - "detailed": SeedVR2-3B by ByteDance Seed (Apache-2.0), numz's fp8 copy of its weights and its VAE, in seedvr2/;
+#   the two pure-Python packages its runner needs as their wheels (imported from the files: nothing is installed),
+#   and the runner's code (SEEDVR2_CODE, below).
+SEEDVR2_HF_REPO = "numz/SeedVR2_comfyUI"
+SEEDVR2_HF_REVISION = "09ced71023636e9bc8cdf9cdecfb2625d1e691e8"
+_SEEDVR2 = f"{_DETAIL}/seedvr2"
+SEEDVR2_FILES: Manifest = {
+    f"{_SEEDVR2}/seedvr2_ema_3b_fp8_e4m3fn.safetensors": (
+        3_391_544_696, "3bf1e43ebedd570e7e7a0b1b60d6a02e105978f505c8128a241cde99a8240cff"),
+    f"{_SEEDVR2}/ema_vae_fp16.safetensors": (501_324_814, "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1"),
+}
+SEEDVR2_WHEELS: dict[str, tuple[int, str, str]] = {     # name -> (bytes, sha256, PyPI URL)
+    f"{_SEEDVR2}/omegaconf-2.4.0-py3-none-any.whl": (      # BSD-3-Clause
+        254_152, "f141a664c777582405e3cc6e0545ecc79429e79f844995b1a6e71c35946a025c",
+        "https://files.pythonhosted.org/packages/4f/bd/0d9f8247b0819385213d09564eda5c52d3673313c2414d51f72883ec24cd/"
+        "omegaconf-2.4.0-py3-none-any.whl"),
+    f"{_SEEDVR2}/rotary_embedding_torch-0.9.2-py3-none-any.whl": (     # MIT
+        17_530, "c57891f82e6d73981d46b08ea22e2944d217bc3b463612e336498c9f32d69d16",
+        "https://files.pythonhosted.org/packages/99/30/db962f3755fc0accdd164e3320e2116bd8d4c52b60ead7d65db3f1bfd3e6/"
+        "rotary_embedding_torch-0.9.2-py3-none-any.whl"),
+}
+# numz's ComfyUI-SeedVR2_VideoUpscaler (Apache-2.0) at this commit: its command-line runner is what detail_worker.py
+# calls (no ComfyUI). Unpacked into seedvr2/runner and checked file by file (tree_digest), as DINOv2's code is.
+SEEDVR2_CODE = f"{_SEEDVR2}/runner"
+SEEDVR2_CODE_COMMIT = "f7362118d67db1045f4374428a0f5c814c7d0b7a"
+SEEDVR2_CODE_URL = f"https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler/archive/{SEEDVR2_CODE_COMMIT}.zip"
+SEEDVR2_CODE_TOP = f"ComfyUI-SeedVR2_VideoUpscaler-{SEEDVR2_CODE_COMMIT}/"
+SEEDVR2_CODE_DIGEST = "052a7e962e340a47809b07b84fe9bd83e4088a97e395a4e17bdb285db787120d"
+SEEDVR2_CODE_BYTES = 5_991_140
+SEEDVR2_CODE_LANDMARK = "inference_cli.py"
 DETAIL_PINS: Manifest = {           # its files' paths in models/qwen-image
     f"{_DETAIL}/{DETAIL_UPSCALER}": (33_478_206, "c3f31fc2acbd93cd42d339f92928709d366abe760bf09126ed1a5bb2505d1fd9"),
     f"{_DETAIL}/README.md": (2_438, "abc0c6f1868b1cb6f75b8e6429af328eb0353f1d7c63fa024d99df8fe866e76a"),
+    **SEEDVR2_FILES,
+    **{rel: (size, sha) for rel, (size, sha, _url) in SEEDVR2_WHEELS.items()},
 }
 QWEN_SHARED_FILES: Manifest = {     # needed with every size (the text encoder's default size: qwen_shared_files)
     QWEN_VAE: (675_508_656, "71879ffd5321e6d10c3c87513e2b474b1252efa7f3dec2969214a9bf06a6dd5c"),
@@ -220,8 +253,18 @@ QWEN_SOURCES: dict[str, tuple[str, str, str]] = {
        for size in QWEN_TEXT_ENCODERS},
     QWEN_VISION: (*_QWEN_VL, "mmproj-F16.gguf"),
     **{rel: (ALBEDO_HF_REPO, ALBEDO_HF_REVISION, rel.removeprefix(f"{_ALBEDO}/")) for rel in ALBEDO_PINS},
-    **{rel: (DETAIL_HF_REPO, DETAIL_HF_REVISION, rel.removeprefix(f"{_DETAIL}/")) for rel in DETAIL_PINS},
+    **{rel: (DETAIL_HF_REPO, DETAIL_HF_REVISION, rel.removeprefix(f"{_DETAIL}/")) for rel in DETAIL_PINS
+       if not rel.startswith(f"{_SEEDVR2}/")},
+    **{rel: (SEEDVR2_HF_REPO, SEEDVR2_HF_REVISION, rel.removeprefix(f"{_SEEDVR2}/")) for rel in SEEDVR2_FILES},
 }
+
+
+def qwen_url(rel: str) -> str:
+    """Where Qwen-Image's file `rel` (of QWEN_PINS) is downloaded from: HuggingFace (QWEN_SOURCES), or PyPI for the
+    detail pass's wheels."""
+    if rel in SEEDVR2_WHEELS:
+        return SEEDVR2_WHEELS[rel][2]
+    return hf_url(*QWEN_SOURCES[rel])
 # Every pinned file of Qwen-Image 2.1, both models in every size: {its name here: (bytes, sha256)}
 # (prepare_release.py check compares them all with HuggingFace).
 QWEN_PINS: Manifest = {
@@ -1213,14 +1256,38 @@ def link_dinov2_code(src: Path, dst: Path, log: Log) -> bool:
 def download_dinov2_code(dst: Path, log: Log) -> None:
     """DINOv2's code at DINOV2_CODE_COMMIT from GitHub (a zip of about 3 MB), unpacked into dst and checked file
     by file. Raises OSError."""
+    download_code(DINOV2_CODE_URL, f"dinov2-{DINOV2_CODE_COMMIT}/", DINOV2_CODE_DIGEST, dst, "DINOv2's code", log)
+
+
+def seedvr2_code_ok(folder: Path) -> bool:
+    """SeedVR2's runner in `folder` is the pinned commit's: remembered from an earlier check, else checked now."""
+    if not (folder / SEEDVR2_CODE_LANDMARK).is_file():
+        return False
+    if is_recorded(folder, SEEDVR2_CODE_DIGEST):
+        return True
+    if tree_digest(folder) != SEEDVR2_CODE_DIGEST:
+        return False
+    record_verified(folder, SEEDVR2_CODE_DIGEST)
+    return True
+
+
+def download_seedvr2_code(dst: Path, log: Log) -> None:
+    """SeedVR2's runner at SEEDVR2_CODE_COMMIT from GitHub (a zip of about 5 MB), unpacked into dst and checked file
+    by file. Raises OSError."""
+    download_code(SEEDVR2_CODE_URL, SEEDVR2_CODE_TOP, SEEDVR2_CODE_DIGEST, dst, "SeedVR2's runner", log)
+
+
+def download_code(url: str, top: str, digest: str, dst: Path, what: str, log: Log) -> None:
+    """A GitHub archive of one commit (`url`; its files under the folder `top`), unpacked into dst and checked file by
+    file against `digest` (tree_digest: a GitHub archive's own bytes may change, its files do not). Raises OSError."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    archive = dst.with_name("dinov2-code.zip")
+    archive = dst.with_name(dst.name + ".zip")
     tmp = dst.with_name(dst.name + ".partial")
-    req = urllib.request.Request(DINOV2_CODE_URL, headers={"User-Agent": "spellcast3d-installer"})
+    req = urllib.request.Request(url, headers={"User-Agent": "spellcast3d-installer"})
     problem = ""
     for attempt in range(DOWNLOAD_ATTEMPTS):
         if attempt:
-            log(f"  DINOv2's code: {problem}; trying again ...")
+            log(f"  {what}: {problem}; trying again ...")
             time.sleep(min(30, 5 * attempt))
         try:
             with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp, open(archive, "wb") as f:
@@ -1230,10 +1297,9 @@ def download_dinov2_code(dst: Path, log: Log) -> None:
             problem = str(getattr(e, "reason", e)) or type(e).__name__
     else:
         archive.unlink(missing_ok=True)
-        raise OSError(f"DINOv2's code: {problem}")
+        raise OSError(f"{what}: {problem}")
     try:
         shutil.rmtree(tmp, ignore_errors=True)
-        top = f"dinov2-{DINOV2_CODE_COMMIT}/"
         with zipfile.ZipFile(archive) as z:
             for info in z.infolist():
                 name = info.filename.replace("\\", "/")
@@ -1243,10 +1309,10 @@ def download_dinov2_code(dst: Path, log: Log) -> None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with z.open(info) as zsrc, open(target, "wb") as out:
                     shutil.copyfileobj(zsrc, out)
-        if tree_digest(tmp) != DINOV2_CODE_DIGEST:
-            raise OSError("DINOv2's code: the download is not that commit's code")
+        if tree_digest(tmp) != digest:
+            raise OSError(f"{what}: the download is not that commit's code")
         _replace_folder(tmp, dst)
-        record_verified(dst, DINOV2_CODE_DIGEST)
+        record_verified(dst, digest)
     except (OSError, zipfile.BadZipFile) as e:
         shutil.rmtree(tmp, ignore_errors=True)
         raise OSError(str(e)) from e

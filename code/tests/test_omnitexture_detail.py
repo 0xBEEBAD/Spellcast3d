@@ -113,7 +113,7 @@ def test_a_job_takes_the_painted_props_that_ask_for_more_detail_through_the_pass
     assert [item.prop_id for item in omnitexture_detail.afterwards(
         [asks, original, unset, repaint, _item(tmp_path, "e", views=[]), _item(tmp_path, "f", stale=True),
          _item(tmp_path, "g", "detailed")])] == ["a", "g"]
-    assert projects.OMNITEXTURE_DETAILS[0] == "original" and set(omnitexture_detail.NETWORKS) < set(
+    assert projects.OMNITEXTURE_DETAILS[0] == "original" and set(omnitexture_detail.NETWORKS) == set(
         projects.OMNITEXTURE_DETAILS[1:])
     assert projects.check_omnitexture_settings({"detail": "upscaled"}) == {"detail": "upscaled"}
     with pytest.raises(projects.ProjectError, match="not a detail"):

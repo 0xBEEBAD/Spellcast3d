@@ -406,14 +406,18 @@
 	             Nothing is painted until you press "Omni-Texture the chosen": going on to Retopo
 	             or to Project textures never starts it, and a prop you ticked but did not paint
 	             keeps the colours it has.
-	             "Detail" on the right says how fine a prop's painted views lie on its model:
-	             "Original", as Qwen-Image paints them, or "Upscaled": once all the chosen props
-	             are painted, a sharpening network makes every painted view twice as large before
-	             it goes onto the model - crisper edges and finer grain, well under a minute more
-	             per prop. Qwen-Image leaves the graphics card for that and comes back after. It is
+	             "Detail" on the right says how fine a prop's painted views lie on its model, once
+	             all the chosen props are painted (Qwen-Image leaves the graphics card for it and
+	             comes back after):
+	             -  "Original": as Qwen-Image paints them;
+	             -  "Upscaled": a small sharpening network makes every painted view twice as large -
+	                crisper edges and finer grain, under a minute more per prop;
+	             -  "Detailed": SeedVR2 draws every painted view again at twice the size - clean
+	                edges, flat panels, real bevels where the painting was smeared. About 3 minutes
+	                more per prop on an RTX 3060, and about 4.5 GB of video memory.
+	             The larger views only pay off on a 4K texture (the 3D stage's "Texture size"). It is
 	             the prop's own choice and holds from the next time the prop is painted; Ctrl+Z
-	             then shows the prop as Qwen-Image painted it. (The third choice, "Detailed", is
-	             dimmed: it is not part of this Spellcast3D yet.)
+	             then shows the prop as Qwen-Image painted it, Ctrl+Y the larger one again.
 	             On the right, "Painted views" lists the pictures that went onto the model. Hover one
 	             to see its share alone; Alt + click it to see what Qwen-Image was given and what
 	             it answered; the x in its corner takes that picture off the model (Ctrl+Z brings it

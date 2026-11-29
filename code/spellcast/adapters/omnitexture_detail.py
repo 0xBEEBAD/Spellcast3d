@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import paths, projects
+from ..install import models
 from . import omnitexture
 from .base import RESTING, WAITING, WORKING, AfterContext, BatchItem, StageError
 
@@ -44,9 +45,18 @@ class Network:
     doing: str
 
 
+def _in_detail(names: Any) -> tuple[str, ...]:
+    """The install's names of files in models/qwen-image/detail (install/models.py), relative to that folder."""
+    detail = paths.MODELS_DETAIL.relative_to(paths.MODELS_QWEN).as_posix() + "/"
+    return tuple(name.removeprefix(detail) for name in names)
+
+
 # The kinds with a network, in the order a job takes them (each is loaded once).
 NETWORKS: dict[str, Network] = {
-    "upscaled": Network(files=("2xLexicaRRDBNet_Sharp.safetensors",), doing="Upscaling the painted views"),
+    "upscaled": Network(files=_in_detail([f"detail/{models.DETAIL_UPSCALER}"]), doing="Upscaling the painted views"),
+    "detailed": Network(files=_in_detail([*models.SEEDVR2_FILES, *models.SEEDVR2_WHEELS,
+                                          f"{models.SEEDVR2_CODE}/{models.SEEDVR2_CODE_LANDMARK}"]),
+                        doing="Drawing the painted views in detail"),
 }
 LENT = "making Omni-Texture's painted views larger"     # what the card is busy with (ProcessManager.lend_card)
 COMPOSING = "Putting the larger views onto the model…"
@@ -185,7 +195,8 @@ async def _enlarge(ctx: AfterContext, worker: DetailWorker, item: BatchItem, kin
         ctx.update(item.prop_id, WORKING, ENLARGE_SHARE * n / len(pictures), f"{network.doing}{count}…")
         made = picture.with_name(f"{kind}.tmp.png")
         try:
-            await asyncio.to_thread(worker.call, {"cmd": "enlarge", "picture": str(picture), "out": str(made)})
+            await asyncio.to_thread(worker.call, {"cmd": "enlarge", "picture": str(picture), "out": str(made),
+                                                  "depth": str(picture.with_name("1-render.png"))})
             os.replace(made, picture.with_name(f"{kind}.png"))
         finally:
             made.unlink(missing_ok=True)

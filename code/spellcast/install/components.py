@@ -1748,6 +1748,9 @@ class Triflow(_RetopoTool):
                                f"Spellcast3D again to retry. {LOG_HINT}")
 
 
+SEEDVR2_RUNNER = "SeedVR2's runner"     # (what a missing runner is called among the missing files)
+
+
 class Qwen(_PinnedModels):
     """Qwen-Image 2.1, the default image generator: no PyTorch. A small venv for its launcher (fastapi, uvicorn,
     pillow: requirements-qwen.txt), Spellcast3D's own pinned build of stable-diffusion.cpp with NVIDIA's CUDA DLLs
@@ -1820,7 +1823,17 @@ class Qwen(_PinnedModels):
         return gpu.qwen_supported(gpu_info)
 
     def missing_files(self) -> list[str]:
-        return super().missing_files() + sdcpp.missing()
+        runner = self.models_dir / models.SEEDVR2_CODE / models.SEEDVR2_CODE_LANDMARK
+        return super().missing_files() + sdcpp.missing() + ([] if runner.is_file() else [SEEDVR2_RUNNER])
+
+    def _download_models(self, ctx: Ctx) -> None:
+        """Its files, then SeedVR2's runner (Omni-Texture's "Detailed"), checked file by file, as LATO.2's DINOv2
+        code is."""
+        super()._download_models(ctx)
+        code = self.models_dir / models.SEEDVR2_CODE
+        if not (code / models.SEEDVR2_CODE_LANDMARK).is_file():
+            ctx.out.line(f"Downloading {SEEDVR2_RUNNER} (about {models.SEEDVR2_CODE_BYTES / 1e6:.0f} MB) from GitHub ...")
+            models.download_seedvr2_code(code, ctx.out.line)
 
     def download_hosts(self) -> set[str]:
         hosts = super().download_hosts()
@@ -1829,7 +1842,7 @@ class Qwen(_PinnedModels):
         return hosts | ({"github.com"} if runtime or cuda else set())
 
     def model_url(self, rel: str) -> str:
-        return models.hf_url(*models.QWEN_SOURCES[rel])
+        return models.qwen_url(rel)
 
     def model_sources(self) -> list[tuple]:
         """Folders laid out like ours (--models-from: another Spellcast3D's models\\qwen-image), then the artist's

@@ -133,6 +133,12 @@ SPELLCAST3D ITSELF
 	   CC BY 4.0 - free also for commercial use, with credit to its author. Downloaded the
 	   same way from huggingface.co/Phips/2xLexicaRRDBNet_Sharp into models\qwen-image\detail,
 	   with its README, which names the author and the licence.
+	-  SeedVR2-3B by ByteDance Seed (the image model behind Omni-Texture's "Detailed": it draws
+	   the painted views again at twice the size), Apache-2.0 - free also for commercial use.
+	   numz's copy of its weights from huggingface.co/numz/SeedVR2_comfyUI (Apache-2.0), run
+	   by numz's SeedVR2 runner (github.com/numz/ComfyUI-SeedVR2_VideoUpscaler, Apache-2.0)
+	   with omegaconf (BSD-3-Clause) and rotary-embedding-torch (MIT); all downloaded into
+	   models\qwen-image\detail\seedvr2.
 	-  Qwen3-VL-8B-Instruct by Qwen (the text encoder: it reads your words and your example
 	   pictures), Apache-2.0 - free also for commercial use. Downloaded the same way from
 	   huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF (Apache-2.0), with its vision part -

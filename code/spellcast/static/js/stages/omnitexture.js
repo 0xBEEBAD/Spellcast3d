@@ -72,12 +72,12 @@ const DETAILS = [
   },
   {
     value: 'detailed', name: 'Detailed', note: '(Best)',
-    title: 'Once the props are painted, a second image model draws every painted view again at twice the size, '
-      + 'adding detail of its own, before it goes onto the model. The slowest.',
+    title: 'Once the props are painted, a second image model (SeedVR2) draws every painted view again at twice the '
+      + 'size - clean edges, flat panels, real bevels - before it goes onto the model. About 2 to 3 minutes more '
+      + 'per prop.',
   },
 ];
 const DETAIL_HINT = 'For this prop, from the next time it is painted. Ctrl+Z shows it as Qwen-Image painted it.';
-const DETAIL_ABSENT = 'Not part of this Spellcast3D yet.';
 const DETAIL_COMING = 'Its network is not on this PC yet: Spellcast3D downloads it at its next start.';
 const WHAT = 'Qwen-Image 2.1 paints the 3D model from a few sides and the pictures are projected back onto it: a new, sharper '
   + 'colour texture. The shape stays the same, and Project bakes these colours.';
@@ -697,7 +697,7 @@ function buildProp(prop) {
       const kind = Array.isArray(known) ? known.find((k) => k?.kind === value) : null;
       const ready = value === 'original' || kind?.ready === true;
       button.disabled = !ready && value !== asked;
-      button.title = ready ? title : `${title} ${value === 'upscaled' ? DETAIL_COMING : DETAIL_ABSENT}`;
+      button.title = ready ? title : `${title} ${DETAIL_COMING}`;
     }
   }
   const sidePanel = h('div', { class: 'sv-side' },
