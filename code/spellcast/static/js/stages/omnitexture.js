@@ -649,7 +649,7 @@ function buildProp(prop) {
       sync(cur());
     },
   }, icon('sparkles'), againWords);
-  // As "Render Masked", the mask's words above it and "No Facets" on its left: the box beside the mask's, again.
+  // As "Render Masked", the mask's words above it and "No Facets" on its left (maskbar.js `side`).
   const againRow = h('div', { class: 'ot-again' }, mask.side.facets, againBtn);
   function syncAgain() {
     const masking = mask.masking();

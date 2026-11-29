@@ -20,7 +20,7 @@
 //   overlay: the stage's own tool, which paints the model's overlay (paint3d.js: one colour over the base colour, on
 //     the page only, never saved): {button (its node at the column's foot: a click takes it up or puts it down; it is
 //     ringed ("on") while up), colour ('#rrggbb'), hint (the first of the two lines while it is up: the second names
-//     the keys, as for every tool), up() / down() (it was taken up / put down), stroke() (a stroke of it begins),
+//     the keys, as for every tool), up() / down() (it was taken up / put down),
 //     wipe (what the x beside the button does, in words: its tooltip), lost (words added to what the artist is told
 //     when the graphics card is reset: the overlay went with it)}.
 //   foot: a node of the stage's own at the very foot of the tools' column, under its tool (Omni-Texture's lens).
@@ -456,10 +456,7 @@ export function createPaintBar(options = {}) {
       bySize: () => brush.bySize,
       byFade: () => brush.byFade,
       pressure: (e) => pressure.read(e),
-      strokeStart: () => {
-        pressure.start();
-        if (toolUp() === OVERLAY) overlay.stroke?.();
-      },
+      strokeStart: () => pressure.start(),
       strokeEnd: () => pressure.end(),
       changed,
       source: () => sync(),

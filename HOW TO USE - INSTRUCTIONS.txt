@@ -436,10 +436,11 @@
 	             right buttons, the wheel), but what you see when you press Render is what is sent:
 	             seen from another side than you painted it from, the mask may no longer cover all
 	             it covered, and Qwen-Image then sees what you meant to hide. Once
-	             something is masked, a box beside it - in the empty room next to the model - asks
-	             whether you have anything to add: type it if you like ("a smooth armour plate with a
-	             few scratches"; Qwen-Image is told it after "remove the magenta-masked blob."), then
-	             press its "Render Masked" or Enter: Qwen-Image repaints what you masked as you see it
+	             something is masked, the button at the bottom of the right panel reads "Render
+	             Masked", and a field above it asks whether you have anything to add: type it if you
+	             like ("a smooth armour plate with a few scratches"; Qwen-Image hears it along with
+	             the request to make the masked part again), then press "Render Masked" or Enter:
+	             Qwen-Image repaints what you masked as you see it
 	             at that moment, the marker is put down, and the view stays where it is when the
 	             result arrives. "No Facets", left of that button, blurs the depth picture Qwen-Image
 	             is shown until the model's flat faces and hard creases are gone from it, so it paints
@@ -454,10 +455,9 @@
 	             you masked (and a few pixels around it) is drawn anew: everywhere else the
 	             drawing is held to your view, so the result is your view with that part restored.
 	             It goes onto the model just as Qwen-Image painted it: unlike the stage's own views,
-	             no lighting is taken off it. While something is masked, the button at the bottom
-	             of the right panel reads "Render Masked" as well, so it cannot start a whole new
-	             Omni-Texture by mistake; with the marker put down (the box goes with it), that
-	             button renders the mask as you see it then, with the words you typed.
+	             no lighting is taken off it. While something is masked, that button cannot start
+	             a whole new Omni-Texture by mistake; with the marker put down it still renders the
+	             mask as you see it then, with the words you typed.
 	             A part that turns away from you - the cheeks of a face seen from the front - can be
 	             brought into sight with "Inverse perspective", the button under the mask marker. It
 	             bends the view round the model: what is farther shows larger, and the sides turn

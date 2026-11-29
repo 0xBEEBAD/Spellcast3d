@@ -90,17 +90,12 @@
 /* Omni-Texture's mask marker (stages/maskbar.js), at the column's foot: a tool like the ones above it, its icon a
    marked-out patch (a magenta disc read as one more colour to paint with).
    While the marker is up: black over the viewport outside its largest centred square, the picture "Render Masked"
-   sends. Under the tools and the buttons, over the model; it takes no pointer but for the box on it, which asks
-   for words about the mask (the Images stage's Smart Mask box: .mk-ask) and holds "Render Masked", once something
-   is masked - beside the mask, where maskbar.js askPlace finds room. */
+   sends. Under the tools and the buttons, over the model; it takes no pointer. */
 .mk-cover {
   position: absolute; inset: 0; z-index: 2; overflow: hidden; container-type: size; display: grid; place-items: center;
   pointer-events: none; border-radius: inherit;
 }
 .mk-square { width: min(100cqw, 100cqh); aspect-ratio: 1; box-shadow: 0 0 0 100vmax #000; }
-.mk-ask.ot-ask { transform: none; }
-.ot-ask > .mk-ask-input { width: 270px; }
-.ot-ask > .mk-ask-row { justify-content: flex-end; }
 /* Under the mask marker, Omni-Texture's "Inverse perspective": lit while it is on (no ring: that is the tool that is
    up), and to its left then, on a glass of its own, the slider that says how far the view is bent. */
 .mk-bend[aria-pressed="true"] { color: var(--text); background: var(--accent-soft); box-shadow: inset 0 0 0 1px rgba(139, 125, 255, 0.55); }
@@ -117,7 +112,8 @@
 /* The panel's Detail (Original | Upscaled | Detailed, each with its word under it: the Images stage's .sv-model). */
 .ot-detail { margin-top: 16px; }
 .ot-detail[hidden] { display: none; }
-/* The panel's foot as "Render Masked": the mask's words above it, "No Facets" on its left (maskbar.js side). */
+/* The panel's foot as "Render Masked": the mask's words above it (their label and field as the Images stage's
+   Smart Mask box has them: .mk-ask-label, .mk-ask-input), "No Facets" on its left (maskbar.js side). */
 .ot-mask-words { display: flex; flex-direction: column; gap: 6px; }
 .ot-mask-words[hidden] { display: none; }
 .ot-mask-words > .mk-ask-input { width: 100%; height: auto; resize: none; }
@@ -126,8 +122,6 @@
 .ot-again > .sv-wide { flex: 1; width: auto; min-width: 0; }
 .ot-facets { flex-shrink: 0; color: var(--text-2); }
 .ot-facets[aria-pressed="true"] { color: var(--text); background: var(--accent-soft); border-color: rgba(139, 125, 255, 0.55); }
-.mk-render { white-space: nowrap; }
-.mk-render .mk-glyph { display: inline-flex; }
 .pt-tool:disabled { opacity: 0.5; cursor: progress; transform: none; }
 .pt-size::-webkit-slider-thumb { width: 14px; height: 14px; margin-top: -4px; }
 .pt-flag {

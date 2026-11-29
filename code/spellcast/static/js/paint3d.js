@@ -203,19 +203,6 @@ varying vec2 vUv;
 varying float vDepth;
 void main() { gl_FragColor = vec4( vUv, vDepth, fwidth( vDepth ) ); }`;
 
-// The model as the camera sees it, small (Session.sight): green where it is, red as far as the overlay covers it
-// (Omni-Texture's box for the mask's words goes beside the mask, off the model: stages/maskbar.js).
-const SIGHT_VERTEX = `
-varying vec2 vUv;
-void main() {
-	vUv = uv;
-	gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-}`;
-const SIGHT_FRAGMENT = `
-uniform sampler2D overlay;
-varying vec2 vUv;
-void main() { gl_FragColor = vec4( texture( overlay, vUv ).r, 1.0, 0.0, 1.0 ); }`;
-
 // One dab of the stroke's mask: a disc, antialiased, its opacity the pen's (kept as the largest per pixel).
 const DAB_VERTEX = `
 attribute vec4 dab;
@@ -486,7 +473,6 @@ class Session {
       depthWrite: false, blending: THREE.NoBlending,
     });
     this.snapMaterials = new Map();
-    this.sightTarget = this.sightScene = this.sightMaterials = null;   // (sight: made on first use)
     this.paintScene = new THREE.Scene();      // the gutter first, then the islands over it: one pass, one mip update
     this.exactScene = new THREE.Scene();      // the islands alone, for their mask
     this.snapScene = new THREE.Scene();
@@ -932,54 +918,6 @@ class Session {
     return { width: size, height: size, data };
   }
 
-  /**
-   * The model as the camera sees it now, `width` x `height` pixels (the viewport's shape) -> {width, height, model,
-   * cover}: a byte per pixel each, rows from the top - 1 where the model is, and how far the overlay covers it there
-   * (0 .. 255; 0 without an overlay). Refused as readAll is.
-   */
-  async sight(width, height) {
-    if (!this.intact()) throw lostError();
-    if (this.sightTarget?.width !== width || this.sightTarget?.height !== height) {
-      this.sightTarget?.dispose();
-      this.sightTarget = target(width, height, { depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-    }
-    if (!this.sightScene) {
-      this.sightScene = new THREE.Scene();
-      const materials = new Map();
-      for (const { mesh, own } of this.parts) {
-        if (!materials.has(own.side)) {
-          materials.set(own.side, new THREE.ShaderMaterial({
-            uniforms: { overlay: { value: null } }, vertexShader: SIGHT_VERTEX, fragmentShader: SIGHT_FRAGMENT, side: own.side,
-          }));
-        }
-        this.sightScene.add(follower(mesh.geometry, materials.get(own.side), mesh));
-      }
-      this.sightMaterials = [...materials.values()];
-    }
-    for (const m of this.sightMaterials) m.uniforms.overlay.value = this.overlay?.texture || null;
-    this.pivot.updateWorldMatrix(true, true);
-    follow(this.sightScene);
-    this.pass(this.sightTarget, this.sightScene, true);
-    const rgba = new Uint8Array(width * height * 4);
-    const losses = this.losses;
-    const release = this.hold();
-    try {
-      await this.renderer.readRenderTargetPixelsAsync(this.sightTarget, 0, 0, width, height, rgba);
-    } finally {
-      release();
-    }
-    if (this.losses !== losses || !this.intact()) throw lostError();
-    const model = new Uint8Array(width * height);
-    const cover = new Uint8Array(width * height);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0, from = (height - 1 - y) * width, to = y * width; x < width; x++) {   // (GL's rows from the bottom)
-        model[to + x] = rgba[(from + x) * 4 + 1] ? 1 : 0;
-        cover[to + x] = rgba[(from + x) * 4];
-      }
-    }
-    return { width, height, model, cover };
-  }
-
   /** All of a layer's target as RGBA8 in the PNG's row order (readAll). */
   async readWhole(rt) {
     if (!this.intact()) throw lostError();
@@ -1034,13 +972,12 @@ class Session {
     this.canvas.removeEventListener('webglcontextlost', this.onLost);
     this.canvas.removeEventListener('webglcontextrestored', this.onRestored);
     this.stored = null;
-    for (const rt of [this.paint, this.before, this.islands, this.overlay, this.shown, this.sightTarget]) rt?.dispose();
+    for (const rt of [this.paint, this.before, this.islands, this.overlay, this.shown]) rt?.dispose();
     for (const list of Object.values(this.materials)) list.forEach((m) => m.dispose());
     this.compositeMaterial?.dispose();
     this.strokeComposite?.dispose();
     this.islandMaterial.dispose();
     this.snapMaterials.forEach((m) => m.dispose());
-    this.sightMaterials?.forEach((m) => m.dispose());
     for (const { islands, inside, around } of this.corners) for (const geometry of [islands, inside, around]) geometry.dispose();
     this.quad.geometry.dispose();
   }

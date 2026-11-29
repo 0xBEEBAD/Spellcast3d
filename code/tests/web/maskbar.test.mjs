@@ -21,7 +21,7 @@ globalThis.document ??= { addEventListener() {}, removeEventListener() {} };
 const THREE = await import('three');
 const { LensCamera } = await import(new URL('js/viewer3d.js', STATIC));
 const {
-  askPlace, cameraOf, compactMask, maskOf, perspectiveOf, saveHandPaint, squareShare, stepsAround,
+  cameraOf, compactMask, maskOf, perspectiveOf, saveHandPaint, squareShare, stepsAround,
 } = await import(new URL('js/stages/maskbar.js', STATIC));
 
 const near = (a, b) => Math.abs(a - b) < 1e-12;
@@ -102,56 +102,4 @@ test('hand paint is saved as its patch into the step painted, and nothing is sen
   const patch = new Uint8Array(16).fill(255, 0, 4);
   assert.deepEqual(await saveHandPaint(step, { width: 2, height: 2, data: new Uint8Array(16), patch }), { id: 'p_1' });
   assert.deepEqual(sent, [['/api/projects/Demo/props/p_1/omnitexture/paint?glb=omnitexture%2Fot_001%2Fretouch_002%2Fomnitexture.glb&width=2&height=2', 'PUT', patch]]);
-});
-
-/**
- * A viewport 800 x 600 seen as 40 x 30 pixels of 20 (paint3d.js Session.sight's shape): the model where `body` says
- * ([x0, y0, x1, y1] in its pixels, the end left out), masked where `masked` says.
- */
-function sightOf(body, masked) {
-  const sight = { width: 40, height: 30, model: new Uint8Array(1200), cover: new Uint8Array(1200) };
-  const fill = (array, [x0, y0, x1, y1], value) => {
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) array[y * 40 + x] = value;
-  };
-  if (body) fill(sight.model, body, 1);
-  if (masked) fill(sight.cover, masked, 255);
-  return sight;
-}
-const VIEW = { w: 800, h: 600 };
-const BOX = { w: 200, h: 80 };
-/** The rect a placed box takes. */
-const boxAt = ({ x, y }) => ({ x0: x, y0: y, x1: x + BOX.w, y1: y + BOX.h });
-
-test('the box for the mask\'s words goes beside the mask, in the room the model leaves, as near the mask as there is room', () => {
-  // A figure 300 .. 500 px across, masked at 320 .. 400 x 280 .. 360: the box goes to its left, 16 px off it.
-  const figure = [15, 2, 25, 28];
-  const at = askPlace(sightOf(figure, [16, 14, 20, 18]), VIEW, BOX);
-  const r = boxAt(at);
-  assert.ok(r.x1 <= 300 - 16, `left of the figure: ${JSON.stringify(r)}`);
-  assert.ok(r.x1 > 300 - 16 - 20, 'as near it as it can be');
-  assert.ok(r.y0 < 360 && r.y1 > 280, 'beside the mask, at its height');
-  // Masked on the figure's right: the box goes to its right.
-  assert.ok(askPlace(sightOf(figure, [21, 14, 25, 18]), VIEW, BOX).x >= 500 + 16);
-  // A button where the box would go (the viewport's own): it keeps clear of it, to the figure's other side.
-  const button = { x0: 0, y0: 200, x1: 300, y1: 440 };
-  const clear = boxAt(askPlace(sightOf(figure, [16, 14, 20, 18]), VIEW, BOX, { clear: [button] }));
-  assert.ok(clear.x0 >= 500 + 16 || clear.y1 <= 200 - 16 || clear.y0 >= 440 + 16, JSON.stringify(clear));
-});
-
-test('what the black cover hides is room; where the model leaves none the box covers as little of it as can be, never the mask', () => {
-  // The model fills the viewport but its sides are under the black cover (only 250 .. 550 is seen).
-  const everywhere = [0, 0, 40, 30];
-  const mask = [18, 13, 22, 17];
-  const r = boxAt(askPlace(sightOf(everywhere, mask), VIEW, BOX, { square: { x0: 250, y0: 0, x1: 550, y1: 600 } }));
-  assert.ok(r.x1 <= 250 - 16 || r.x0 >= 550 + 16, `on the black: ${JSON.stringify(r)}`);
-  // Seen whole, it covers the model somewhere - not the mask.
-  const masked = { x0: 360, y0: 260, x1: 440, y1: 340 };
-  const on = boxAt(askPlace(sightOf(everywhere, mask), VIEW, BOX));
-  assert.ok(on.x1 + 16 <= masked.x0 || on.x0 - 16 >= masked.x1 || on.y1 + 16 <= masked.y0 || on.y0 - 16 >= masked.y1);
-  // ... and a button rather not: with one over the whole left half, the box goes right, still off the mask.
-  const right = boxAt(askPlace(sightOf(everywhere, mask), VIEW, BOX, { clear: [{ x0: 0, y0: 0, x1: 400, y1: 600 }] }));
-  assert.ok(right.x0 >= 400 + 16 && (right.y1 + 16 <= masked.y0 || right.y0 - 16 >= masked.y1 || right.x0 - 16 >= masked.x1),
-    JSON.stringify(right));
-  // Nothing masked in sight: no box.
-  assert.equal(askPlace(sightOf(everywhere, null), VIEW, BOX), null);
 });
