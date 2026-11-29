@@ -146,7 +146,7 @@ function buildProp(prop) {
   let framed = false;
   async function renderMedia(p) {
     const t = target(p);
-    const stale = side === 'low' && !!t.baked && !bakeFresh(p);
+    const stale = side === 'low' && !!t.baked && !bakeFresh(p) && !retopoSkipped(p);
     pane.badges(
       t.note ? h('span', { class: 'chip' }, icon('info'), t.note) : null,
       stale ? h('span', { class: 'chip warn', title: 'The 3D model, its Omni-Texture or the clean mesh changed after this bake. Bake again to update the textures.' },
@@ -400,7 +400,7 @@ export default {
   title: 'Projection',
   ctaLabel: 'Export all',
   ctaIcon: 'folder',
-  ctaHover: 'Saves every prop’s finished model, each prop in its own folder, and opens the project folder, ready to drag into your game engine.',
+  ctaHover: 'Saves every prop’s finished model, each prop in its own folder of the project’s exports folder, ready to drag into your game engine.',
   plus: null,
 
   mount(el, c) {

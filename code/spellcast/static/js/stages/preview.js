@@ -42,13 +42,14 @@ export const rememberWireframe = (stage, on) => { wireChoice[stage] = !!on; };
  * switch). onView(mode): the artist picked a map view. maps: false leaves the map buttons out (the model
  * is shown in the view show() asks for); the Wireframe toggle (maps.offerWireframe) still shows under it,
  * alone, for every model, so the view keeps its size whatever the model has. wideLights: the lights of "All" reach
- * further (Retopo's bare clay: viewer3d.js ORBIT_REACH_WIDE). placing ({stage, get, set, start}: placebar.js): the
+ * further (Retopo's bare clay: viewer3d.js ORBIT_REACH_WIDE). groundLights: "All" is lit by two lights shining down
+ * at the model from above that hold still (Export, where it is stood on the floor). placing ({stage, get, set, start}: placebar.js): the
  * model is shown where the prop stands in its saved files, with the Move / Rotate bar on the view's left edge.
  * Returns {el, stage (the dark area, for layers of the view on top), maps, show(), message(), badges(),
  * destroy()}.
  */
 export function modelPane({
-  tools = [], onView, maps: withMaps = true, discord = false, wideLights = false, placing = null,
+  tools = [], onView, maps: withMaps = true, discord = false, wideLights = false, groundLights = false, placing = null,
 } = {}) {
   const host = h('div', { class: 'sv-viewer-host' });
   const bar = progressBar(null);
@@ -121,6 +122,7 @@ export function modelPane({
         if (destroyed || mine !== token) return false;
         viewer.attach(host, stage);
         viewer.setLightReach(wideLights ? three.ORBIT_REACH_WIDE : undefined);
+        viewer.setGroundLights(groundLights);
         const ok = await viewer.show(url, kind, {
           onProgress: (f) => bar.set(f), extraMaps, keepView, placement: placing ? placing.get() : null,
         });

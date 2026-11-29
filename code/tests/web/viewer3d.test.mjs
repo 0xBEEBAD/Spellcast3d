@@ -182,7 +182,7 @@ const { viewer } = await import(new URL('js/viewer3d.js', STATIC));
 function rig(urls) {
   Object.assign(viewer, {
     renderer: {}, root: new THREE.Group(), orbit: new OrbitLights(new THREE.Scene()), current: null, place: null,
-    scene: { userData: { key: {}, rim: {}, ambient: {} } },
+    scene: { userData: { key: {}, rim: {}, ground: [{}, {}], ambient: {} } },
     camera: new THREE.PerspectiveCamera(32, 1, 0.01, 1000),
     controls: { target: new THREE.Vector3(), enabled: true, update() {} },
   });
@@ -330,4 +330,22 @@ test('the painter reads the camera through its lens: a pointer\'s line of sight,
     assert.ok(close(deep(origin.addScaledVector(direction, far)), camera.lens().far), perspective);
   }
   assert.ok(camera.lens().far < 10, 'the inverse lens sees less deep than the camera\'s far plane');
+});
+
+test('"All" in Export is lit by two lights shining down that hold still; elsewhere by the lights going round', () => {
+  const lights = { key: {}, rim: {}, ground: [{}, {}], ambient: {} };
+  const shown = [];
+  const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), {
+    scene: { userData: lights }, orbit: { light: (on) => shown.push(on) }, grounded: false, lit: false,
+  });
+  v.orbitLight(true);
+  assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.map((l) => l.intensity), lights.key.intensity], [true, true, [0, 0], 0]);
+  v.setGroundLights(true);
+  assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.every((l) => l.intensity > 0), lights.key.intensity], [false, false, true, 0],
+    'the same view, now under the lights from above');
+  v.orbitLight(false);
+  assert.deepEqual([lights.ground.map((l) => l.intensity), lights.key.intensity > 0], [[0, 0], true], 'a map view: the studio');
+  v.orbitLight(true);
+  v.setGroundLights(false);
+  assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.map((l) => l.intensity)], [true, true, [0, 0]]);
 });

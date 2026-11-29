@@ -456,6 +456,8 @@ class Viewer {
     this.dirty = true;
     this.paintHook = null; // paint3d.js while a brush is up: it takes the presses it paints with
     this.orbiting = false; // a model's "all" view is on screen: OrbitLights light it (orbitLight)
+    this.lit = false;      // a model's "all" view is on screen (orbitLight's `on`), lit by OrbitLights or GROUND_LIGHTS
+    this.grounded = false; // ... the latter (setGroundLights)
     this.holdLight = false;   // those lights hold still (a brush is up)
     this.place = null;     // where the model last on screen stood (show's keepView)
     this.lightsAt = 0;     // when the lights of "all" last moved on (ms)
@@ -580,14 +582,28 @@ class Viewer {
    * Lights are darkened, never taken out, so every view has the same lights and a switch compiles no shaders.
    */
   orbitLight(on) {
-    const { key, rim, ambient } = this.scene.userData;
-    this.orbiting = on;
-    this.orbit.light(on);
+    const { key, rim, ambient, ground } = this.scene.userData;
+    this.lit = on;
+    const moving = on && !this.grounded;
+    this.orbiting = moving;
+    this.orbit.light(moving);
     key.intensity = on ? 0 : KEY_LIGHT.intensity;
     rim.intensity = on ? 0 : RIM_LIGHT.intensity;
-    ambient.intensity = on ? AMBIENT * ORBIT_AMBIENCE : AMBIENT;
-    this.scene.environmentIntensity = on ? ORBIT_AMBIENCE : 1;
+    ground.forEach((light, i) => { light.intensity = on && this.grounded ? GROUND_LIGHTS[i].intensity : 0; });
+    ambient.intensity = moving ? AMBIENT * ORBIT_AMBIENCE : AMBIENT;
+    this.scene.environmentIntensity = moving ? ORBIT_AMBIENCE : 1;
     this.dirty = true;
+  }
+
+  /**
+   * "All" lit by GROUND_LIGHTS - two lights shining down at the model from above, holding still - instead of the
+   * lights going round it (Export: the artist stands the model on the floor, and moving light would move its shading
+   * as they do).
+   */
+  setGroundLights(on) {
+    if (this.grounded === !!on) return;
+    this.grounded = !!on;
+    this.orbitLight(this.lit);
   }
 
   /** How far the lights of "all" reach, in model radii (ORBIT_REACH_WIDE for Retopo; none given: the usual). */
@@ -1020,6 +1036,12 @@ function makeRenderer(options = {}) {
 // The studio's lights, from where they shine: a warm key from the front right above, a cool rim from behind.
 const KEY_LIGHT = { color: 0xfff4e8, intensity: 1.4, from: [3, 5, 4] };
 const RIM_LIGHT = { color: 0xc8d4ff, intensity: 0.9, from: [-4, 2.5, -4] };
+// "All" in Export (setGroundLights): two lights shining down at the model at about 50 degrees, from its front left
+// and its back right, so every side has light from above and none from below.
+const GROUND_LIGHTS = [
+  { color: 0xfff4e8, intensity: 1.7, from: [-3, 5, 3] },
+  { color: 0xe8eeff, intensity: 1.2, from: [3, 5, -3] },
+];
 
 /**
  * The scene every model is shown in: a studio environment for the reflections, a key and a rim light (userData:
@@ -1035,9 +1057,14 @@ function studio(renderer) {
     light.position.fromArray(from);
     return light;
   });
+  const ground = GROUND_LIGHTS.map(({ color, from }) => {
+    const light = new THREE.DirectionalLight(color, 0);
+    light.position.fromArray(from);
+    return light;
+  });
   const ambient = new THREE.HemisphereLight(0xffffff, 0x2a2d38, AMBIENT);
-  scene.add(key, rim, ambient);
-  Object.assign(scene.userData, { key, rim, ambient });
+  scene.add(key, rim, ...ground, ambient);
+  Object.assign(scene.userData, { key, rim, ground, ambient });
   return scene;
 }
 

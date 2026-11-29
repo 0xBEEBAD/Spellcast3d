@@ -864,11 +864,11 @@ def test_api_save_every_prop(hub: Any, tmp_path: Path, monkeypatch: pytest.Monke
                                                   "Barrel_2_basecolor.png")]
     high = [f"Lamp\\{name}" for name in ("Lamp_high.glb", "Lamp_high.fbx", "Lamp_high.obj", "Lamp_high.mtl",
                                          "Lamp_high_basecolor.png")]
-    assert answer == {"folder": "exports\\Demo", "folder_path": str(folder), "props": 4, "opened": True,
+    assert answer == {"folder": "exports\\Demo", "folder_path": str(folder), "props": 4, "opened": False,
                       "files": [*baked, *converted, "Crate\\Crate_retopo.obj", *high], "warnings": []}
     assert sorted(p.name for p in folder.iterdir()) == ["Barrel", "Barrel_2", "Crate", "Lamp"]
     assert sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file()) == sorted(answer["files"])
-    assert shown == [(folder, False)]
+    assert shown == [], "the folder is not opened: the Export stage's button opens it"
     assert (folder / "Barrel" / "Barrel.mtl").read_text(encoding="utf-8") == \
         "newmtl projection\nmap_Kd Barrel_basecolor.png\n"
     assert (folder / "Lamp" / "Lamp_high.glb").read_bytes() == b"glTF-lamp"

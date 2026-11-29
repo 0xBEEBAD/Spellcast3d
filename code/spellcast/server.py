@@ -957,11 +957,11 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.post("/api/projects/{project}/export-all")
     async def export_all(project: str, request: Request) -> dict[str, Any]:
         """Every prop's best result (the bake, else the retopo, else the 3D model) into the project's export
-        folder, each prop in its own folder there, then open the project's folder
-        -> {"folder", "folder_path", "files", "props", "opened", "warnings"}."""
+        folder, each prop in its own folder there -> {"folder", "folder_path", "files", "props", "opened": false,
+        "warnings"}. The folder is not opened: the artist goes on to the Export stage to place the props, and its
+        panel has the button that opens it."""
         saved = await saving(project, lambda: hub.exporter.save_all(project))
-        opened = await asyncio.to_thread(hub.explorer, request, saved.folder, False)
-        return {**saved.answer(opened), "props": saved.props, "warnings": saved.warnings}
+        return {**saved.answer(False), "props": saved.props, "warnings": saved.warnings}
 
     @app.post("/api/pick-folder")
     async def pick_folder(request: Request) -> dict[str, Any]:

@@ -19,6 +19,8 @@ export const viewer = {
   setPerspective(amount) { this.camera.perspective = amount; },
   lightReach: undefined,        // as the last stage asked (setLightReach: none given, the usual)
   setLightReach(reach) { this.lightReach = reach; },
+  groundLights: false,          // as the last stage asked (setGroundLights: Export's lights that hold still)
+  setGroundLights(on) { this.groundLights = !!on; },
   shown: [],                    // the URLs shown, in order
   attach() {},
   detach() {},
