@@ -174,12 +174,12 @@ def test_the_model_size_follows_the_config_but_not_the_fingerprint(qwen_here: Pa
     # the Turbo's denoiser (the default model) and the shared files; never the full model's (an optional download)
     assert set(q.manifest) == {"qwen-image-2.1-turbo-Q4_K_M.gguf", models.QWEN_VAE, models.QWEN_TEXT_ENCODER,
                                models.QWEN_VISION, *models.ALBEDO_PINS, *models.DETAIL_PINS}
-    assert round(q.models_gb, 2) == 16.31                             # (SeedVR2's 3.9 GB: Omni-Texture's "Detailed")
+    assert round(q.models_gb, 2) == 16.29                             # (SeedVR2's 3.9 GB: Omni-Texture's "Detailed")
     cfg(TEMPLATE.replace("quality = Q4_K_M", "quality = Q8_0"))
     assert "qwen-image-2.1-turbo-Q8_0.gguf" in q.manifest and "qwen-image-2.1-turbo-Q4_K_M.gguf" not in q.manifest
     assert not any(name in q.manifest for name in ("qwen-image-2.1-Q8_0.gguf", "qwen-image-2.1-Q4_K_M.gguf"))
     assert q.fingerprint() == before                                  # a new size: no new venv, only a new file
-    assert round(q.models_gb, 2) == 19.75 and q.size_gb > q.models_gb + 2
+    assert round(q.models_gb, 2) == 19.73 and q.size_gb > q.models_gb + 2
 
 
 def test_the_pinned_qwen_models_cover_every_size(tmp_path: Path) -> None:
@@ -191,11 +191,11 @@ def test_the_pinned_qwen_models_cover_every_size(tmp_path: Path) -> None:
     # Omni-Texture's upscaler (the detail pass) and the README that names its author and licence (CC BY 4.0)
     assert paths.MODELS_DETAIL == paths.MODELS_QWEN / "detail"
     assert {rel: pin for rel, pin in models.DETAIL_PINS.items() if not rel.startswith("detail/seedvr2/")} == {
-        "detail/2xLexicaRRDBNet_Sharp.safetensors": (
-            33_478_206, "c3f31fc2acbd93cd42d339f92928709d366abe760bf09126ed1a5bb2505d1fd9"),
-        "detail/README.md": (2_438, "abc0c6f1868b1cb6f75b8e6429af328eb0353f1d7c63fa024d99df8fe866e76a")}
-    assert models.QWEN_SOURCES["detail/2xLexicaRRDBNet_Sharp.safetensors"] == (
-        "Phips/2xLexicaRRDBNet_Sharp", "0bf13a6f0b36e82cc8fb2f3cb1c29811ffecc8fe", "2xLexicaRRDBNet_Sharp.safetensors")
+        "detail/4xNomos2_hq_mosr.safetensors": (
+            8_593_400, "f2ddd71b9734c20eb86d9fbbed5635f51b5c58497ed076a64c74854547fde3a7"),
+        "detail/README.md": (2_339, "323aa75a0605b0bd4d261768cec48319737e1510801db1ae574dd52fd4701108")}
+    assert models.QWEN_SOURCES["detail/4xNomos2_hq_mosr.safetensors"] == (
+        "Phips/4xNomos2_hq_mosr", "f547232980f4a67ffb08bbf71d47f5d355c72a23", "4xNomos2_hq_mosr.safetensors")
     # "Detailed": SeedVR2-3B's weights from numz/SeedVR2_comfyUI (HuggingFace's LFS ids), its runner's two wheels from
     # PyPI (sha256 of the files there)
     dit = "detail/seedvr2/seedvr2_ema_3b_fp8_e4m3fn.safetensors"

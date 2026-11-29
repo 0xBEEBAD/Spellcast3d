@@ -128,10 +128,10 @@ SPELLCAST3D ITSELF
 	Using them means accepting that license (its first paragraph says so).
 
 	It also uses:
-	-  2xLexicaRRDBNet_Sharp by Philip Hofmann (the network behind Omni-Texture's "Upscaled"
+	-  4xNomos2_hq_mosr by Philip Hofmann (the network behind Omni-Texture's "Upscaled"
 	   detail: it makes the painted views twice as large before they go onto the model),
 	   CC BY 4.0 - free also for commercial use, with credit to its author. Downloaded the
-	   same way from huggingface.co/Phips/2xLexicaRRDBNet_Sharp into models\qwen-image\detail,
+	   same way from huggingface.co/Phips/4xNomos2_hq_mosr into models\qwen-image\detail,
 	   with its README, which names the author and the licence.
 	-  SeedVR2-3B by ByteDance Seed (the image model behind Omni-Texture's "Detailed": it draws
 	   the painted views again at twice the size), Apache-2.0 - free also for commercial use.

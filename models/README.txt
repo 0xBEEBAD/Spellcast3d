@@ -23,8 +23,8 @@
 		                  its vision part (from
 		                  huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF, where the
 		                  second one is called mmproj-F16.gguf),
-		                  detail\2xLexicaRRDBNet_Sharp.safetensors (33 MB, from
-		                  huggingface.co/Phips/2xLexicaRRDBNet_Sharp), the network that
+		                  detail\4xNomos2_hq_mosr.safetensors (9 MB, from
+		                  huggingface.co/Phips/4xNomos2_hq_mosr), the network that
 		                  makes Omni-Texture's painted views larger ("Upscaled"),
 		                  and detail\seedvr2\ (3.9 GB): SeedVR2-3B's weights (from
 		                  huggingface.co/numz/SeedVR2_comfyUI), its runner's code and

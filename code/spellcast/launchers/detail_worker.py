@@ -14,9 +14,9 @@ on stdout ({"ok": true, ...} or {"error", "kind"}); its log goes to stderr.
         -> the picture at twice its size, held to the one given (held) -> {"picture": out, "size": [w, h]}
     {"cmd": "quit"}
 
-"upscaled" is 2xLexicaRRDBNet_Sharp (Philip Hofmann, CC BY 4.0): an ESRGAN network trained on generated pictures
-without any damage to repair, so it sharpens edges and grain and leaves the rest alone. It invents nothing a
-picture does not hint at.
+"upscaled" is 4xNomos2_hq_mosr (Philip Hofmann, CC BY 4.0; umzi2's MoSR network): it makes a picture four times
+as large, of which half that size is kept - clean edges without the hatching an ESRGAN network makes of a painted
+surface. It sharpens what is there and invents nothing a picture does not hint at.
 
 "detailed" is SeedVR2-3B (ByteDance Seed, Apache-2.0), a one-step diffusion upscaler, run by numz's SeedVR2
 runner (Apache-2.0; its code and two pure-Python packages beside the weights, models/qwen-image/detail/seedvr2):
@@ -50,7 +50,7 @@ import torch.nn.functional as F  # noqa: E402
 from PIL import Image  # noqa: E402
 
 UPSCALED, DETAILED, SCALE = "upscaled", "detailed", 2
-UPSCALER = "2xLexicaRRDBNet_Sharp.safetensors"
+UPSCALER, NET_SCALE = "4xNomos2_hq_mosr.safetensors", 4     # (the network's own enlargement: made SCALE by area)
 # A picture goes through the network in tiles (the card's memory stays under 1 GB whatever the picture's size), each
 # with this much of its surroundings: two tiles then agree within a level where they meet.
 TILE, AROUND = 512, 64
@@ -60,67 +60,69 @@ class RequestError(Exception):
     """The hub asked for something that cannot be done (the artist's words)."""
 
 
-class _Dense(nn.Module):
-    def __init__(self, width: int, grow: int) -> None:
+class _Norm(nn.Module):
+    """Each place's channels brought to mean 0 and spread 1, then scaled and shifted per channel."""
+
+    def __init__(self, width: int, eps: float = 1e-6) -> None:
         super().__init__()
-        self.convs = nn.ModuleList(nn.Conv2d(width + i * grow, grow if i < 4 else width, 3, 1, 1) for i in range(5))
+        self.weight, self.bias, self.eps = nn.Parameter(torch.ones(width)), nn.Parameter(torch.zeros(width)), eps
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        seen = [x]
-        for conv in self.convs[:4]:
-            seen.append(F.leaky_relu(conv(torch.cat(seen, 1)), 0.2))
-        return self.convs[4](torch.cat(seen, 1)) * 0.2 + x
+        mean = x.mean(1, keepdim=True)
+        spread = (x - mean).pow(2).mean(1, keepdim=True)
+        return self.weight[:, None, None] * ((x - mean) / torch.sqrt(spread + self.eps)) + self.bias[:, None, None]
 
 
-class _Block(nn.Module):
-    def __init__(self, width: int, grow: int) -> None:
+class _Gated(nn.Module):
+    """MoSR's block: a part of what the first convolution makes gates the rest, of which `width` channels go
+    through a 7 x 7 convolution of their own first."""
+
+    def __init__(self, width: int, hidden: int) -> None:
         super().__init__()
-        self.dense = nn.Sequential(*(_Dense(width, grow) for _ in range(3)))
+        self.norm = _Norm(width)
+        self.fc1 = nn.Conv2d(width, hidden * 2, 3, 1, 1)
+        self.conv = nn.Conv2d(width, width, 7, 1, 3, groups=width)
+        self.fc2 = nn.Conv2d(hidden, width, 3, 1, 1)
+        self.parts = [hidden, hidden - width, width]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.dense(x) * 0.2 + x
+        gate, kept, own = torch.split(self.fc1(self.norm(x)), self.parts, dim=1)
+        return F.mish(self.fc2(F.mish(gate) * torch.cat((kept, self.conv(own)), 1))) + (x - 0.5)
+
+
+class _Short(nn.Module):
+    def __init__(self, width: int) -> None:
+        super().__init__()
+        self.block = nn.Sequential(nn.Conv2d(3, width, 3, 1, 1), nn.Mish(), nn.Conv2d(width, width, 3, 1, 1), nn.Mish())
+        self.conv11 = nn.Conv2d(3, width, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.block(x) + self.conv11(x)
 
 
 class Upscaler(nn.Module):
-    """ESRGAN's RRDBNet for twice the size: the picture folded to half its side (pixel unshuffle), 23 blocks, two
-    doublings."""
+    """MoSR (umzi2's "Mamba Out Super-Resolution") as 4xNomos2_hq_mosr has it, its layers named as the file names
+    them: 24 gated blocks of 64 channels beside a short way round, then NET_SCALE times the size by pixel shuffle."""
 
-    def __init__(self, width: int = 64, blocks: int = 23, grow: int = 32) -> None:
+    def __init__(self, width: int = 64, blocks: int = 24, hidden: int = 96) -> None:
         super().__init__()
-        self.first = nn.Conv2d(3 * SCALE * SCALE, width, 3, 1, 1)
-        self.body = nn.Sequential(*(_Block(width, grow) for _ in range(blocks)))
-        self.after = nn.Conv2d(width, width, 3, 1, 1)
-        self.up = nn.ModuleList(nn.Conv2d(width, width, 3, 1, 1) for _ in range(2))
-        self.high = nn.Conv2d(width, width, 3, 1, 1)
-        self.last = nn.Conv2d(width, 3, 3, 1, 1)
+        self.gblocks = nn.Sequential(
+            nn.Conv2d(3, width, 3, 1, 1), *(_Gated(width, hidden) for _ in range(blocks)),
+            nn.Conv2d(width, width * 2, 3, 1, 1), nn.Mish(), nn.Conv2d(width * 2, width, 3, 1, 1), nn.Mish(),
+            nn.Conv2d(width, width, 1))
+        self.shortcut = _Short(width)
+        self.upsampler = nn.Sequential(nn.Conv2d(width, 3 * NET_SCALE ** 2, 3, 1, 1), nn.PixelShuffle(NET_SCALE))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.first(F.pixel_unshuffle(x, SCALE))
-        x = x + self.after(self.body(x))
-        for up in self.up:
-            x = F.leaky_relu(up(F.interpolate(x, scale_factor=2, mode="nearest")), 0.2)
-        return self.last(F.leaky_relu(self.high(x), 0.2))
-
-    # The file's names (the first ESRGAN's) for the layers above.
-    _OUTER = {"model.0": "first", "model.1.sub.23": "after", "model.3": "up.0", "model.6": "up.1", "model.8": "high",
-              "model.10": "last"}
-    _INNER = re.compile(r"model\.1\.sub\.(\d+)\.RDB(\d)\.conv(\d)\.0\.(weight|bias)")
+        return self.upsampler(self.gblocks(x) + (self.shortcut(x) - 0.5))
 
     @classmethod
     def from_file(cls, path: Path) -> "Upscaler":
         from safetensors.torch import load_file
 
-        named = {}
-        for key, tensor in load_file(str(path)).items():
-            inner = cls._INNER.fullmatch(key)
-            if inner:
-                block, dense, conv, kind = inner.groups()
-                named[f"body.{block}.dense.{int(dense) - 1}.convs.{int(conv) - 1}.{kind}"] = tensor
-            else:
-                layer, _, kind = key.rpartition(".")
-                named[f"{cls._OUTER[layer]}.{kind}"] = tensor
-        net = cls()
-        net.load_state_dict({key: tensor.float() for key, tensor in named.items()}, strict=True)
+        named = {key: tensor.float() for key, tensor in load_file(str(path)).items()}
+        net = cls(blocks=sum(1 for key in named if key.endswith(".norm.weight")))
+        net.load_state_dict(named, strict=True)
         return net.eval()
 
 
@@ -146,16 +148,18 @@ class Upscaled:
         """The picture (1 x 3 x h x w on the card, 0..1; both sides even) at twice its size, tile by tile."""
         h, w = picture.shape[2:]
         x = picture.half() if self.half else picture
-        made = torch.empty((1, 3, h * SCALE, w * SCALE), dtype=x.dtype, device=x.device)
+        made = torch.empty((1, 3, h * SCALE, w * SCALE), dtype=torch.float32, device=x.device)
         for top in range(0, h, TILE):
             for left in range(0, w, TILE):
                 bottom, right = min(h, top + TILE), min(w, left + TILE)
                 t, l = max(0, top - AROUND), max(0, left - AROUND)
                 part = self.net(x[:, :, t:min(h, bottom + AROUND), l:min(w, right + AROUND)]
-                                .contiguous(memory_format=torch.channels_last))
+                                .contiguous(memory_format=torch.channels_last)).float()
+                part = part[:, :, (top - t) * NET_SCALE:(bottom - t) * NET_SCALE,
+                            (left - l) * NET_SCALE:(right - l) * NET_SCALE]
                 made[:, :, top * SCALE:bottom * SCALE, left * SCALE:right * SCALE] = \
-                    part[:, :, (top - t) * SCALE:(bottom - t) * SCALE, (left - l) * SCALE:(right - l) * SCALE]
-        return made.float()
+                    F.interpolate(part, scale_factor=SCALE / NET_SCALE, mode="area")
+        return made
 
     def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None,
                boldness: float = 0.0) -> torch.Tensor:

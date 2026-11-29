@@ -192,11 +192,11 @@ ALBEDO_PINS: Manifest = {           # its files' paths in models/qwen-image
 }
 # Omni-Texture's detail pass (launchers/detail_worker.py), in models/qwen-image/detail (paths.MODELS_DETAIL): the
 # networks that make the painted pictures twice as large.
-# - "upscaled": 2xLexicaRRDBNet_Sharp by Philip Hofmann, CC BY 4.0 - its README, which names him and the licence,
+# - "upscaled": 4xNomos2_hq_mosr by Philip Hofmann, CC BY 4.0 - its README, which names him and the licence,
 #   comes with it.
-DETAIL_HF_REPO = "Phips/2xLexicaRRDBNet_Sharp"
-DETAIL_HF_REVISION = "0bf13a6f0b36e82cc8fb2f3cb1c29811ffecc8fe"
-DETAIL_UPSCALER = "2xLexicaRRDBNet_Sharp.safetensors"
+DETAIL_HF_REPO = "Phips/4xNomos2_hq_mosr"
+DETAIL_HF_REVISION = "f547232980f4a67ffb08bbf71d47f5d355c72a23"
+DETAIL_UPSCALER = "4xNomos2_hq_mosr.safetensors"
 _DETAIL = paths.MODELS_DETAIL.relative_to(paths.MODELS_QWEN).as_posix()
 # - "detailed": SeedVR2-3B by ByteDance Seed (Apache-2.0), numz's fp8 copy of its weights and its VAE, in seedvr2/;
 #   the two pure-Python packages its runner needs as their wheels (imported from the files: nothing is installed),
@@ -229,8 +229,8 @@ SEEDVR2_CODE_DIGEST = "052a7e962e340a47809b07b84fe9bd83e4088a97e395a4e17bdb285db
 SEEDVR2_CODE_BYTES = 5_991_140
 SEEDVR2_CODE_LANDMARK = "inference_cli.py"
 DETAIL_PINS: Manifest = {           # its files' paths in models/qwen-image
-    f"{_DETAIL}/{DETAIL_UPSCALER}": (33_478_206, "c3f31fc2acbd93cd42d339f92928709d366abe760bf09126ed1a5bb2505d1fd9"),
-    f"{_DETAIL}/README.md": (2_438, "abc0c6f1868b1cb6f75b8e6429af328eb0353f1d7c63fa024d99df8fe866e76a"),
+    f"{_DETAIL}/{DETAIL_UPSCALER}": (8_593_400, "f2ddd71b9734c20eb86d9fbbed5635f51b5c58497ed076a64c74854547fde3a7"),
+    f"{_DETAIL}/README.md": (2_339, "323aa75a0605b0bd4d261768cec48319737e1510801db1ae574dd52fd4701108"),
     **SEEDVR2_FILES,
     **{rel: (size, sha) for rel, (size, sha, _url) in SEEDVR2_WHEELS.items()},
 }

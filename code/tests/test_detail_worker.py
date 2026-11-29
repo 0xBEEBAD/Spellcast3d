@@ -73,30 +73,22 @@ def test_the_detailed_kind_keeps_the_given_pictures_broad_tone() -> None:
     assert (toned - fine).abs().max() < 0.2, "only the broad tone moves: the sharp marks stay"
 
 
-def test_the_network_reads_a_file_with_the_first_esrgans_layer_names(tmp_path: Path) -> None:
-    """The file names its layers as the first ESRGAN did (model.0, model.1.sub.<block>.RDB<n>.conv<m>.0, ...) and
-    keeps them in half precision: read into the network's own layers, it computes what the network it came from
-    does."""
+def test_the_network_reads_its_file_as_the_file_names_its_layers(tmp_path: Path) -> None:
+    """The file names its layers as MoSR does (gblocks.<n>.fc1, ..., shortcut.block.<n>, upsampler.0) - 208 tensors
+    for its 24 blocks - and keeps them in half precision: read into the network's own layers, as many blocks as
+    the file holds, it computes what the network it came from does, at four times the size."""
     from safetensors.torch import save_file
 
     torch.manual_seed(1)
-    net = dw.Upscaler().eval()
-    outer = {ours: theirs for theirs, ours in dw.Upscaler._OUTER.items()}
-    named = {}
-    for key, tensor in net.state_dict().items():
-        layer, _, kind = key.rpartition(".")
-        if layer in outer:
-            named[f"{outer[layer]}.{kind}"] = tensor.half()
-        else:
-            _body, block, _dense, dense, _convs, conv = layer.split(".")
-            named[f"model.1.sub.{block}.RDB{int(dense) + 1}.conv{int(conv) + 1}.0.{kind}"] = tensor.half()
-    assert len(named) == 702
-    save_file(named, str(tmp_path / dw.UPSCALER))
+    assert len(dw.Upscaler().state_dict()) == 208
+    net = dw.Upscaler(blocks=3).eval()
+    assert {key.split(".")[0] for key in net.state_dict()} == {"gblocks", "shortcut", "upsampler"}
+    save_file({key: tensor.half() for key, tensor in net.state_dict().items()}, str(tmp_path / dw.UPSCALER))
     read = dw.Upscaler.from_file(tmp_path / dw.UPSCALER)
     picture = torch.rand(1, 3, 24, 16)
     with torch.inference_mode():
         net.load_state_dict({key: tensor.half().float() for key, tensor in net.state_dict().items()})
-        assert torch.equal(read(picture), net(picture)) and read(picture).shape == (1, 3, 48, 32)
+        assert torch.equal(read(picture), net(picture)) and read(picture).shape == (1, 3, 96, 64)
 
 
 def test_a_picture_goes_through_the_network_in_tiles_that_meet_without_a_seam(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,7 +100,8 @@ def test_a_picture_goes_through_the_network_in_tiles_that_meet_without_a_seam(mo
     monkeypatch.setattr(dw, "AROUND", 40)
     picture = torch.rand(1, 3, 96, 80)
     with torch.inference_mode():
-        whole, tiled = network.net(picture), network.enlarge(picture)
+        whole = torch.nn.functional.interpolate(network.net(picture), scale_factor=0.5, mode="area")   # (4x -> 2x)
+        tiled = network.enlarge(picture)
         assert tiled.shape == (1, 3, 192, 160) and torch.allclose(tiled, whole, atol=1e-5)
         monkeypatch.setattr(dw, "AROUND", 2)
         assert not torch.allclose(network.enlarge(picture), whole, atol=1e-3), "too little around a tile shows"
