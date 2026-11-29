@@ -574,6 +574,8 @@ def ensure_folders() -> None:
 # ---- code/pixal3d/MODELS -> models/pixal3d ---------------------------------------------------------------
 
 def is_junction(path: Path) -> bool:
+    if os.name != "nt":
+        return False        # (the link is a symbolic link there: _make_link)
     try:
         return os.lstat(path).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
     except OSError:
@@ -596,7 +598,10 @@ def _same_path(a: Path, b: Path) -> bool:
 
 
 def _supports_junctions(folder: Path) -> bool:
-    """NTFS and ReFS can hold junctions; FAT32 / exFAT (e.g. a USB stick) cannot."""
+    """NTFS and ReFS can hold junctions; FAT32 / exFAT (e.g. a USB stick) cannot. Off Windows the link is a symbolic
+    link, which a file system that cannot hold one refuses when it is made (link_pixal3d_models then says so)."""
+    if os.name != "nt":
+        return True
     flags = ctypes.c_uint32()
     root = os.path.splitdrive(os.path.abspath(folder))[0] + "\\"
     ok = ctypes.windll.kernel32.GetVolumeInformationW(ctypes.c_wchar_p(root), None, 0, None, None,
@@ -624,7 +629,7 @@ def pixal3d_link_work() -> str | None:
 
 
 def link_pixal3d_models(log: Log) -> bool:
-    """Make code/pixal3d/MODELS a junction to models/pixal3d, moving an older real MODELS folder there first.
+    """Make code/pixal3d/MODELS a link to models/pixal3d (_make_link), moving an older real MODELS folder there first.
 
     Returns False (and logs why) when it could not; then everything is as it was before, and Pixal3D keeps
     using code/pixal3d/MODELS as a normal folder. The next start tries again.
@@ -635,19 +640,31 @@ def link_pixal3d_models(log: Log) -> bool:
     undo: list[tuple[Path, Path]] = []      # renames done so far, (from, to)
     try:
         target.mkdir(parents=True, exist_ok=True)
-        if _is_link(link):
-            os.rmdir(link)                  # a link to a folder that is gone: removes only the link
+        if _is_link(link):                  # a link to a folder that is gone: removes only the link
+            os.rmdir(link) if os.name == "nt" else os.unlink(link)
         elif link.is_dir():
             _move_into(link, target, "code\\pixal3d\\MODELS", undo, log)
-        _make_junction(link, target)
+        _make_link(link, target)
     except OSError as e:
         failed = _undo(undo)
-        log(f"Could not move Pixal3D's AI models into models\\pixal3d ({e}). Pixal3D keeps them in "
-            f"code\\pixal3d\\MODELS; Spellcast3D tries again at its next start."
+        log(paths.shown(f"Could not move Pixal3D's AI models into models\\pixal3d ({e}). Pixal3D keeps them in "
+                        f"code\\pixal3d\\MODELS; Spellcast3D tries again at its next start.")
             + (f" These could not be put back: {', '.join(failed)}" if failed else ""))
         return False
-    log("Pixal3D's AI models are in models\\pixal3d (code\\pixal3d\\MODELS links there).")
+    log(paths.shown("Pixal3D's AI models are in models\\pixal3d (code\\pixal3d\\MODELS links there)."))
     return True
+
+
+def pixal3d_one_models_folder() -> None:
+    """Pixal3D's install.py names its models folder MODELS and models, one folder to Windows: where names are
+    case-sensitive, code/pixal3d/models becomes a link to MODELS, so both downloads land in models/pixal3d."""
+    lower = paths.PIXAL3D_MODELS_LINK.with_name("models")
+    if os.name == "nt" or os.path.lexists(lower) or not paths.PIXAL3D_MODELS_LINK.is_dir():
+        return
+    try:
+        os.symlink(paths.PIXAL3D_MODELS_LINK.name, lower, target_is_directory=True)
+    except OSError:
+        pass        # a file system that folds case after all, or one without links: nothing to join
 
 
 def unwrap_copied_folder(log: Log) -> None:
@@ -729,7 +746,12 @@ def _remove_empty_folders(root: Path) -> None:
             pass    # then `root` is set aside with it
 
 
-def _make_junction(link: Path, target: Path) -> None:
+def _make_link(link: Path, target: Path) -> None:
+    """A folder link: a junction on Windows (no rights needed, unlike its symbolic links); elsewhere a symbolic
+    link, relative, so the Spellcast3D folder can be moved with it."""
+    if os.name != "nt":
+        os.symlink(os.path.relpath(target, link.parent), link, target_is_directory=True)
+        return
     # mklink is built into cmd. The quotes are written here: subprocess quotes only arguments with spaces,
     # and cmd would split a folder name with & at the &. /d: no AutoRun commands from the registry.
     res = subprocess.run(f'cmd /d /c mklink /J "{link}" "{target}"', capture_output=True, text=True,

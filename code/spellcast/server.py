@@ -1555,11 +1555,14 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                                      '"logs" or "config".')
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            if exports.explorer_allowed():
+            opened = exports.explorer_allowed()
+            if opened and os.name == "nt":
                 await asyncio.to_thread(os.startfile, folder)  # type: ignore[attr-defined]
+            elif opened:
+                opened = await asyncio.to_thread(exports.show_in_explorer, folder, False)
         except OSError as e:
             raise HTTPException(500, f"Could not open the folder {folder} ({e}). Open it yourself in "
                                      f"File Explorer.") from e
-        return {"ok": True, "opened": exports.explorer_allowed()}
+        return {"ok": True, "opened": opened}
 
     return app

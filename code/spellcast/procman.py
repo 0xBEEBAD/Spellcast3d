@@ -9,6 +9,9 @@ the sender's console. So when the hub has a console (the normal .bat launch) too
 (CREATE_NEW_PROCESS_GROUP, output piped, no extra window). Only a console-less hub uses
 CREATE_NO_WINDOW, and then stopping skips straight from adapter.on_stop() to killing the tree.
 
+On Linux a tool is the leader of a session of its own, the kernel kills it when the hub's process ends
+(PR_SET_PDEATHSIG), a stop asks it with SIGTERM, and its tree is its process group and its descendants in /proc.
+
 While the background installer (installer_bg.py) installs a tool, the tool's state is "installing" and
 it cannot be started; a start waits until the installer has said what it installs.
 
@@ -41,6 +44,7 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -181,6 +185,23 @@ class _KillOnCloseJob:
 _job: _KillOnCloseJob | None = None
 _job_lock = threading.Lock()
 
+_PR_SET_PDEATHSIG = 1
+_libc = ctypes.CDLL(None, use_errno=True) if sys.platform.startswith("linux") else None
+
+
+def _die_with_the_hub() -> None:
+    """Runs in the new process before its program starts: the kernel kills it when the hub's process ends, whatever
+    ends it. Nothing else belongs here - the child of a process with threads may call next to nothing."""
+    _libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+
+
+def spawn_flags(console: bool) -> int:
+    """A tool's creationflags (the module doc): a process group of its own, and no window of its own under a hub
+    without a console. Windows' alone: elsewhere spawn_in_job gives the process a session of its own."""
+    if os.name != "nt":
+        return 0
+    return subprocess.CREATE_NEW_PROCESS_GROUP | (0 if console else subprocess.CREATE_NO_WINDOW)
+
 
 def spawn_in_job(argv: list[str], cwd: Path, env: dict[str, str], creationflags: int,
                  stdin: int = subprocess.DEVNULL) -> subprocess.Popen[bytes]:
@@ -192,8 +213,12 @@ def spawn_in_job(argv: list[str], cwd: Path, env: dict[str, str], creationflags:
     """
     global _job
     if os.name != "nt":
-        return subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # The kernel sends the death signal when the THREAD that started the process ends: only the main thread,
+        # which lives as long as the hub, may ask for it.
+        tied = _libc is not None and threading.current_thread() is threading.main_thread()
+        return subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, start_new_session=True,
+                                preexec_fn=_die_with_the_hub if tied else None)
     with _job_lock:
         if _job is None:
             _job = _KillOnCloseJob()
@@ -221,12 +246,59 @@ def spawn_in_job(argv: list[str], cwd: Path, env: dict[str, str], creationflags:
 
 def hub_has_console() -> bool:
     if os.name != "nt":
-        return False
+        try:
+            return sys.stdout is not None and sys.stdout.isatty()
+        except ValueError:
+            return False
     return _k32.GetConsoleProcessList((wintypes.DWORD * 1)(), 1) > 0
 
 
+def descendants(pid: int) -> list[int]:
+    """Every process under pid, from /proc (Linux): its children, theirs, and so on."""
+    children: dict[int, list[int]] = {}
+    for entry in os.scandir("/proc"):
+        if not entry.name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry.name}/stat", encoding="ascii", errors="replace") as f:
+                parent = int(f.read().rsplit(")", 1)[1].split()[1])     # (the name in brackets may hold anything)
+        except (OSError, ValueError, IndexError):
+            continue            # gone meanwhile
+        children.setdefault(parent, []).append(int(entry.name))
+    found, queue = [], [pid]
+    while queue:
+        for child in children.get(queue.pop(), []):
+            found.append(child)
+            queue.append(child)
+    return found
+
+
+def ask_to_stop(proc: subprocess.Popen[bytes], console: bool) -> bool:
+    """Ask a tool to end by itself (the module doc) -> whether it could be asked."""
+    try:
+        if os.name != "nt":
+            proc.terminate()
+        elif console:
+            proc.send_signal(signal.CTRL_BREAK_EVENT)
+        else:
+            return False
+    except OSError as e:
+        log.debug("Asking process %s to stop failed: %s", proc.pid, e)
+    return True
+
+
 def kill_tree(pid: int) -> None:
-    """taskkill /T /F: the venv launcher, the real python.exe and anything they started."""
+    """A process and everything it started. Windows: taskkill /T /F (the venv launcher, the real python.exe and
+    theirs). Elsewhere: SIGKILL to its descendants, its process group (spawn_in_job made it a group's leader) and
+    itself."""
+    if os.name != "nt":
+        targets = [*(descendants(pid) if os.path.isdir("/proc") else []), pid]
+        with contextlib.suppress(OSError):
+            os.killpg(pid, signal.SIGKILL)
+        for target in targets:
+            with contextlib.suppress(OSError):
+                os.kill(target, signal.SIGKILL)
+        return
     taskkill = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "taskkill.exe"
     subprocess.run([str(taskkill), "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
                    capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -798,9 +870,8 @@ class ProcessManager:
         log_file.write(f"\n{header}\n{subprocess.list2cmdline(spec.argv)}\n")
         log_file.flush()
         tp.add_line(header)
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | (0 if self.console else subprocess.CREATE_NO_WINDOW)
         try:
-            proc = spawn_in_job(spec.argv, spec.cwd, spec.env, flags)
+            proc = spawn_in_job(spec.argv, spec.cwd, spec.env, spawn_flags(self.console))
         except OSError as e:
             log_file.close()
             raise ToolError(f"{tp.name} could not be started ({e}). Close Spellcast3D and run "
@@ -895,11 +966,7 @@ class ProcessManager:
                 await asyncio.wait_for(tp.adapter.on_stop(self.client, tp.base_url), ON_STOP_TIMEOUT)
             except Exception as e:
                 log.debug("%s on_stop failed: %s", tp.tool_id, e)
-        if self.console and proc.poll() is None:
-            try:
-                proc.send_signal(signal.CTRL_BREAK_EVENT)
-            except OSError as e:
-                log.debug("CTRL_BREAK to %s failed: %s", tp.tool_id, e)
+        if proc.poll() is None and ask_to_stop(proc, self.console):
             await _wait_exit(proc, BREAK_WAIT)
         if proc.poll() is None:
             log.info("%s did not exit by itself; killing its process tree", tp.name)

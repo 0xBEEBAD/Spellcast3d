@@ -36,7 +36,7 @@ import traceback
 from pathlib import Path
 from typing import Iterator, NamedTuple, NoReturn
 
-from .. import config, gpu, paths
+from .. import config, gpu, locks, paths
 from . import layout, models, preflight, progress, sdcpp, state, venvs
 from .components import (COMPONENTS, LOG_HINT, Component, Qwen, git_exe, install_profilers, missing_profilers,
                          pixal3d_calibration_work, profilers_pending, profilers_work)
@@ -180,7 +180,8 @@ def _plan(selected: list[Component], args: argparse.Namespace) -> dict[str, Pend
 def main(argv: list[str] | None = None) -> int:
     if sys.version_info[:2] != (3, 11):
         print(f"Spellcast3D's installer needs Python 3.11, but this is Python {sys.version.split()[0]}.\n"
-              f"Start Spellcast3D with run-browser\\run-spellcast3d.bat, which uses tools\\python.")
+              f"Start Spellcast3D with {paths.LAUNCHER} in run-browser, which uses "
+              f"{paths.shown(paths.PORTABLE_PYTHON_DIR)}.")
         return EXIT_FAILED
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
@@ -220,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
             models.ensure_folders()
             for venv_id in paths.ALL_VENV_IDS:
                 if venvs.repair_if_moved(venv_id, base_python):
-                    out.line(f"Repaired code\\venvs\\{venv_id}: the Spellcast3D folder was moved.")
+                    out.line(f"Repaired {paths.shown(paths.venv_dir(venv_id))}: the Spellcast3D folder was moved.")
         plan = _plan(selected, args)
         if args.if_needed and not plan:
             tracker.begin(_progress_start(selected, plan))
@@ -279,40 +280,20 @@ def _tidy(out: Output) -> None:
 
 def locked(lock_file: Path) -> bool:
     """True while another process holds lock_file (the installer's or the running hub's lock)."""
-    import msvcrt
-
-    try:
-        f = open(lock_file, "a+b")
-    except OSError:
-        return False   # no folder yet, or not ours to open: nothing is running from it
-    with f:
-        f.seek(0)
-        try:
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return True
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-        return False
+    return locks.held(lock_file)
 
 
 @contextlib.contextmanager
 def _install_lock() -> Iterator[None]:
-    """Held for the whole install. Windows releases it when the process dies, so it never goes stale."""
-    import msvcrt
-
+    """Held for the whole install. The system releases it when the process dies, so it never goes stale."""
     paths.VENVS.mkdir(parents=True, exist_ok=True)
     with open(INSTALL_LOCK, "a+b") as f:
-        f.seek(0)
-        try:
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
+        if not locks.take(f):
             raise _Busy() from None
         try:
             yield
         finally:
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            locks.release(f)
 
 
 def _progress_start(selected: list[Component], plan: dict[str, Pending]) -> dict[str, tuple[str, str]]:

@@ -1,7 +1,12 @@
-"""stable-diffusion.cpp (MIT), Qwen-Image 2.1's runtime: Spellcast3D's own Windows CUDA 12 build of it, pinned and
-unpacked into code/venvs/qwen/sdcpp, with NVIDIA's CUDA runtime DLLs next to it. STDLIB ONLY.
+"""stable-diffusion.cpp (MIT), Qwen-Image 2.1's runtime: Spellcast3D's own CUDA 12 build of it for Windows and for
+Linux, pinned and unpacked into code/venvs/qwen/sdcpp, with NVIDIA's CUDA runtime libraries next to it. STDLIB ONLY.
 
-Two zips, each from its own GitHub release (Release, Archive):
+Linux: the engine's zip of the same release, built from the same commits on Ubuntu 22.04 (SDCPP_LINUX: its
+libraries find each other and what lies beside them by their own folder), and NVIDIA's CUDA runtime from its pip
+packages (requirements-qwen.txt installs them into Qwen-Image's venv; CUDA_PACKAGES), linked into the folder like
+Windows' DLLs - there is no CUDA zip there.
+
+Windows: two zips, each from its own GitHub release (Release, Archive):
 - the engine (SDCPP, 0.34 GB) from the author's fork, github.com/IgorAherne/stable-diffusion.cpp, release ENGINE:
   its branch spellcast3d at COMMIT with github.com/IgorAherne/ggml's branch spellcast3d at GGML_COMMIT, based on
   leejet/stable-diffusion.cpp master-929 (3f8527a) and leejet/ggml 89c4413, MIT like them. Built like the official
@@ -39,7 +44,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import paths
-from . import models
+from . import models, venvs
 
 Log = Callable[[str], None]
 
@@ -120,8 +125,9 @@ class Archive:
         return paths.DOWNLOADS / self.name
 
 
-SDCPP = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zip", 352_768_144,
-                "85e7c7c0bb3d98fd63b227d6cfd69934ff77f3123c7df647f9c3e083596c9549", {
+WINDOWS = os.name == "nt"       # (else Linux: the two systems the engine is built for)
+SDCPP_WINDOWS = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zip", 352_768_144,
+                        "85e7c7c0bb3d98fd63b227d6cfd69934ff77f3123c7df647f9c3e083596c9549", {
                     "SPELLCAST-BUILD.txt": 919,         # which commits it was built from, and how
                     "ggml-base.dll": 681_472,
                     "ggml-cpu-alderlake.dll": 907_264,
@@ -147,12 +153,21 @@ SDCPP = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zip", 352_
                     "vcruntime140.dll": 124_544,
                     "vcruntime140_1.dll": 49_792,
                 })
-CUDART = Archive(OFFICIAL, "cudart-sd-bin-win-cu12-x64.zip", 563_452_046,
-                 "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", {
-                     "cublas64_12.dll": 113_716_224,
-                     "cublasLt64_12.dll": 674_667_520,
-                     "cudart64_12.dll": 573_952,
-                 })
+# LINUX-ENGINE-PIN (written from the built zip's own listing)
+SDCPP_LINUX = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-linux-cuda12-x64.zip", 0, "", {})
+SDCPP = SDCPP_WINDOWS if WINDOWS else SDCPP_LINUX
+CUDART_WINDOWS = Archive(OFFICIAL, "cudart-sd-bin-win-cu12-x64.zip", 563_452_046,
+                         "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d", {
+                             "cublas64_12.dll": 113_716_224,
+                             "cublasLt64_12.dll": 674_667_520,
+                             "cudart64_12.dll": 573_952,
+                         })
+# The zip the CUDA libraries are unpacked from when no venv has them; None on Linux, where pip brings them.
+CUDART: Archive | None = CUDART_WINDOWS if WINDOWS else None
+# The archives pinned for the other system: the release check asks GitHub for them too (prepare_release.py).
+OTHER_SYSTEMS: tuple[Archive, ...] = (SDCPP_LINUX,) if WINDOWS else (SDCPP_WINDOWS, CUDART_WINDOWS)
+# The engine's library, as the system names it.
+LIBRARY = "stable-diffusion.dll" if WINDOWS else "libstable-diffusion.so"
 # Files of an earlier pin that this build does not have (name -> bytes): the official release's engine zip
 # (sd-master-3f8527a-bin-win-cuda12-x64.zip, the pin until October 2026) was built with WebP / WebM. An install made
 # with it leaves them in the runtime folder; unpack_engine removes them, each only at exactly this size, and nothing
@@ -163,23 +178,35 @@ FORMER_ONLY = {"libsharpyuv.dll": 24_576, "libwebp.dll": 373_248, "libwebpmux.dl
 # with other bytes), so a folder without the pinned zip's mark gets every file of the engine again
 # (runtime_missing): an install made with the former pin, or an unpacking that was interrupted.
 ENGINE_MARK = "spellcast-engine.txt"
-# CUDART's files: (bytes, SHA-256), the same as PyTorch 2.8.0+cu128's torch\lib copies.
+# NVIDIA's CUDA runtime beside the engine: (bytes, SHA-256). Windows: CUDART's files, the same as PyTorch
+# 2.8.0+cu128's torch\lib copies. Linux: the libraries of the pip packages CUDA_PACKAGES, which a PyTorch venv there
+# has as well (the same wheels).
 CUDA_DLLS: models.Manifest = {
     "cudart64_12.dll": (573_952, "c2c9a9c22a9bcba90e261825968836787b331038047a26770cffb7a583c28344"),
     "cublas64_12.dll": (113_716_224, "9513540e4ec4c51ee9e7304138c2cc255c29a8c181f9e80c38efa25738becd99"),
     "cublasLt64_12.dll": (674_667_520, "b199d1ff892a81b7fd3d57ba1781549609b41500b36008fef326038393ad46c7"),
+} if WINDOWS else {
+    "libcudart.so.12": (728_800, "c3a75b33af334a3486d197dbd1584a2985183ba4688d237a2be5f2f679329920"),
+    "libcublas.so.12": (116_388_640, "031ce6c2cbfbb9468f040527cab5c599069ce5609e73e28f87503881063eac21"),
+    "libcublasLt.so.12": (751_771_728, "10b5e6631cf8115c661eb895ed1533826308b58f7956466f53d236a40c9b622c"),
 }
-# What the runtime takes on disk: the unpacked engine and its kept zip, the CUDA DLLs and their kept zip (when they
-# are not links to PyTorch's).
+# Linux: the pip packages those libraries come in (requirements-qwen.txt pins the same versions), and the folder of
+# a venv's nvidia package each one lies in.
+CUDA_PACKAGES = ("nvidia-cuda-runtime-cu12==12.8.90", "nvidia-cublas-cu12==12.8.4.1")
+_NVIDIA_FOLDER = {"libcudart.so.12": "cuda_runtime", "libcublas.so.12": "cublas", "libcublasLt.so.12": "cublas"}
+# What pins the CUDA runtime, for the install's fingerprint.
+CUDA_PIN = CUDART.sha256 if CUDART is not None else " ".join(CUDA_PACKAGES)
+# What the runtime takes on disk: the unpacked engine and its kept zip, the CUDA libraries and (Windows) their kept
+# zip, when they are not links to PyTorch's.
 RUNTIME_GB = (sum(SDCPP.files.values()) + SDCPP.size) / 1e9
-CUDA_GB = (sum(CUDART.files.values()) + CUDART.size) / 1e9
+CUDA_GB = (sum(size for size, _sha in CUDA_DLLS.values()) + (CUDART.size if CUDART is not None else 0)) / 1e9
 # Checks that the runtime loads, is the pinned build and sees the GPU: run by the qwen venv's Python in the runtime's
 # folder. sd_commit() answers the first characters of the commit the DLL was built from ("25d412700bd616e4a9118abe6c5b42498de038f4"; this build's
 # sd_version() is "unknown", so it is not asked). The rule is the launcher's (qwen_sdcpp.is_pinned).
 VERIFY_CODE = ("import ctypes, os\n"
                "here = os.getcwd()\n"
-               "os.add_dll_directory(here)\n"
-               "sd = ctypes.CDLL(os.path.join(here, 'stable-diffusion.dll'))\n"
+               "if hasattr(os, 'add_dll_directory'): os.add_dll_directory(here)\n"
+               f"sd = ctypes.CDLL(os.path.join(here, '{LIBRARY}'))\n"
                "sd.sd_commit.restype = ctypes.c_char_p\n"
                "sd.sd_list_devices.restype = ctypes.c_size_t\n"
                "sd.sd_list_devices.argtypes = [ctypes.c_char_p, ctypes.c_size_t]\n"
@@ -190,7 +217,7 @@ VERIFY_CODE = ("import ctypes, os\n"
                "print('stable-diffusion.cpp commit', commit or '?')\n"
                "print(devices)\n"
                f"if len(commit) < 7 or not '{COMMIT}'.startswith(commit):\n"
-               f"    raise SystemExit('stable-diffusion.dll is not the pinned build ({ENGINE.tag})')\n"
+               f"    raise SystemExit('{LIBRARY} is not the pinned build ({ENGINE.tag})')\n"
                "if 'CUDA' not in devices: raise SystemExit('stable-diffusion.cpp cannot use the NVIDIA GPU')\n"
                "import fastapi, uvicorn, PIL\n"
                "print('Qwen-Image 2.1 runtime OK')\n")
@@ -226,7 +253,7 @@ def runtime_missing(folder: Path | None = None) -> list[str]:
 
 def cuda_missing(folder: Path | None = None) -> list[str]:
     """The CUDA DLLs that are not next to the runtime at their size."""
-    return _wrong_size(folder or paths.QWEN_SDCPP, CUDART.files)
+    return _wrong_size(folder or paths.QWEN_SDCPP, {name: size for name, (size, _sha) in CUDA_DLLS.items()})
 
 
 def missing(folder: Path | None = None) -> list[str]:
@@ -262,17 +289,28 @@ def download_bytes(archive: Archive) -> int:
 
 
 def torch_libs(name: str) -> list[Path]:
-    """`name` in the torch\\lib folder of every other venv here that has it at the pinned size (stat calls)."""
+    """`name` at the pinned size in every venv here that has it (stat calls). Windows: in the torch\\lib folder of the
+    other venvs. Linux: in the venvs' nvidia packages, Qwen-Image's own venv last (its copy is the one to fall back
+    on: a link to a PyTorch venv's copy leaves that venv's files the only ones on the disk)."""
     size = CUDA_DLLS[name][0]
     found = []
-    for venv_id in paths.ALL_VENV_IDS:
-        lib = paths.venv_dir(venv_id) / "Lib" / "site-packages" / "torch" / "lib" / name
+    for venv_id in (*(v for v in paths.ALL_VENV_IDS if v != paths.QWEN), paths.QWEN):
+        packages = venvs.site_packages(paths.venv_dir(venv_id))
+        if WINDOWS:
+            lib = packages / "torch" / "lib" / name
+        else:
+            lib = packages / "nvidia" / _NVIDIA_FOLDER[name] / "lib" / name
         try:
-            if venv_id != paths.QWEN and os.stat(lib).st_size == size:
+            if (venv_id != paths.QWEN or not WINDOWS) and os.stat(lib).st_size == size:
                 found.append(lib)
         except OSError:
             continue
     return found
+
+
+def _venv_of(lib: Path) -> Path:
+    """The venv a torch_libs() file is in."""
+    return next((parent for parent in lib.parents if parent.parent == paths.VENVS), lib.parent)
 
 
 def source_folders() -> list[Path]:
@@ -344,6 +382,9 @@ def unpack(archive: Archive, folder: Path, names: list[str] | None = None) -> No
                 try:
                     with z.open(info) as src, open(tmp, "wb") as out:
                         shutil.copyfileobj(src, out, 1 << 20)
+                    mode = (info.external_attr >> 16) & 0o777      # (a zip made on Linux: its programs' x bits)
+                    if mode and not WINDOWS:
+                        os.chmod(tmp, mode)
                     os.replace(tmp, target)
                 finally:
                     tmp.unlink(missing_ok=True)
@@ -404,10 +445,11 @@ def link_cuda_dlls(folder: Path, log: Log) -> list[str]:
             linked.append((name, lib))
             break
     if linked:
-        venvs = ", ".join(sorted({_rel(lib.parents[4]) for _name, lib in linked}))
+        where = ", ".join(sorted({_rel(_venv_of(lib)) for _name, lib in linked}))
         size = sum(CUDA_DLLS[name][0] for name, _lib in linked)
-        log(f"NVIDIA's CUDA files for stable-diffusion.cpp ({size / 1e9:.2f} GB) are the same as PyTorch's in "
-            f"{venvs}: linked from there, which takes no extra disk space.")
+        log(f"NVIDIA's CUDA files for stable-diffusion.cpp ({size / 1e9:.2f} GB) are the same as "
+            f"{'PyTorch' if WINDOWS else 'the packages'}'s in {where}: linked from there, which takes no extra disk "
+            f"space.")
     return cuda_missing(folder)
 
 
@@ -454,7 +496,7 @@ def share_cuda_dlls(log: Log, folder: Path | None = None) -> int:
             shared = True
             break
         all_shared = all_shared and shared
-    if all_shared and CUDART.path.exists():
+    if all_shared and CUDART is not None and CUDART.path.exists():
         try:
             CUDART.path.unlink()
             freed += CUDART.size
@@ -480,11 +522,12 @@ def dry_run(log: Log, folder: Path | None = None) -> None:
     log(f"  [dry-run] {rel}: if the {len(SDCPP.files)} files of Spellcast3D's stable-diffusion.cpp build "
         f"({SDCPP.release.tag}) are not all there, unpack {_rel(SDCPP.path)}, downloaded first if it is not there: "
         f"{SDCPP.url} ({SDCPP.size / 1e9:.2f} GB, SHA-256 checked)")
-    for name in CUDART.files:
-        twins = ", ".join(_rel(lib.parents[4]) for lib in torch_libs(name)) or "no venv here yet"
-        log(f"  [dry-run] {rel}\\{name}: if missing, a hard link to PyTorch's when its SHA-256 is the pinned one "
-            f"({twins}), else from stable-diffusion.cpp's official release: {CUDART.url} "
-            f"({CUDART.size / 1e9:.2f} GB)")
+    for name in CUDA_DLLS:
+        twins = ", ".join(_rel(_venv_of(lib)) for lib in torch_libs(name)) or "no venv here yet"
+        fallback = (f"else from stable-diffusion.cpp's official release: {CUDART.url} ({CUDART.size / 1e9:.2f} GB)"
+                    if CUDART is not None else f"which pip installs into Qwen-Image's venv ({', '.join(CUDA_PACKAGES)})")
+        log(f"  [dry-run] {Path(rel) / name}: if missing, a hard link to a venv's copy when its SHA-256 is the pinned "
+            f"one ({twins}), {fallback}")
 
 
 def _rel(path: Path) -> str:

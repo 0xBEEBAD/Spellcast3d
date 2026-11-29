@@ -377,10 +377,12 @@ class QwenAdapter(ToolAdapter):
         sdcpp = paths.QWEN_SDCPP
         if not sdcpp.is_dir():
             raise StageError("Qwen-Image 2.1's image engine (stable-diffusion.cpp) is missing. Close Spellcast3D and "
-                             "start it again with run-spellcast3d.bat to finish the installation.")
+                             f"start it again with {paths.LAUNCHER} to finish the installation.")
         env = paths.clean_env(self.tool_id)
         # stable-diffusion.dll loads ggml-cuda.dll and the CUDA runtime DLLs from its own folder
         env["PATH"] = os.pathsep.join(part for part in (str(sdcpp), env.get("PATH")) if part)
+        if os.name != "nt":     # ... as the launcher itself loads NVIDIA's libraries by their names
+            env["LD_LIBRARY_PATH"] = os.pathsep.join(part for part in (str(sdcpp), env.get("LD_LIBRARY_PATH")) if part)
         # A [profiling] switch on (developers): the same server, started through the entry that attaches the profilers
         script = PROFILED_ENTRY if any(config.profiling().values()) else paths.LAUNCHERS / "qwen_server.py"
         log.info("Qwen-Image 2.1 reads: %s", model_files.qwen_files_words(self.quality, self.text_encoder,

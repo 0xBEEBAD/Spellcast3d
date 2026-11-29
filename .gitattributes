@@ -1,3 +1,5 @@
 # cmd.exe misreads batch files with LF-only line endings (labels, goto), so they are
 # always checked out with CRLF, whatever the developer's core.autocrlf says.
 *.bat text eol=crlf
+# The Linux scripts: bash misreads a line ending with a carriage return.
+*.sh text eol=lf

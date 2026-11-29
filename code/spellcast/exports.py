@@ -108,12 +108,37 @@ def explorer_allowed() -> bool:
     return os.environ.get(NO_EXPLORER_ENV) != "1"
 
 
+def desktop_here() -> bool:
+    """Whether windows can be opened: always on Windows; elsewhere only in a desktop session (a server reached
+    over SSH has none)."""
+    return os.name == "nt" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def _file_manager(target: Path, select: bool) -> list[str] | None:
+    """Off Windows: the command that opens the desktop's file manager on the folder `target`, or (select) on the
+    file `target` selected in its folder - the file managers' D-Bus call where a program for it is installed, else
+    the folder alone (xdg-open). None: no desktop, or neither program."""
+    if not desktop_here():
+        return None
+    send = shutil.which("dbus-send")
+    if select and send:
+        return [send, "--session", "--dest=org.freedesktop.FileManager1", "--type=method_call",
+                "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
+                f"array:string:{target.resolve().as_uri()}", "string:"]
+    opener = shutil.which("xdg-open")
+    return [opener, str(target.parent if select else target)] if opener else None
+
+
 def show_in_explorer(target: Path, select: bool) -> bool:
-    """Open File Explorer on the folder `target`, or (select) on the folder of the file `target` with it
-    selected. Not waited for. False when Explorer could not be started."""
+    """Open File Explorer (elsewhere: the desktop's file manager) on the folder `target`, or (select) on the folder
+    of the file `target` with it selected. Not waited for. False when it could not be started."""
     explorer = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "explorer.exe"
     # One command line, quoted the way explorer.exe parses it: /select,"<file>" (Windows paths have no ").
-    command = f'"{explorer}" /select,"{target}"' if select else f'"{explorer}" "{target}"'
+    command: str | list[str] | None = f'"{explorer}" /select,"{target}"' if select else f'"{explorer}" "{target}"'
+    if os.name != "nt":
+        command = _file_manager(target, select)
+        if command is None:
+            return False
     try:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, close_fds=True)

@@ -1512,10 +1512,19 @@ def check_qwen_downloads(r: Report) -> None:
     before releasing). A release GitHub does not have (HTTP 404: the engine's not published yet, or one taken down) is
     an error: every install would fail on that download."""
     r.section("Qwen-Image 2.1's pinned downloads")
-    for archive in (sdcpp.SDCPP, sdcpp.CUDART):
+    answered: dict[str, dict[str, Any] | None] = {}     # a release's assets, asked once (None: it did not answer)
+    for archive in (sdcpp.SDCPP, sdcpp.CUDART, *sdcpp.OTHER_SYSTEMS):
+        if archive is None:
+            continue
         release = f"{archive.release.repo} {archive.release.tag}"
+        if archive.release.api in answered and answered[archive.release.api] is None:
+            continue                # said for its first zip
         try:
-            assets = {a["name"]: a for a in _get_json(archive.release.api).get("assets", [])}
+            if archive.release.api not in answered:
+                answered[archive.release.api] = None
+                answered[archive.release.api] = {a["name"]: a
+                                                 for a in _get_json(archive.release.api).get("assets", [])}
+            assets = answered[archive.release.api] or {}
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 r.fail(f"GitHub has no release {release}, where the installer downloads {archive.name}: publish it "

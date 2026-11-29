@@ -1,12 +1,14 @@
-"""Native Windows dialogs the hub opens for the page (the page runs on this PC: server.LOCAL_CLIENTS): the folder
+"""Native dialogs the hub opens for the page (the page runs on this PC: server.LOCAL_CLIENTS): the folder
 picker of "Import folder" (the browser's own folder upload dialog would carry Edge's "Upload from mobile" button and
-read every file through the page; the hub reads the folder itself). A PowerShell child shows the dialog (Windows
-PowerShell is on every Windows PC); with SPELLCAST_NO_EXPLORER=1 (tests) nothing opens and None comes back.
+read every file through the page; the hub reads the folder itself). On Windows a PowerShell child shows the dialog
+(Windows PowerShell is on every Windows PC); on a Linux desktop zenity or kdialog does, whichever is installed.
+With SPELLCAST_NO_EXPLORER=1 (tests) nothing opens and None comes back.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from typing import Optional
 
@@ -37,12 +39,20 @@ TIMEOUT = 900.0         # the artist may take a while
 
 def pick_folder(title: str = "Choose the folder with the props' images, then press Open") -> Optional[str]:
     """The folder the artist picks (its path), or None (cancelled, no dialog possible, SPELLCAST_NO_EXPLORER=1)."""
-    if not exports.explorer_allowed() or os.name != "nt":
+    if not exports.explorer_allowed() or not exports.desktop_here():
         return None
     env = {**os.environ, "SPELLCAST_DIALOG_TITLE": title}
+    if os.name == "nt":
+        argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass",
+                "-Command", _SCRIPT]
+    elif shutil.which("zenity"):
+        argv = ["zenity", "--file-selection", "--directory", f"--title={title}"]
+    elif shutil.which("kdialog"):
+        argv = ["kdialog", "--title", title, "--getexistingdirectory", os.path.expanduser("~")]
+    else:
+        return None
     try:
-        run = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass",
-                              "-Command", _SCRIPT], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        run = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                              env=env, timeout=TIMEOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
