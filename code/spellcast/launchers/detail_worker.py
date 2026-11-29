@@ -18,7 +18,8 @@ picture does not hint at.
 runner (Apache-2.0; its code and two pure-Python packages beside the weights, models/qwen-image/detail/seedvr2):
 it draws the picture again at twice the size - clean edges, flat plates, real bevels where the painting was
 smeared. A whole 2048 sheet needs ~10 GB of the card, so it takes one figure of the sheet at a time (the
-figures stand apart on black; the depth picture says where): 4.1 GB at most, ~13 s a figure on an RTX 3060.
+figures stand apart on black; the depth picture says where). The runner is made for videos: detail_seedvr2.py
+has it compute a single picture without that work.
 """
 
 from __future__ import annotations
@@ -27,7 +28,6 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import sys
 import time
 import traceback
@@ -148,7 +148,7 @@ class Upscaled:
                     part[:, :, (top - t) * SCALE:(bottom - t) * SCALE, (left - l) * SCALE:(right - l) * SCALE]
         return made.float()
 
-    def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None, work: Path) -> torch.Tensor:
+    def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None) -> torch.Tensor:
         return held(small, self.enlarge(small))
 
 
@@ -162,11 +162,21 @@ FIGURE_SPECK = 400      # px: a speck of the depth picture smaller than this is 
 FIGURE_FEATHER = 6.0    # px of the larger picture: a figure's edge blends into the sheet enlarged smoothly
 FIGURE_MOST = 1_100_000     # px: the largest crop the card takes in one piece within 8 GB (6.1 GB at 1 MP)
 TONE_REACH = 6.0        # px of the sheet: the detailed picture keeps the given one's tone at this reach and coarser
-# Half the DiT's blocks stay in RAM, each brought over as it is used, and the VAE works in small tiles: the card
-# then peaks at 4.1 GB for the whole process (6.1 GB with every block on it; 7.6 GB with 1024 px tiles too), and the
-# time is the same (80 s for a sheet of six figures on an RTX 3060).
-SEEDVR2_SWAPPED = 16
-VAE_TILE = 512
+# The DiT's 32 blocks: as many as the card has room for stay on it in the precision it computes in (BLOCK_GB each),
+# the rest are brought over from RAM as they are used (the runner's swapping; at least one, which also has it leave
+# the model where it is between pictures). SEEDVR2_ROOM is what else the card must hold: the VAE at work on a tile,
+# the DiT's own working memory for the largest figure, a block on its way, and some to spare (measured: 2.0 to 2.5 GB
+# of the whole card's memory beyond the blocks that stay).
+BLOCKS, BLOCK_GB = 32, 0.2125
+SEEDVR2_ROOM = 3.0
+RESIDENT_LEAST = 4
+# The VAE works in tiles of this many pixels (under 1 GB at work on one), each sharing VAE_OVERLAP with the next.
+VAE_TILE, VAE_OVERLAP = 512, 64
+
+
+def resident_blocks(free_gb: float) -> int:
+    """How many of the DiT's blocks stay on a card with `free_gb` of its memory free."""
+    return max(RESIDENT_LEAST, min(BLOCKS - 1, int((free_gb - SEEDVR2_ROOM) / BLOCK_GB)))
 
 
 class Detailed:
@@ -182,23 +192,31 @@ class Detailed:
         # diffusers imports xformers when it is there, and Pixal3D's xformers refuses its flash-attn: the runner
         # does without either.
         sys.modules.setdefault("xformers", None)
+        swapped = BLOCKS - resident_blocks(torch.cuda.mem_get_info()[0] / 2 ** 30)
         asked = sys.argv
         sys.argv = [asked[0], "picture.png", "--model_dir", str(root), "--dit_model", SEEDVR2_DIT, "--batch_size",
                     "1", "--vae_encode_tiled", "--vae_decode_tiled", "--vae_encode_tile_size", str(VAE_TILE),
-                    "--vae_decode_tile_size", str(VAE_TILE), "--color_correction", "lab", "--cache_dit",
-                    "--cache_vae", "--output_format", "png"]
-        sys.argv += ["--dit_offload_device", "cpu", "--blocks_to_swap", str(SEEDVR2_SWAPPED)]
+                    "--vae_decode_tile_size", str(VAE_TILE), "--vae_encode_tile_overlap", str(VAE_OVERLAP),
+                    "--vae_decode_tile_overlap", str(VAE_OVERLAP), "--color_correction", "lab", "--cache_dit",
+                    "--cache_vae", "--dit_offload_device", "cpu", "--blocks_to_swap", str(swapped)]
         try:
             with contextlib.redirect_stdout(sys.stderr):     # (its log; stdout carries the answers)
                 import inference_cli
+                from src.core import generation_phases
+                from src.core.infer import VideoDiffusionInfer
+                from src.models.video_vae_v3.modules.attn_video_vae import VideoAutoencoderKL
                 self.args = inference_cli.parse_arguments()
         finally:
             sys.argv = asked
+        import detail_seedvr2
+
+        detail_seedvr2.install(VideoAutoencoderKL, VideoDiffusionInfer, generation_phases)
         inference_cli.debug.enabled = False
         self.cli = inference_cli
         self.cache: dict[str, Any] = {}                      # the runner's models, loaded at the first figure
+        print(f"SeedVR2: {BLOCKS - swapped} of its {BLOCKS} blocks stay on the card", file=sys.stderr)
 
-    def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None, work: Path) -> torch.Tensor:
+    def larger(self, small: torch.Tensor, given: np.ndarray, depth: Path | None) -> torch.Tensor:
         """Each figure of the sheet through SeedVR2, laid over the sheet enlarged smoothly, in its tone."""
         h, w = given.shape[:2]
         fine = F.interpolate(small, scale_factor=SCALE, mode="bicubic", align_corners=False)
@@ -206,37 +224,29 @@ class Detailed:
             raise RequestError("a detailed picture needs its sheet's depth picture (where the figures are)")
         with Image.open(depth) as opened:
             outline = np.asarray(opened.convert("L").resize((w, h), Image.Resampling.NEAREST)) > 0
-        work.mkdir(parents=True, exist_ok=True)
-        for n, (left, top, right, bottom, mask) in enumerate(figures(outline)):
+        for left, top, right, bottom, mask in figures(outline):
             crop = given[top:bottom, left:right]
             if crop.shape[0] * crop.shape[1] > FIGURE_MOST:
                 print(f"a figure of {crop.shape[1]}x{crop.shape[0]} px is more than the card takes in one piece: "
                       f"left as it is", file=sys.stderr)
                 continue
-            made = torch.from_numpy(self._figure(crop, work / f"figure{n}")).to("cuda").permute(2, 0, 1)[None]
+            made = self._figure(crop)
             share = cv2.GaussianBlur(cv2.resize(mask.astype(np.float32), (made.shape[3], made.shape[2]),
                                                 interpolation=cv2.INTER_LINEAR), (0, 0), FIGURE_FEATHER)
             share = torch.from_numpy(share).to("cuda")[None, None]
             part = fine[:, :, top * SCALE:bottom * SCALE, left * SCALE:right * SCALE]
-            part.mul_(1 - share).add_(made.float() / 255.0 * share)
+            part.mul_(1 - share).add_(made * share)
         return toned(small, fine)
 
-    def _figure(self, crop: np.ndarray, stem: Path) -> np.ndarray:
-        """A figure's crop through SeedVR2 (its runner reads and writes files) -> twice its size, bytes."""
-        given, made = stem.with_suffix(".in.png"), stem.with_suffix(".out.png")
-        Image.fromarray(crop).save(given, compress_level=1)
+    def _figure(self, crop: np.ndarray) -> torch.Tensor:
+        """A figure's crop (h x w x 3 bytes) through SeedVR2 -> 1 x 3 x 2h x 2w on the card, 0..1."""
+        frames = torch.from_numpy(crop.astype(np.float32) / 255.0)[None].to(torch.float16)
         self.args.resolution, self.args.max_resolution = min(crop.shape[:2]) * SCALE, 0
-        try:
-            with contextlib.redirect_stdout(sys.stderr):
-                self.cli.process_single_file(str(given), self.args, ["0"], str(made), format_auto_detected=False,
-                                             runner_cache=self.cache)
-            with Image.open(made) as opened:
-                picture = opened.convert("RGB")
-                size = (crop.shape[1] * SCALE, crop.shape[0] * SCALE)
-                return np.asarray(picture if picture.size == size else picture.resize(size, Image.Resampling.LANCZOS))
-        finally:
-            given.unlink(missing_ok=True)
-            made.unlink(missing_ok=True)
+        with contextlib.redirect_stdout(sys.stderr):
+            made = self.cli._process_frames_core(frames, self.args, "0", self.cli.debug, self.cache)
+        made = made[:1].to("cuda", torch.float32).permute(0, 3, 1, 2)
+        size = (crop.shape[0] * SCALE, crop.shape[1] * SCALE)
+        return made if made.shape[2:] == size else F.interpolate(made, size=size, mode="bicubic", antialias=True)
 
 
 def figures(outline: np.ndarray) -> list[tuple[int, int, int, int, np.ndarray]]:
@@ -294,11 +304,7 @@ def enlarge(network: Any, picture: Path, out: Path, depth: Path | None = None) -
     if h % SCALE or w % SCALE:                       # (a sheet's sides are multiples of 32)
         given = np.pad(given, ((0, h % SCALE), (0, w % SCALE), (0, 0)), mode="edge")
     small = torch.from_numpy(given).to("cuda").permute(2, 0, 1)[None].float() / 255.0
-    work = out.with_name(out.stem + ".figures")      # (the runner's files of a figure, gone as it is done)
-    try:
-        fine = network.larger(small, given, depth, work)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    fine = network.larger(small, given, depth)
     made = (fine[0, :, :h * SCALE, :w * SCALE].clamp_(0, 1) * 255.0).round_().to(torch.uint8)
     out.parent.mkdir(parents=True, exist_ok=True)
     # (the one wait for the card: the picture is needed now)

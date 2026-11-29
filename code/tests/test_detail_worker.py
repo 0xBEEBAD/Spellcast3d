@@ -1,6 +1,7 @@
 """The detail pass's own program (launchers/detail_worker.py): the upscaling network as its file names its layers,
-a picture taken through it tile by tile, and the hold that keeps a larger picture to the one it was made from. On
-the CPU, with a network of one block: no weights are needed.
+a picture taken through it tile by tile, and the hold that keeps a larger picture to the one it was made from; and
+what it puts into SeedVR2's runner for single pictures (launchers/detail_seedvr2.py). On the CPU, with networks of
+a few layers: no weights are needed.
 
 Runs in the pixal3d venv, with pytest from code/logs/profiling/pytools:
     set PYTHONPATH=code\\logs\\profiling\\pytools
@@ -24,6 +25,7 @@ from spellcast.install import models
 torch = pytest.importorskip("torch")
 if str(paths.LAUNCHERS) not in sys.path:     # the launchers are top-level modules of their folder
     sys.path.insert(0, str(paths.LAUNCHERS))
+import detail_seedvr2 as sv  # noqa: E402
 import detail_worker as dw  # noqa: E402
 
 
@@ -135,3 +137,85 @@ def test_the_program_answers_one_line_a_request_and_says_what_it_cannot_do() -> 
     assert dw.main(asked, answered) == 0
     first, second = (json.loads(line) for line in answered.getvalue().splitlines())
     assert "'enlarge' before 'load'" in first["error"] and "unknown kind '8k'" in second["error"]
+
+
+def test_as_many_of_the_dits_blocks_stay_on_the_card_as_it_has_room_for() -> None:
+    """One at least is swapped (the runner then leaves the model where it is), a few stay whatever the card."""
+    assert dw.resident_blocks(11.0) == dw.BLOCKS - 1
+    assert dw.resident_blocks(7.0) == int((7.0 - dw.SEEDVR2_ROOM) / dw.BLOCK_GB) == 18
+    assert dw.resident_blocks(7.0) * dw.BLOCK_GB + dw.SEEDVR2_ROOM <= 7.0, "an 8 GB card's free memory holds it"
+    assert dw.resident_blocks(2.0) == dw.RESIDENT_LEAST
+
+
+def test_a_causal_3d_convolution_of_one_frame_is_the_2d_one_with_its_steps_in_time_summed() -> None:
+    """What the VAE's layers do to a single frame - the frame repeated before it for a causal convolution, the
+    first step in time kept of what an upsampling layer makes - against the 2D layers `folded` makes of them."""
+    F = torch.nn.functional
+    torch.manual_seed(5)
+    x = torch.randn(1, 6, 9, 8)
+    state = {"decoder.a.weight": torch.randn(4, 6, 3, 3, 3), "encoder.down.weight": torch.randn(4, 6, 3, 3, 3),
+             "encoder.flat.weight": torch.randn(4, 6, 1, 3, 3), "encoder.norm.weight": torch.randn(6),
+             "decoder.up.upscale_conv.weight": torch.randn(6 * 8, 6, 1, 1, 1),
+             "decoder.up.upscale_conv.bias": torch.randn(6 * 8),
+             "decoder.plain.upscale_conv.weight": torch.randn(6 * 4, 6, 1, 1, 1),
+             "decoder.plain.upscale_conv.bias": torch.randn(6 * 4), "quant_conv.weight": torch.randn(2, 2, 1, 1, 1)}
+    made = sv.folded(state)
+    assert "quant_conv.weight" not in made and torch.equal(made["encoder.norm.weight"], state["encoder.norm.weight"])
+    repeated = x[:, :, None].expand(-1, -1, 3, -1, -1)                         # (the frame, and itself twice before it)
+    for name, stride in (("decoder.a.weight", 1), ("encoder.down.weight", 2)):
+        in_3d = F.conv3d(F.pad(repeated, (1, 1, 1, 1)), state[name], stride=stride)[:, :, 0]
+        assert torch.allclose(F.conv2d(x, made[name], stride=stride, padding=1), in_3d, atol=1e-4)
+    assert torch.allclose(F.conv2d(x, made["encoder.flat.weight"]), F.conv3d(x[:, :, None], state["encoder.flat.weight"])[:, :, 0])
+    for name, steps in (("decoder.up.upscale_conv", 2), ("decoder.plain.upscale_conv", 1)):
+        every = F.conv3d(x[:, :, None], state[f"{name}.weight"], state[f"{name}.bias"])       # b (x y z c) 1 h w
+        b, _, _, h, w = every.shape
+        laid = every.reshape(b, 2, 2, steps, 6, 1, h, w).permute(0, 4, 5, 3, 6, 1, 7, 2)      # b c f z h x w y
+        in_3d = laid.reshape(b, 6, steps, h * 2, w * 2)[:, :, 0]                              # (the first step in time)
+        in_2d = F.pixel_shuffle(F.conv2d(x, made[f"{name}.weight"], made[f"{name}.bias"]), 2)
+        assert torch.allclose(in_2d, in_3d, atol=1e-5), name
+
+
+def test_the_2d_vae_takes_the_3d_ones_layers_and_makes_pictures_of_the_right_size() -> None:
+    net = sv.Vae2d()
+    state = {}
+    for name, tensor in net.state_dict().items():                # the 3D file's shapes for the 2D network's layers
+        if tensor.ndim == 4 and ".upscale_conv." in name:
+            steps = 2 if ".up_blocks.0." in name or ".up_blocks.1." in name else 1
+            tensor = torch.randn(tensor.shape[0] * steps, tensor.shape[1], 1, 1, 1) * 0.05
+        elif tensor.ndim == 4:
+            tensor = (torch.randn(*tensor.shape[:2], 3 if tensor.shape[-1] == 3 else 1, *tensor.shape[2:]) * 0.02)
+        elif ".upscale_conv." in name:
+            tensor = torch.zeros(tensor.shape[0] * (2 if ".up_blocks.0." in name or ".up_blocks.1." in name else 1))
+        state[name] = tensor
+    net = sv.Vae2d.of(state)
+    with torch.inference_mode():
+        assert net.encoder(torch.rand(1, 3, 32, 48)).shape == (1, 2 * sv.LATENT, 4, 6)
+        assert net.decoder(torch.rand(1, sv.LATENT, 4, 6)).shape == (1, 3, 32, 48)
+
+
+def test_the_blocks_that_stay_on_the_card_are_cast_once_and_a_kept_dit_is_not_moved_away() -> None:
+    class Model(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.blocks = torch.nn.ModuleList(torch.nn.Linear(2, 2).half() for _ in range(4))
+            self.first = torch.nn.Linear(2, 2).half()
+            self.blocks_to_swap = 1                              # (the runner's: the last swapped block's index)
+
+    model = Model()
+    sv.cast_resident(model, torch.float32)
+    assert [block.weight.dtype for block in model.blocks] == [torch.float16] * 2 + [torch.float32] * 2
+    assert model.first.weight.dtype == torch.float16, "what is not a block stays as the file has it"
+    model.blocks[3].half()
+    sv.cast_resident(model, torch.float32)
+    assert model.blocks[3].weight.dtype == torch.float16, "once: not looked at again"
+
+    moved = []
+
+    class Phases:
+        cleanup_dit = staticmethod(lambda runner, debug=None, cache_model=False: moved.append(cache_model))
+
+    sv._dit_stays_between_pictures(Phases)
+    Phases.cleanup_dit("runner", debug=None, cache_model=True)
+    assert moved == [], "kept for the next picture: left where it is"
+    Phases.cleanup_dit("runner", debug=None, cache_model=False)
+    assert moved == [False]
