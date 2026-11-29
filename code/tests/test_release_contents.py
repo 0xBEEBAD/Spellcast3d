@@ -32,7 +32,7 @@ ROOT_OF_A_RELEASE = [".git", "HOW TO USE - INSTRUCTIONS.txt", "README - LICENSE.
                      "tools"]
 OLD_PATTERNS = ("/*", "!/code/tests/")              # the sparse checkout of the first release
 ROOT_FILES_LEFT_OUT = [".gitattributes", ".gitignore", ".gitmodules", "DEVELOPERS.md", "LICENSE", "README.md",
-                       "prepare_release.py"]
+                       "prepare_release.py", "spellcast_yt_video_demo_banner.jpg"]
 
 
 @functools.cache
@@ -146,6 +146,7 @@ def _origin(tmp_path: Path, git: Git) -> Path:
     _write(origin, {
         ".gitattributes": "*.bat text eol=crlf\n", ".gitignore": "/projects/\n/spellcast3d-config.ini\n",
         "README.md": "for GitHub\n", "DEVELOPERS.md": "d\n", "LICENSE": "agpl\n", "prepare_release.py": "pass\n",
+        "spellcast_yt_video_demo_banner.jpg": "for GitHub\n",
         "HOW TO USE - INSTRUCTIONS.txt": "how\n", "README - LICENSE.txt": "licenses\n",
         "run-browser/run.bat": "@echo off\n", "tools/update.bat": "@echo off\n", "models/README.txt": "m\n",
         "code/LICENSE": "agpl\n", "code/spellcast/z.py": "z1\n", "code/spellcast/profiling/p.py": "p\n",

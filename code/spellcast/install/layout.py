@@ -24,7 +24,8 @@ SHOWN: tuple[str, ...] = ("code", "models", "run-browser", "tools",
 # what is written for GitHub's pages and for developers (the licence's text is in code/LICENSE too). Still in git,
 # so an update never trips on them. Every tracked entry of the root is named here or in SHOWN.
 LEAVES_OUT: tuple[str, ...] = ("code/tests/", ".gitattributes", ".gitignore", ".gitmodules",
-                               "DEVELOPERS.md", "LICENSE", "README.md", "prepare_release.py")
+                               "DEVELOPERS.md", "LICENSE", "README.md", "prepare_release.py",
+                               "spellcast_yt_video_demo_banner.jpg")
 SPARSE_PATTERNS: tuple[str, ...] = ("/*", *(f"!/{entry}" for entry in LEAVES_OUT))      # git sparse-checkout --no-cone
 
 

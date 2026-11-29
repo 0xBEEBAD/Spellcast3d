@@ -40,6 +40,21 @@ def _own_hi3d_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pyte
 
 
 @pytest.fixture(autouse=True)
+def _no_detail_networks_of_the_pc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Omni-Texture's detail networks in the real models folder do not count in a test: no job of a test runs a
+    detail pass because this PC happens to have them (every prop asks for "detailed" until set otherwise). A test
+    that sets up a folder of its own (paths.MODELS_DETAIL), or says itself what is available, is not affected."""
+    from spellcast import paths
+
+    try:
+        from spellcast.adapters import omnitexture_detail
+    except ImportError:     # (a tool's venv, for its own tests: no hub job runs there)
+        return
+    real, own = omnitexture_detail.available, paths.MODELS_DETAIL
+    monkeypatch.setattr(omnitexture_detail, "available", lambda kind: paths.MODELS_DETAIL != own and real(kind))
+
+
+@pytest.fixture(autouse=True)
 def _no_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
     """The installer's downloader reaches only a server of the test's own (127.0.0.1): a test that forgets to replace a
     step fails at once instead of downloading GBs of AI models. Tests that replace models.download_file are not

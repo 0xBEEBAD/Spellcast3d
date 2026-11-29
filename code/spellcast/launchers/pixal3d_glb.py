@@ -55,6 +55,10 @@ is handed over, read back by another while the bake starts on the card), the sam
 Both paths use it: a batch hands finish_steps(...) to the engine (BatchHooks.finish), the reference path runs the
 same steps one after the other (run_all), so the GLB is the same whichever made it.
 
+A prop made without its texture (the engine's DecodedMesh has no texture volume) goes through the same steps: its
+bake has nothing to sample, and its export writes flat maps of the texture's size on the UVs (plain_maps) - a model
+like any other to the stages after, with room for Omni-Texture to paint.
+
 Only the stdlib (and the launchers' own stdlib modules) at module level: the hub's tests import pixal3d_server,
 which imports this file, without torch, numpy or PIL.
 """
@@ -99,6 +103,10 @@ REMESH_PROJECT = 0
 # same spot in three equally good samples). PIXAL3D_FILL_AFTER_REMESH: a number, or off.
 FILL_AFTER_REMESH_PERIMETER = 0.06
 RASTER_CHUNK = 100000                 # faces rasterized at a time (to_glb's own figure)
+# A model made without its texture: the base colour, roughness and metallic of every texel (the page's bare clay,
+# viewer3d.js CLAY, matt and no metal).
+PLAIN_COLOUR = (126, 133, 145)
+PLAIN_ROUGHNESS, PLAIN_METALLIC = 153, 0
 
 # What each step leaves in `state` for the steps after it. A step never removes its own inputs (a GPU step may run
 # twice after an out-of-memory); the step after it throws away what nothing reads any more.
@@ -574,8 +582,10 @@ class _Glb:
 
     def __init__(self, px: Any, attr_layout: dict, resolution: int, decimation_target: int, texture_size: int,
                  out_path: str, multi: bool, views: int, ss_retries: int, blocked: bool, rotation: Any,
-                 streak_warning: Callable[[Any], str | None], inline: bool, types: Any, faces: int = 0) -> None:
+                 streak_warning: Callable[[Any], str | None], inline: bool, types: Any, faces: int = 0,
+                 textured: bool = True) -> None:
         self.px = px
+        self.textured = bool(textured)                          # False: no texture volume, flat maps (plain_maps)
         self.faces = int(faces)                                 # of the decoded mesh
         # What its BVH takes on the card between two steps: nothing with host trees (the card copy lives only
         # inside the GPU step that uses it), else the tree the bvh step may be given room for.
@@ -819,6 +829,10 @@ class _Glb:
 
         _drop(state, CHARTS)                # unwrap's input; it is done
         self.report(BARS[3], 4, 6)          # to_glb's bar reaches this point once the unwrap is over
+        if not self.textured:               # nothing to sample: the export writes flat maps
+            _drop(state, HELD)
+            self.report(BARS[4], 5, 6)
+            return
         state["voxels"].prefetch()          # read back from the work folder meanwhile, by a thread
         if host_trees():
             # The tree in RAM stays in the state until the bake has succeeded: an attempt that runs out of memory
@@ -939,14 +953,40 @@ class _Glb:
 
     def export(self, state: dict) -> None:
         """CPU: the material, the trimesh turned to face +Z, the streak check and the file at out_path. Reads
-        UNWRAPPED and BAKED; writes "result", what the hub keeps with the mesh."""
+        UNWRAPPED and BAKED (a model without its texture: flat maps in their place, plain_maps); writes "result",
+        what the hub keeps with the mesh."""
         import numpy as np
-        import cv2
         import trimesh
         import trimesh.visual
         from PIL import Image
 
         _drop(state, SOURCE + VOXELS)       # bake's input; it is done
+        pool = _export_pool()
+        alpha_mode = 'OPAQUE'
+        if self.textured:
+            base_rgba, base_webp, metallic_roughness, metallic_roughness_webp = self._maps(state, pool)
+        else:
+            base_rgba, metallic_roughness = plain_maps(self.texture_size)
+            base_webp, metallic_roughness_webp = pool.submit(_webp, base_rgba), pool.submit(_webp, metallic_roughness)
+
+        # Standard PBR packs Metallic and Roughness into Blue and Green channels
+        material = trimesh.visual.material.PBRMaterial(
+            baseColorTexture=encoded_as_webp(Image.fromarray(base_rgba), base_webp),
+            baseColorFactor=np.array([255, 255, 255, 255], dtype=np.uint8),
+            metallicRoughnessTexture=encoded_as_webp(Image.fromarray(metallic_roughness), metallic_roughness_webp),
+            metallicFactor=1.0,
+            roughnessFactor=1.0,
+            alphaMode=alpha_mode,
+            doubleSided=False,              # to_glb: True if not remesh else False; the launcher remeshes
+        )
+        self._write(state, material)
+
+    def _maps(self, state: dict, pool: Any) -> tuple[Any, Any, Any, Any]:
+        """The baked texels (BAKED) -> the base colour with its alpha and the metallic-roughness map, their gaps
+        filled, each with the WebP bytes an export thread encodes meanwhile."""
+        import numpy as np
+        import cv2
+
         mask = state["mask"]
         attrs = state["texels"]
         attr_layout = self.attr_layout
@@ -957,7 +997,6 @@ class _Glb:
         metallic = np.clip(attrs[..., attr_layout['metallic']].numpy() * 255, 0, 255).astype(np.uint8)
         roughness = np.clip(attrs[..., attr_layout['roughness']].numpy() * 255, 0, 255).astype(np.uint8)
         alpha = np.clip(attrs[..., attr_layout['alpha']].numpy() * 255, 0, 255).astype(np.uint8)
-        alpha_mode = 'OPAQUE'
 
         # Inpainting: fill gaps (dilation) to prevent black seams at UV boundaries. cv2.inpaint fills each channel on
         # its own from the same mask (checked: the same pixels as one call per channel), so the three one-channel
@@ -966,7 +1005,6 @@ class _Glb:
         # call: most of a call is the order it fills the mask in), else in one call on one (OpenCV lets go of
         # Python's lock while it works). Each texture is encoded as WebP on an export thread as soon as it is
         # filled, while this thread builds the mesh; the file gets those bytes (encoded_as_webp).
-        pool = _export_pool()
         mask_inv = (~mask).astype(np.uint8)
         packed = np.concatenate([metallic, roughness, alpha], axis=-1)
         if EXPORT_THREADS >= 3:
@@ -981,18 +1019,14 @@ class _Glb:
         filled = [job.result() for job in base_jobs]
         base_color = np.stack(filled, axis=-1) if len(filled) == 3 else filled[0]
         base_rgba = np.concatenate([base_color, alpha], axis=-1)
-        base_webp = pool.submit(_webp, base_rgba)
+        return base_rgba, pool.submit(_webp, base_rgba), metallic_roughness, metallic_roughness_webp
 
-        # Standard PBR packs Metallic and Roughness into Blue and Green channels
-        material = trimesh.visual.material.PBRMaterial(
-            baseColorTexture=encoded_as_webp(Image.fromarray(base_rgba), base_webp),
-            baseColorFactor=np.array([255, 255, 255, 255], dtype=np.uint8),
-            metallicRoughnessTexture=encoded_as_webp(Image.fromarray(metallic_roughness), metallic_roughness_webp),
-            metallicFactor=1.0,
-            roughnessFactor=1.0,
-            alphaMode=alpha_mode,
-            doubleSided=False,              # to_glb: True if not remesh else False; the launcher remeshes
-        )
+    def _write(self, state: dict, material: Any) -> None:
+        """The unwrapped mesh (UNWRAPPED) with `material`, turned to face +Z, checked for streaks and written to
+        out_path; "result" into the state."""
+        import numpy as np
+        import trimesh
+        import trimesh.visual
 
         # --- Coordinate system conversion & final object ---
         # Copies: to_glb's came from the card; these must not write into the state's tensors.
@@ -1027,11 +1061,24 @@ class _Glb:
             raise self.types.PropFailed(str(exc), "input") from None
         glb.export(self.out_path, extension_webp=True)
         state["result"] = {"mode": "multi" if self.multi else "single", "views": self.views if self.multi else 1,
-                           "warning": warning, "ss_retries": self.ss_retries, "resolution": self.resolution}
+                           "warning": warning, "ss_retries": self.ss_retries, "resolution": self.resolution,
+                           **({} if self.textured else {"textured": False})}
 
     @staticmethod
     def result(state: dict) -> dict:
         return dict(state["result"])
+
+
+def plain_maps(size: int) -> tuple[Any, Any]:
+    """The maps of a model made without its texture, `size` a side: its base colour with its alpha (PLAIN_COLOUR,
+    opaque) and its metallic-roughness map (green: roughness, blue: metallic), the same in every texel."""
+    import numpy as np
+
+    base = np.empty((size, size, 4), np.uint8)
+    base[...] = (*PLAIN_COLOUR, 255)
+    packed = np.empty((size, size, 3), np.uint8)
+    packed[...] = (0, PLAIN_ROUGHNESS, PLAIN_METALLIC)
+    return base, packed
 
 
 def finish_steps(px: Any, mesh: Any, attr_layout: dict, resolution: int, decimation_target: int, texture_size: int,
@@ -1040,7 +1087,8 @@ def finish_steps(px: Any, mesh: Any, attr_layout: dict, resolution: int, decimat
                  types: Any = None, work_folder: Path | str | None = None) -> Any:
     """The decoded `mesh` (vertices, faces, coords, attrs: the engine's DecodedMesh, or the reference pipeline's
     mesh) -> a FinishSteps whose five steps write the GLB to `out_path` and whose result is what the hub keeps with
-    the mesh: {"mode", "views", "warning", "ss_retries", "resolution"} (save_glb's answer and the resolution).
+    the mesh: {"mode", "views", "warning", "ss_retries", "resolution"} (save_glb's answer and the resolution), and
+    "textured": False for a mesh that came without a texture volume (`mesh.attrs` None: flat maps, plain_maps).
     `work_folder`: the prop's own folder in the batch's work folder, where its texture volume waits for the bake
     (TextureVoxels); None keeps it in RAM.
 
@@ -1055,10 +1103,11 @@ def finish_steps(px: Any, mesh: Any, attr_layout: dict, resolution: int, decimat
     The mesh's tensors are copied to the CPU when they are not there (the reference pipeline's are on the card;
     its caller can let go of them once this returns). `native_mib` is left to the engine (parts.glb_reserve)."""
     types = types if types is not None else staged_types()
+    textured = getattr(mesh, "attrs", None) is not None
     glb = _Glb(px, attr_layout, resolution, decimation_target, texture_size, out_path, multi, views, ss_retries,
-               blocked, rotation, streak_warning, inline, types, faces=int(mesh.faces.shape[0]))
+               blocked, rotation, streak_warning, inline, types, faces=int(mesh.faces.shape[0]), textured=textured)
     state = {"vertices": mesh.vertices.cpu(), "faces": mesh.faces.cpu(),
-             "voxels": TextureVoxels(mesh.coords.cpu(), mesh.attrs.cpu(), work_folder)}
+             "voxels": TextureVoxels(mesh.coords.cpu(), mesh.attrs.cpu(), work_folder) if textured else None}
     known = {f.name for f in dataclasses.fields(types.FinishSteps)}
     extra = {name: value for name, value in (("release", glb.release), ("holds_mib", glb.holds_mib)) if name in known}
     return types.FinishSteps(steps=[(kind, getattr(glb, name)) for kind, name in STEPS],

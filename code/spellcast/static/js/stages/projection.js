@@ -16,7 +16,7 @@ import { field, segmented, sliderField, toggle } from '../controls.js';
 import { attempt, confirmDialog } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, discordCorner, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine, gateOpen,
-  jobState, rowAction, statsBlock, thumbUrl, toolGate,
+  jobState, rowAction, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import { bakeFresh, highPoly, omniChosen, omniOwn, omniTextured, omnitextureUsed, retopoSkipped } from './rules.js';
 import { createPaintBar } from './paintbar.js';
@@ -27,6 +27,8 @@ const RAY_MIN = 0.1;
 const RAY_MAX = 10;
 const RAY_DEFAULT = 1;
 const HARD_EDGE_DEFAULT = 60;
+// Over a prop that is not being baked while others are: no model is drawn until the job is done.
+const HELD = 'The models show once the textures are baked';
 
 let host = null;
 let ctx = null;
@@ -151,11 +153,18 @@ function buildProp(prop) {
       t.note ? h('span', { class: 'chip' }, icon('info'), t.note) : null,
       stale ? h('span', { class: 'chip warn', title: 'The 3D model, its Omni-Texture or the clean mesh changed after this bake. Bake again to update the textures.' },
         icon('alert'), STALE) : null);
-    const key = t.url ? `${t.kind}|${t.url}` : `empty|${side}|${!p.mesh?.glb}`;
+    // No model is drawn while textures are being baked: drawing takes from what bakes them. The progress stays
+    // in its place.
+    const held = !!t.url && !!stageJob('projection');
+    const key = held ? 'held' : t.url ? `${t.kind}|${t.url}` : `empty|${side}|${!p.mesh?.glb}`;
     if (key === shown) return;
     shown = key;
     shownBake = null;
     syncPaint(p);
+    if (held) {
+      pane.message(h('div'));
+      return;
+    }
     if (!t.url) {
       pane.message(t.empty);
       return;
@@ -324,7 +333,7 @@ function buildProp(prop) {
     why.textContent = reason;
     gate.sync();
     error.sync(p);
-    busy.sync(p);
+    busy.sync(p, HELD);
     heading.set(p, auto && j?.phase === 'running' ? 'Following the prop being baked' : '',
       thumbUrl(p, 'projection') || thumbUrl(p, 'mesh') || (p.images?.chosen ? thumbUrl(p, 'images') || boxFile(p, p.images.chosen, 'images') : null));
   }

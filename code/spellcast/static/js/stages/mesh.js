@@ -1,5 +1,9 @@
 // Stage 2, 3D: each prop's picture (or the views sliced from its pictures) becomes a textured 3D model
-// (Pixal3D). The workbench shows the prop's model in the 3D viewer with its map bar (and a Wireframe toggle
+// (Pixal3D). Nothing is made by arriving here: "Generate 3D" in the viewport's lower-left corner makes the model
+// of every prop that lacks one, and "Without textures" to its right makes them without their texture (the shape
+// and its UVs, plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on
+// to Omni-Texture once every prop that can have a 3D model has one.
+// The workbench shows the prop's model in the 3D viewer with its map bar (and a Wireframe toggle
 // at its right end, for the model's triangles), its settings, "Make 3D again" and the [.glb] [.fbx] [.obj] buttons that save it into the project folder; an imported prop
 // shows the texture maps its import found instead of the settings. "Import 3D model" (or a drop on the
 // workbench) brings the artist's own 3D model in as a new prop. Several views need Pixal3D's multi-view
@@ -13,17 +17,20 @@
 
 import { formatBytes, formatCount, h, plural } from '../dom.js';
 import { icon } from '../icons.js';
-import { getProp, jobFor, store } from '../store.js';
+import { boxesOf, getProp, jobFor, store } from '../store.js';
 import { downloadHi3d, downloadMultiview, queueSettings, startJob } from '../actions.js';
 import { progressBar, rowField, segmented, seedInput, sliderField, spinner } from '../controls.js';
 import { ShellRefusal, attempt, confirmDialog, modal, toast } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox,
-  gateLine, gateOpen, jobState, liveDeps, rowAction, stageJob, thumbUrl, toolGate,
+  gateLine, gateOpen, jobState, liveDeps, stageJob, thumbUrl, toolGate,
 } from './common.js';
-import { asideHint, effectiveViews, frontOnly, madeWith, meshFresh, meshGeometry, smallViewsHint, tileable } from './rules.js';
+import {
+  asideHint, effectiveViews, frontOnly, madeWith, meshFresh, meshGeometry, meshMissing, meshPlan, meshTextured,
+  planCount, planSummary, smallViewsHint, tileable,
+} from './rules.js';
 import { fasterSwitch } from './faster.js';
-import { exportButtons, modelPane, rememberWireframe, wireframeOn } from './preview.js';
+import { DEFAULT_VIEW, exportButtons, modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
   NO_MODEL, detectedMaps, importModelBox, modelDropTarget, pickModelFiles, usableModelFiles,
 } from './modelimport.js';
@@ -36,6 +43,14 @@ const NO_FRONT = 'Mark one of the slices as Front in Images: the 3D model is bui
 const FRONT_ONLY = 'Used the front view only: the multi-view models aren’t downloaded yet.';
 // Over a prop that has its 3D model while others are still being made: the model shows once all are made.
 const HELD = 'Its 3D model shows once all are made';
+// A model made without its texture (rules.meshTextured), on the model and in its numbers.
+const NO_TEXTURE = 'No texture';
+const NO_TEXTURE_HINT = 'Made without a texture: plain grey until Omni-Texture paints it. “Make 3D again” on the '
+  + 'right makes it with one.';
+// Why the call to action waits (ctaEnabled).
+const MAKING = 'The 3D models are being made. Wait until they are done.';
+const missingHint = (n) => `${plural(n, 'prop')} ${n === 1 ? 'has' : 'have'} no 3D model yet: press “Generate 3D” in `
+  + 'the corner of the viewport first.';
 const DEFAULT_QUALITY = 1536;     // High: the voxel grid a new prop is made at (projects.STAGE_DEFAULTS)
 
 /** The number of views the prop's 3D model is made from now (rules.effectiveViews). */
@@ -123,6 +138,7 @@ let root = null;         // host > root: the prop view and the import progress o
 let ctx = null;
 let view = null;         // the prop view on screen: {key, el, update(prop), destroy()}
 let shownId = null;      // the prop shown last, kept while nobody picks another
+let lastView = DEFAULT_VIEW;   // the map view picked last, kept from prop to prop
 let importing = null;    // {text, fraction} while the artist's model becomes a new prop
 const importBar = progressBar(null);
 const importText = h('span');
@@ -192,6 +208,79 @@ async function dropped(files) {
   }
 }
 
+// ---- "Generate 3D" and "Without textures", in the viewport's lower-left corner ---------------------------------
+
+const PLAIN = 'Without textures';
+const PLAIN_DOES = 'Each gets its shape and its UVs, with plain grey maps in place of a texture: quicker, for props '
+  + 'that Omni-Texture paints anyway.';
+
+/**
+ * The two buttons that start the job for every prop that lacks an up-to-date 3D model (rules.meshPlan): the first
+ * makes them with their texture, the second, to its right, without (the job's "textured": false). "… again" once
+ * no prop lacks one (asked first: every 3D model made from a picture is made anew). Hidden where this computer
+ * makes no 3D models.
+ */
+function goButtons() {
+  const words = h('span');
+  const count = h('span', { class: 'go-count' });
+  const glyph = h('span', { class: 'ms-glyph' });
+  let starting = false;
+  const whole = h('button', { type: 'button', class: 'btn primary ms-go', onclick: () => go(true) }, glyph, words, count);
+  const plain = h('button', { type: 'button', class: 'btn ms-go ms-plain', onclick: () => go(false) }, PLAIN);
+  const el = h('div', { class: 'ms-go-row' }, whole, plain);
+
+  async function go(textured) {
+    if (starting) return;
+    const deps = liveDeps();
+    let plan = meshPlan(boxesOf(), deps);
+    if (!plan.length) {
+      plan = meshPlan(boxesOf(), deps, { again: true });
+      const n = planCount(plan, 'mesh');
+      if (!n || !(await confirmDialog({
+        title: `Make ${n === 1 ? 'the 3D model' : `${n} 3D models`} again${textured ? '' : ', without textures'}?`,
+        ok: 'Make them again',
+        message: 'Every prop has its 3D model already. Making them again replaces them; their clean meshes, '
+          + 'Omni-Textures and bakes are then of the old models and need making again too.',
+      }))) return;
+    }
+    starting = true;
+    sync();
+    await attempt(async () => {
+      for (const [stage, ids, tool] of plan) await startJob(stage, ids, { tool, params: textured ? null : { textured: false } });
+    });
+    starting = false;
+    sync();
+  }
+
+  function sync() {
+    el.hidden = unsupported();
+    if (el.hidden) return;
+    const deps = liveDeps();
+    const todo = meshPlan(boxesOf(), deps);
+    const again = todo.length ? [] : meshPlan(boxesOf(), deps, { again: true });
+    const busy = starting || (!todo.length && !!stageJob('mesh'));
+    const n = planCount(todo.length ? todo : again, 'mesh');
+    whole.disabled = plain.disabled = busy || !n;
+    whole.classList.toggle('working', busy);
+    words.textContent = busy ? 'Generating 3D…' : todo.length || !again.length ? 'Generate 3D' : 'Generate 3D again';
+    count.textContent = n && !busy ? String(n) : '';
+    count.hidden = !count.textContent;
+    const shown = busy ? 'working' : 'cube';
+    if (glyph.dataset.icon !== shown) {
+      glyph.dataset.icon = shown;
+      glyph.replaceChildren(busy ? spinner() : icon('cube'));
+    }
+    const does = todo.length ? planSummary(todo) : n ? `${planSummary(again)} Every one is made anew.` : '';
+    whole.title = busy ? 'The 3D models are being made. The props’ tiles say how far each one is.'
+      : n ? `${does} Each gets its shape and its texture.`
+        : boxesOf().length ? 'Every prop has its 3D model. A prop needs a picture before it can become 3D.'
+          : 'Make some props in Images first.';
+    plain.title = busy ? whole.title : n ? `${does} ${PLAIN_DOES}` : whole.title;
+  }
+  el.sync = sync;
+  return el;
+}
+
 // ---- one prop -------------------------------------------------------------------------------------
 
 function buildProp(prop) {
@@ -202,12 +291,13 @@ function buildProp(prop) {
   const s = settings();
 
   // ---- left: the model -----------------------------------------------------------------------
-  const pane = modelPane();
+  const pane = modelPane({ onView: (mode) => { lastView = mode; } });
   pane.maps.offerWireframe(wireframeOn('mesh', false), (on) => rememberWireframe('mesh', on));
   const busy = busyLayer('mesh');
   const convertText = h('div', { class: 'sv-busy-text' });
   const converting = h('div', { class: 'sv-busy', hidden: true }, spinner(), convertText);
-  pane.stage.append(busy, converting);
+  const go = goButtons();
+  pane.stage.append(busy, converting, go);
   const media = h('div', { class: 'sv-media' }, pane.el);
 
   let shownModel = null;
@@ -218,6 +308,7 @@ function buildProp(prop) {
     pane.badges(
       p.mesh?.imported ? h('span', { class: 'chip', title: 'You imported this model. Its texture maps are listed on the right.' },
         icon('upload'), 'Your own model') : null,
+      glb && !meshTextured(p) ? h('span', { class: 'chip', title: NO_TEXTURE_HINT }, icon('info'), NO_TEXTURE) : null,
       stale && againForViews(p)
         ? h('span', { class: 'chip warn', title: 'The multi-view models are here now: make it again to use every view.' },
           icon('alert'), 'Made from the front view only')
@@ -236,7 +327,7 @@ function buildProp(prop) {
       return;
     }
     if (glb) {
-      pane.show(boxFile(p, glb, 'mesh'), 'glb', afterMove(ctx, thumbUrl(p, 'mesh')));
+      pane.show(boxFile(p, glb, 'mesh'), 'glb', { view: lastView, ...afterMove(ctx, thumbUrl(p, 'mesh')) });
       return;
     }
     const picture = chosen && !working ? h('img', { class: 'sv-ghost-pic', src: boxFile(p, chosen, 'images'), alt: '', draggable: 'false' }) : null;
@@ -394,6 +485,7 @@ function buildProp(prop) {
       typeof st.seconds === 'number' ? `Made in ${duration(st.seconds)}` : '',
       !p.mesh?.imported && st.seed != null ? `Seed ${st.seed}` : '',
       !p.mesh?.imported && st.views >= 2 ? `${st.views} views` : '',
+      p.mesh?.glb && !meshTextured(p) ? NO_TEXTURE : '',
     ].filter(Boolean).join(' · ');
   }
 
@@ -462,6 +554,7 @@ function buildProp(prop) {
     gate.hidden ||= !p.images?.chosen;   // an imported prop needs no 3D generator
     error.sync(p);
     busy.sync(p, p.mesh?.glb ? HELD : '');
+    go.sync();
     syncShape(p);
     syncQuality();
     more.hidden = !faster.applies();
@@ -565,13 +658,19 @@ export default {
   /** The prop the workbench shows. */
   shownId: () => shownId,
 
-  /** Omni-Texture is optional: the call to action only goes there (its own call to action retopologizes). */
-  ctaEnabled: () => ({ enabled: true }),
+  /**
+   * On to Omni-Texture (which is optional: the call to action only goes there) once every prop that can have a 3D
+   * model has one - never a tileable texture, nor a prop without a picture - and none is being made. Where this
+   * computer makes no 3D models nothing is waited for.
+   */
+  ctaEnabled() {
+    if (unsupported()) return { enabled: true };
+    if (stageJob('mesh')) return { enabled: false, blocked: true, hint: MAKING };
+    const missing = meshMissing(boxesOf()).length;
+    return missing ? { enabled: false, blocked: true, hint: missingHint(missing) } : { enabled: true };
+  },
 
   async onCta() {},
-
-  /** "Make 3D for 3 props": every prop with a picture and no fresh model, made right here. */
-  rowAction: () => rowAction('mesh', shownId, 'Make 3D for', 'cube'),
 
   /** Imports the artist's own 3D model (its files, or a .zip) as a new prop. */
   async onPlus() {

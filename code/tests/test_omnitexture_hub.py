@@ -92,7 +92,8 @@ def test_projects_saved_before_omnitexture_open_on_the_stage_they_had(tmp_path: 
                       "Retopo": "retopo"}
     # A block that is not right is repaired: chosen is True or False, views a list of paths.
     block = store.get_prop("Row2", "p_025d38")["omnitexture"]
-    assert block == {"settings": {"chosen": False}, "views": [], "projected": [], "layers": [], "sheets": [],
+    assert block == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25}, "views": [], "projected": [],
+                     "layers": [], "sheets": [],
                      "steps": [], "repaints": [], "bases": [], "glb": None, "source_mesh": None,
                      "stale": False, "stats": None, "painted": False}
 
@@ -103,12 +104,13 @@ def test_the_choice_is_a_setting_a_new_prop_never_inherits(tmp_path: Path) -> No
     store = ProjectStore(tmp_path / "projects")
     store.create_project("P")
     prop = store.add_prop("P", "Barrel")
-    assert prop["omnitexture"] == {"settings": {"chosen": False}, "glb": None, "source_mesh": None, "views": [],
+    assert prop["omnitexture"] == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25},
+                                    "glb": None, "source_mesh": None, "views": [],
                                     "projected": [], "layers": [], "sheets": [], "steps": [], "repaints": [],
                                     "bases": [], "stale": False, "stats": None, "painted": False}
     pid = prop["id"]
     assert store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": True}}})["omnitexture"]["settings"] == {
-        "chosen": True}
+        "chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     with pytest.raises(ProjectError, match="either chosen for Omni-Texture or not"):
         store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": "yes"}}})
     with pytest.raises(ProjectError):
@@ -263,12 +265,13 @@ def test_a_omnitexture_job_runs_on_qwen_for_the_chosen_props(api: Any, paint: Fa
     assert [(c["prop"], c["stage"]) for c in paint.calls] == [(crate, "omnitexture"), (barrel, "omnitexture")]
     port = client.get("/api/status").json()["tools"][paths.QWEN]["port"]
     assert all(c["base_url"] == f"http://127.0.0.1:{port}" for c in paint.calls), "Qwen-Image's own server"
-    assert paint.calls[0]["params"] == {"chosen": True}
+    assert paint.calls[0]["params"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     prop = next(p for p in client.get("/api/projects/Demo").json()["props"] if p["id"] == barrel)
     assert prop["omnitexture"]["glb"] == "omnitexture/ot_002/omnitexture.glb"
     assert prop["omnitexture"]["views"] == ["omnitexture/ot_002/view_1.png"]
     assert (prop["omnitexture"]["stale"], prop["omnitexture"]["source_mesh"]) == (False, "mesh/mesh.glb")
-    assert prop["omnitexture"]["settings"] == {"chosen": True} and omnitexture_used(prop)
+    assert prop["omnitexture"]["settings"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25}
+    assert omnitexture_used(prop)
     assert client.get("/api/status").json()["stage_tools"]["omnitexture"] == [paths.QWEN]
 
     paint.fail = "Qwen-Image 2.1 could not paint this model."
@@ -483,14 +486,14 @@ def _paint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, albedo: FakeAlbedo,
            own: tuple[str, ...] = (), worker: FakeWorker | None = None,
            card_side: int | None = None, had: Callable[[Path], dict[str, Any]] | None = None,
            workers: Callable[[], FakeWorker] | None = None,
-           prop_dir: Path | None = None) -> tuple[dict[str, Any], FakeWorker, list[str]]:
+           prop_dir: Path | None = None, textured: bool = True) -> tuple[dict[str, Any], FakeWorker, list[str]]:
     """omnitexture.run on a prop with a 3D model, Qwen-Image's painting and the worker played by fakes -> (the
     patch it returned, the worker, the warnings it gave the artist). params: the job's; asked: takes what
     Qwen-Image was asked, view by view; own: the prop's own pictures (mesh/views/); worker: another than the
     two-view FakeWorker; card_side: Qwen-Image's word for the largest sheet it draws (None: it does not say);
     had: makes the result the prop has before the job in its folder -> its "omnitexture" block; workers: makes
     each worker asked for (the job's, then the one that puts repaints on again); prop_dir: the prop's folder in a
-    store (its 3D model there already), else one made here."""
+    store (its 3D model there already), else one made here; textured: false for a 3D model made without its texture."""
     from spellcast.adapters import qwen
 
     async def generate(ctx: StageContext, body: dict[str, Any]) -> dict[str, Any]:
@@ -521,7 +524,8 @@ def _paint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, albedo: FakeAlbedo,
     ctx = StageContext(project="P", prop_id="p1", prop_dir=prop_dir, base_url="http://qwen", client=None,  # type: ignore[arg-type]
                        settings={}, report=lambda f, m: None, cancelled=lambda: False, stage="omnitexture",
                        warn=warnings.append)
-    prop = {"mesh": {"glb": "mesh/mesh.glb"}, **({"omnitexture": had(prop_dir)} if had else {})}
+    prop = {"mesh": {"glb": "mesh/mesh.glb", **({} if textured else {"textured": False})},
+            **({"omnitexture": had(prop_dir)} if had else {})}
     patch = asyncio.run(omnitexture.run(ctx, prop, {"seed": 5, **(params or {})}))
     return patch, worker, warnings
 
@@ -781,8 +785,8 @@ def test_views_laid_out_together_are_painted_in_one_picture_and_go_on_view_by_vi
     sheet = "omnitexture/ot_001/sheets/1"
     assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", "model.png"]
     assert Path(asked[0]["init_image"]).parent.name == "1" and "mask_image" not in asked[0]
-    # a sheet starts from the textured model, one step in (a view alone: from its depth map, all of it drawn anew)
-    assert (Path(asked[0]["init_image"]).name, asked[0]["strength"]) == ("model.png", omnitexture.SHEET_STRENGTH)
+    # a sheet is drawn from noise, as a view alone: the model's own texture is never what it starts from
+    assert (Path(asked[0]["init_image"]).name, asked[0]["strength"]) == ("1-render.png", omnitexture.STRENGTH)
     assert albedo.calls == [("answer.png", "albedo.png", "turbo")]
     assert _names(worker.calls[3]) == {
         "cmd": "paint", "index": 0, "picture": "sheets/1/albedo.png", "colour": "sheets/1/answer.png",
@@ -855,11 +859,12 @@ def test_a_stage_job_asks_the_worker_for_sheets_up_to_2048(tmp_path: Path, monke
     assert patch["stats"]["sheet_side"] == 2048, "kept: a view taken off later is laid out with the same sides"
 
 
-def test_a_jobs_own_strength_is_every_pictures_else_a_sheet_starts_one_step_in(
+def test_a_jobs_own_strength_is_every_pictures_else_every_picture_is_drawn_from_noise(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stage: a sheet of several views at SHEET_STRENGTH, a view alone at STRENGTH. The settings' test's
-    "strength" is every picture's."""
-    for params, strengths in ((None, [omnitexture.SHEET_STRENGTH, omnitexture.STRENGTH]), ({"strength": 0.6}, [0.6, 0.6])):
+    """The stage: a sheet of several views and a view alone at STRENGTH, where the Turbo draws all of the picture
+    anew. The settings' test's "strength" is every picture's."""
+    assert omnitexture.STRENGTH >= 0.875 and not hasattr(omnitexture, "SHEET_STRENGTH")
+    for params, strengths in ((None, [omnitexture.STRENGTH, omnitexture.STRENGTH]), ({"strength": 0.6}, [0.6, 0.6])):
         asked: list[dict[str, Any]] = []
         _paint(tmp_path / ("stage" if params is None else "test"), monkeypatch, FakeAlbedo(), params=params,
                asked=asked, worker=FakeSheetWorker([[0, 2], [1]], side=1536), card_side=2048)
@@ -999,6 +1004,9 @@ def test_a_job_from_the_models_own_texture_asks_qwen_image_nothing(tmp_path: Pat
     painting, put onto the model as it comes (in one tone from every side: nothing to agree), no lighting taken off
     - for the detail pass after the job to draw finer. Its result is an Omni-Texture like any other, and says what
     it was made from. With Detail on Original there is nothing for it to do."""
+    from spellcast.adapters import omnitexture_detail
+
+    monkeypatch.setattr(omnitexture_detail, "available", lambda kind: True)     # (its network is on this PC)
     asked: list[dict[str, Any]] = []
     for case, worker in (("alone", FakeWorker()), ("sheet", FakeSheetWorker([[0, 2], [1]], side=1536))):
         albedo = FakeAlbedo()
@@ -2693,10 +2701,34 @@ def test_a_result_composed_from_larger_pictures_says_so_in_the_project_file_too(
         assert bases == [{"glb": larger, "views": [view], "detail": "upscaled"}, {"glb": ST, "views": [view]}]
 
 
+def test_the_models_own_texture_is_never_what_a_painting_starts_from(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Qwen-Image goes by the depth map and the prop's own pictures alone: a sheet of several views and a view
+    alone both start from noise (their depth map in name), with its texture or without, and the model with its
+    own texture is no picture of theirs. So a model made without its texture is painted like any other; only
+    "Upscale / Detail its original" has nothing to make finer on it, and says so."""
+    for textured in (True, False):
+        asked: list[dict[str, Any]] = []
+        _patch, worker, _ = _paint(tmp_path / str(textured), monkeypatch, FakeAlbedo(), asked=asked,
+                                   own=("0_front.png", "1_back.png"), worker=FakeSheetWorker([[0, 2], [1]]),
+                                   textured=textured)
+        assert len(asked) == 2 and all("start" not in call for call in worker.calls)
+        for body in asked:
+            assert (Path(body["init_image"]).name, body["strength"]) == ("1-render.png", omnitexture.STRENGTH)
+            assert "model.png" not in [Path(picture).name for picture in body["ref_images"]]
+    with pytest.raises(StageError, match="made without a texture"):
+        _paint(tmp_path / "own", monkeypatch, FakeAlbedo(), params={"from_model": True, "detail": "detailed"},
+               textured=False)
+
+
 def test_a_prop_that_asks_for_detail_has_its_worker_keep_the_plan_for_the_pass(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Asked right after the load, beside the model the job writes; an older job's plan the pass never used goes.
-    A prop left as painted keeps none."""
+    A prop left as painted keeps none, nor one whose kind's network is not on this PC (no pass follows)."""
+    from spellcast.adapters import omnitexture_detail
+
+    here = {"upscaled"}
+    monkeypatch.setattr(omnitexture_detail, "available", lambda kind: kind in here)
     old = tmp_path / "prop" / "omnitexture" / "ot_000" / omnitexture.PLAN
     old.parent.mkdir(parents=True)
     old.write_bytes(b"plan")
@@ -2705,8 +2737,11 @@ def test_a_prop_that_asks_for_detail_has_its_worker_keep_the_plan_for_the_pass(
     assert Path(worker.calls[1]["out"]).parent.name == "ot_001.tmp"
     assert omnitexture.kept_plan(tmp_path / "prop", ST).is_file()
     assert omnitexture.detail_asked({"detail": "original"}) is omnitexture.detail_asked({}) is None
-    _patch, worker, _ = _paint(tmp_path / "plain", monkeypatch, FakeAlbedo(), params={"detail": "original"})
-    assert "keep_plan" not in [call["cmd"] for call in worker.calls]
+    for case, detail in (("plain", "original"), ("absent", "detailed")):
+        _patch, worker, _ = _paint(tmp_path / case, monkeypatch, FakeAlbedo(), params={"detail": detail})
+        assert "keep_plan" not in [call["cmd"] for call in worker.calls], case
+    assert [omnitexture.detail_here({"detail": kind}) for kind in ("upscaled", "detailed", "original")] == [
+        "upscaled", None, None]
 
 
 class FakeHandPaint(FakeFades):

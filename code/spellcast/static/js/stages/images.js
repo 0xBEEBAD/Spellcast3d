@@ -26,7 +26,7 @@ import { isNewest, isUndoKey, undoList, undoStamp } from '../undo.js';
 import { licenseChip, licenseLine } from '../licenses.js';
 import { fullMotion, ring, ripple, settle } from '../shell/anim.js';
 import {
-  INPUTS_KEY, boxFile, busyLayer, carryDown, discordCorner, donateCorner, emptyState, errorLine, fadeIn, findBox, gateLine,
+  INPUTS_KEY, boxFile, busyLayer, discordCorner, donateCorner, emptyState, errorLine, fadeIn, findBox, gateLine,
   gateOpen, jobState, lessonsCorner,
   thumbUrl, toolGate,
 } from './common.js';
@@ -2098,10 +2098,11 @@ export default {
     return { enabled: false, hint: making ? ON_ITS_WAY : NO_IMAGE };
   },
 
-  /** Queues a 3D model for every prop without a fresh one (the shell then goes down to 3D). */
-  async onCta() {
-    await carryDown('mesh');
-  },
+  /**
+   * Queues nothing: the shell goes down to 3D, which loads the 3D generator, and the artist starts the models there
+   * - with their texture or without (the stage's own buttons).
+   */
+  async onCta() {},
 
   /**
    * "+ New prop": the draft, the next prop (an empty one offers the three ways again). Already on screen:

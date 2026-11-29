@@ -379,6 +379,79 @@ test('a tileable texture is no object: the 3D stage says it gets no 3D model and
   MESH.unmount();
 });
 
+test('"Generate 3D" and "Without textures" in the viewport\'s corner make the models that are missing; nothing starts by arriving, and the stage holds its props until each has one', async () => {
+  const sent = [];
+  globalThis.fetch = async (path, init = {}) => {
+    const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
+    const posted = path === '/api/jobs' && init.method === 'POST';
+    if (posted) sent.push(body);
+    const answer = posted ? { id: `j_${sent.length}`, stage: 'mesh', status: 'queued', prop_ids: body.prop_ids, props: {} }
+      : path.startsWith('/api/jobs') ? [] : {};
+    return { status: 200, text: async () => JSON.stringify(answer) };
+  };
+  const { hubJob } = await import('./hub_job.mjs');
+  const realTimeout = globalThis.setTimeout;      // (the page's polls, a second and more apart, never run here)
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((resolve) => realTimeout(resolve, 0)); };
+  globalThis.setTimeout = (fn, ms, ...rest) => (ms >= 1000 ? 0 : realTimeout(fn, ms, ...rest));
+  const picture = (id, more = {}) => ({ ...prop('pixal3d'), id, name: id, ...more });
+  const model = (id, more = {}) => ({ ...prop('pixal3d', 'pixal3d'), id, name: id, ...more });
+  const texture = { ...picture('tile'), images: { ...prop('pixal3d').images, settings: { tileable: true } } };
+  const own = model('own', { mesh: { ...prop('pixal3d', 'pixal3d').mesh, imported: { materials: [] } } });
+  const blank = { ...picture('blank'), images: { chosen: null, candidates: [], views: [] } };
+  const { host, update } = mount(picture('p_1'));
+  store.project.props = [picture('p_1'), picture('p_2'), model('made'), texture, own, blank];
+  update();
+  const [row] = host.byClass('ms-go-row');
+  const [whole, plain] = row.children;
+  assert.equal(row.parentNode, host.byClass('sv-stagebox')[0], 'in the viewport');
+  assert.deepEqual([whole.textContent, plain.textContent, whole.disabled, plain.disabled],
+    ['Generate 3D2', 'Without textures', false, false], 'the two props with a picture and no model');
+  assert.match(whole.title, /^Makes the 3D models of 2 props\. Each gets its shape and its texture\.$/);
+  assert.match(plain.title, /^Makes the 3D models of 2 props\. Each gets its shape and its UVs, with plain grey maps/);
+  assert.deepEqual(sent, [], 'arriving in the stage starts nothing');
+  // The stage holds its props back until each that can have a 3D model has one: never for a tileable texture, a
+  // prop without a picture, or the artist's own model.
+  assert.deepEqual(MESH.ctaEnabled(), { enabled: false, blocked: true,
+    hint: '2 props have no 3D model yet: press “Generate 3D” in the corner of the viewport first.' });
+  plain.click();
+  await settle();
+  assert.deepEqual(sent, [{ stage: 'mesh', project: 'Props', prop_ids: ['p_1', 'p_2'], tool: 'pixal3d', params: { textured: false } }]);
+  store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', status: 'running', prop_ids: ['p_1', 'p_2'],
+    progress: { fraction: 0.1, message: 'Sculpting the shape' }, errors: {} })];
+  update();
+  assert.deepEqual([whole.textContent, whole.disabled, plain.disabled], ['Generating 3D…', true, true]);
+  assert.deepEqual(MESH.ctaEnabled(), { enabled: false, blocked: true, hint: 'The 3D models are being made. Wait until they are done.' });
+  // Made: nothing waits, and the buttons offer every model made from a picture again - asked first.
+  store.jobs = [];
+  store.project.props = [model('p_1', { mesh: { ...prop('pixal3d', 'pixal3d').mesh, textured: false } }), model('p_2'),
+    model('made'), texture, own, blank];
+  update();
+  assert.deepEqual(MESH.ctaEnabled(), { enabled: true });
+  assert.deepEqual([whole.textContent, whole.disabled], ['Generate 3D again3', false]);
+  sent.length = 0;
+  whole.click();
+  await settle();
+  const dialog = document.body.byClass('modal').at(-1);
+  assert.match(dialog.textContent, /Make 3 3D models again\?.*Every prop has its 3D model already/s);
+  dialog.querySelectorAll('.btn').find((b) => b.textContent === 'Make them again').click();
+  await settle();
+  assert.deepEqual(sent, [{ stage: 'mesh', project: 'Props', prop_ids: ['p_1', 'p_2', 'made'], tool: 'pixal3d' }],
+    "with their textures, and never the artist's own model");
+  // A model made without its texture says so, on the model and in its numbers.
+  store.jobs = [];
+  update();
+  assert.match(host.byClass('sv-badges')[0].textContent, /No texture/);
+  assert.match(host.byClass('sv-heading')[0]?.textContent ?? host.textContent, /No texture/);
+  // Where this computer makes no 3D models: no buttons, and nothing is waited for.
+  store.status.tools.pixal3d = { ...store.status.tools.pixal3d, supported: false, state: 'unsupported' };
+  store.project.props = [picture('p_1')];
+  update();
+  assert.deepEqual([row.hidden, MESH.ctaEnabled()], [true, { enabled: true }]);
+  MESH.unmount();
+  await settle();
+  globalThis.setTimeout = realTimeout;
+});
+
 test('every setting of the 3D panel is on one line, its control beside its name; the quality reads 1K and 1.5K', () => {
   const { host } = mount(prop('pixal3d'));
   const rows = host.byClass('field-row').map((row) => [row.children[0].textContent,

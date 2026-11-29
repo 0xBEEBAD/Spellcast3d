@@ -140,8 +140,10 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": TEXTURE_SIZE,
                      "geometry": "pixal3d"},
         # imported: {"materials", "warnings", "skipped", "overrides"} when the mesh is the artist's own model.
-        # geometry: the one that made the mesh (None: imported, or none yet).
-        "outputs": {"glb": None, "source": None, "imported": None, "geometry": None},
+        # geometry: the one that made the mesh (None: imported, or none yet). textured: False for a model made
+        # without its texture (the 3D stage's second button; a job's "textured": false): the shape with its UVs
+        # and flat maps on them, for Omni-Texture to paint (mesh_textured).
+        "outputs": {"glb": None, "source": None, "imported": None, "geometry": None, "textured": True},
     },
     "omnitexture": {
         # chosen: the artist wants this prop's colour texture painted anew (a click on its tile in the Omni-Texture
@@ -536,6 +538,12 @@ def default_geometry(project_geometry: Any = None) -> str:
     return DEFAULT_GEOMETRY
 
 
+def mesh_textured(prop: dict[str, Any]) -> bool:
+    """The prop's 3D model has a texture of its own: not one made without it (mesh.textured; rules.js meshTextured
+    says the same)."""
+    return (prop.get("mesh") or {}).get("textured") is not False
+
+
 def mesh_geometry(settings: Any) -> str:
     """The geometry mesh.settings choose (GEOMETRIES): FIRST_GEOMETRY when they name none that exists (a prop saved
     before there was a choice; rules.js meshGeometry says the same)."""
@@ -579,6 +587,11 @@ def _step_before(steps: list[str], step: str) -> str | None:
 # How much detail a prop's Omni-Texture gets (omnitexture.settings.detail): as Qwen-Image paints it, the first, or
 # its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
 OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
+OMNITEXTURE_DETAIL = "detailed"         # ... until the artist picks another (rules.js OMNI_DETAIL_UNSET)
+# The detail and its boldness are the project's, one for all its props (the page's "General Render Settings"): kept
+# in the project's "omnitexture" and in every prop's settings, which the jobs read. Set on one prop, they are set
+# on all (patch_prop).
+OMNITEXTURE_SHARED = ("detail", "detail_boldness")
 # omnitexture.settings.detail_boldness: how freely the "detailed" kind redraws the views (launchers/detail_worker.py
 # lessened), up to OMNITEXTURE_BOLDEST - bolder redraws faces - and OMNITEXTURE_BOLDNESS unless set. rules.js
 # OMNI_BOLDNESS says the same.
@@ -598,6 +611,26 @@ def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
             raise ProjectError("That is not a boldness Omni-Texture knows. Reload the page and set it again.")
         out["detail_boldness"] = round(min(float(bold), OMNITEXTURE_BOLDEST), 2)
     return out
+
+
+def _omnitexture_shared(data: dict[str, Any]) -> dict[str, Any]:
+    """The project's detail and boldness (OMNITEXTURE_SHARED): as its file has them; for a file from before they
+    were the project's, what its props that name one agree on; else OMNITEXTURE_DETAIL at OMNITEXTURE_BOLDNESS."""
+    kept = data.get("omnitexture") if isinstance(data.get("omnitexture"), dict) else {}
+    named = [(prop.get("omnitexture") or {}).get("settings") or {} for prop in data["props"]]
+
+    def one(key: str, known: Callable[[Any], bool], unset: Any) -> Any:
+        if known(kept.get(key)):
+            return kept[key]
+        agreed = {settings[key] for settings in named if known(settings.get(key))}
+        return agreed.pop() if len(agreed) == 1 else unset
+
+    def boldness(value: Any) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= OMNITEXTURE_BOLDEST
+
+    return {"detail": one("detail", lambda value: isinstance(value, str) and value in OMNITEXTURE_DETAILS,
+                          OMNITEXTURE_DETAIL),
+            "detail_boldness": one("detail_boldness", boldness, OMNITEXTURE_BOLDNESS)}
 
 
 def omnitexture_fresh(prop: dict[str, Any]) -> bool:
@@ -641,6 +674,7 @@ def _normalize_mesh(block: dict[str, Any], saved: dict[str, Any], says_geometry:
     the file has them) keep Pixal3D's (mesh_geometry), and a model whose block did not say which made it
     (`says_geometry` false: made before there was a choice) was Pixal3D's."""
     block["settings"]["geometry"] = mesh_geometry(saved)
+    block["textured"] = block.get("textured") is not False
     if not says_geometry:
         block["geometry"] = FIRST_GEOMETRY if block.get("glb") and not block.get("imported") else None
     elif block["geometry"] not in GEOMETRIES:
@@ -1287,6 +1321,9 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
     # A draft that has its picture is a prop: the page before auto-pack left that step to the artist.
     for prop in [p for p in data["props"] if p["draft"] and p["images"].get("chosen")]:
         _pack(data, prop)
+    data["omnitexture"] = _omnitexture_shared(data)
+    for prop in data["props"]:
+        prop["omnitexture"]["settings"].update(data["omnitexture"])
     return data
 
 
@@ -1476,6 +1513,7 @@ class ProjectStore:
             prop_id = self._new_prop_id(project, data["props"])
             prop = _new_prop(prop_id, name or f"Prop {len(props) + 1}", props[-1] if props else None,
                              self._geometry(data), self._retopo())
+            prop["omnitexture"]["settings"].update(data["omnitexture"])
             self.prop_dir(project, prop_id).mkdir(parents=True, exist_ok=True)
             data["props"].append(prop)
             return copy.deepcopy(prop)
@@ -1505,6 +1543,7 @@ class ProjectStore:
             prop_id = self._new_prop_id(project, data["props"])
             draft = {**_new_prop(prop_id, "", props[-1] if props else None, self._geometry(data), self._retopo()),
                      "draft": True}
+            draft["omnitexture"]["settings"].update(data["omnitexture"])
             self.prop_dir(project, prop_id).mkdir(parents=True, exist_ok=True)
             data["props"].append(draft)
             self._write(project, data)
@@ -1531,7 +1570,8 @@ class ProjectStore:
             shutil.rmtree(self.prop_dir(project, prop_id), ignore_errors=True)
 
     def patch_prop(self, project: str, prop_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        """{"name"?, "placement"?, "<stage>"?: {"settings": {...}}}; settings are shallow-merged. Only the draft may
+        """{"name"?, "placement"?, "<stage>"?: {"settings": {...}}}; settings are shallow-merged - the Omni-Texture
+        detail and its boldness into every prop of the project (OMNITEXTURE_SHARED). Only the draft may
         have an empty name (it is named after its prompt when it becomes a prop). The retopo method, sizes and
         LATO.2's and TriFlow's numbers are checked (check_retopo_settings), and so are Qwen-Image's settings
         (check_images_settings) and the 3D geometry (check_mesh_settings). placement: where the prop's model stands
@@ -1576,6 +1616,11 @@ class ProjectStore:
                         _switch_retopo(prop)    # each method has its own clean mesh
                     if key == "retopo" and {"method", "sizes"} & set(settings[key]):
                         _use_the_only_size(prop)
+            shared = {key: value for key, value in settings.get("omnitexture", {}).items() if key in OMNITEXTURE_SHARED}
+            if shared:                                       # the project's: every prop's from now on
+                data["omnitexture"].update(shared)
+                for other in data["props"]:
+                    other["omnitexture"]["settings"].update(shared)
             geometry = settings.get("mesh", {}).get("geometry")
             if geometry is not None and not prop["draft"]:   # the project's Shape: its new props (and the draft) take it
                 data["geometry"] = geometry
@@ -1867,6 +1912,8 @@ class ProjectStore:
                 block["imported"] = None
             if stage == "mesh" and "glb" in patch and "geometry" not in patch:
                 block["geometry"] = None
+            if stage == "mesh" and "glb" in patch:      # (an import, or a model that does not say: with its texture)
+                block["textured"] = patch.get("textured") is not False
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D

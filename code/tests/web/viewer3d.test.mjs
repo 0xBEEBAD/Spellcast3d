@@ -21,7 +21,7 @@ registerHooks({
   },
 });
 const THREE = await import('three');
-const { LENS_REACH, LensCamera, OrbitLights, orbitPaths, orbitPlace } = await import(new URL('js/viewer3d.js', STATIC));
+const { LENS_REACH, LensCamera, OrbitLights, orbitPaths, orbitPlace, surfaceCloud } = await import(new URL('js/viewer3d.js', STATIC));
 const { depthRow, lineOfSight } = await import(new URL('js/paint3d.js', STATIC));
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -182,7 +182,7 @@ const { viewer } = await import(new URL('js/viewer3d.js', STATIC));
 function rig(urls) {
   Object.assign(viewer, {
     renderer: {}, root: new THREE.Group(), orbit: new OrbitLights(new THREE.Scene()), current: null, place: null,
-    scene: { userData: { key: {}, rim: {}, ground: [{}, {}], ambient: {} } },
+    scene: { userData: { key: {}, rim: {}, ground: [{}, {}], ambient: {}, fill: {} } },
     camera: new THREE.PerspectiveCamera(32, 1, 0.01, 1000),
     controls: { target: new THREE.Vector3(), enabled: true, update() {} },
   });
@@ -307,6 +307,102 @@ test('the camera\'s lens: its perspective turned down and inside out about the p
   assert.ok(viewer.dirty && close(at(1, 0.5, -1).x, usualBehind.x) && close(at(1, 0.5, 0).x, usual.x));
 });
 
+test('an inverse lens is held back for what its picture holds: its lines of sight meet behind the deepest part of it', () => {
+  const camera = new LensCamera(32, 1.5, 0.1, 100);
+  camera.position.set(0, 0, 4);                      // 4 from the point it turns about
+  camera.updateMatrixWorld();
+  const half = Math.tan(THREE.MathUtils.degToRad(16));
+  const asked = [];
+  let deep = 1;                                      // the model reaches this far behind that point
+  camera.deepest = (halfHeight) => { asked.push(halfHeight); return deep; };
+  camera.perspective = 0;
+  assert.ok(near(camera.lens().wide, half * 4) && !asked.length, 'no lines of sight meet: nothing is asked');
+  // As far inside out as asked, while that part stays within the lens's reach.
+  camera.perspective = -1;
+  assert.ok(near(camera.lens().tan, -half) && near(asked.at(-1), half * 4), 'asked with half the height of the picture at that point');
+  // Asked further: held where the part lies at the far end of what is drawn - so none of it is cut off.
+  camera.perspective = -7;
+  const held = camera.lens();
+  assert.ok(near(held.far, 4 + 1) && held.tan > -7 * half && held.tan < -half);
+  assert.ok(near(held.wide + held.tan * 4, half * 4), 'what lies at the point it turns about keeps its size');
+  camera.updateMatrixWorld();
+  assert.ok(near(new THREE.Vector3(0, 0, -1).project(camera).z, 1, 1e-6), 'that part is the last thing drawn');
+  // The deeper the model reaches, the less the lens bends; nothing of it behind that point: as asked.
+  deep = 3;
+  const less = camera.lens();
+  assert.ok(less.tan > held.tan && less.tan < 0 && near(less.far, 4 + 3));
+  deep = 0;
+  assert.ok(near(camera.lens().tan, -7 * half));
+});
+
+test('the surface of a model as a cloud of points: every part of it near one of them, a few for many triangles, in its own space', () => {
+  const model = new THREE.Group();
+  const box = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 0.5));      // (twelve triangles, each far longer than a cell)
+  box.position.set(0.5, 0, 0);
+  box.rotation.z = 0.3;
+  model.add(box);
+  model.position.set(10, -3, 2);                     // where the model stands and how large does not count
+  model.scale.setScalar(2);
+  const { points, pad } = surfaceCloud(model, 16);
+  box.updateMatrix();
+  const toBox = box.matrix.clone().invert();
+  const cloud = [];
+  for (let i = 0; i < points.length; i += 3) cloud.push(new THREE.Vector3(points[i], points[i + 1], points[i + 2]));
+  assert.ok(cloud.length > 100 && cloud.length < 16 ** 3 / 2);
+  assert.ok(pad > 0 && pad < 0.4);
+  // Every point of the cloud lies near the box's surface ...
+  const sides = new THREE.Vector3(1, 0.5, 0.25);
+  for (const p of cloud) {
+    const q = p.clone().applyMatrix4(toBox);
+    const outside = new THREE.Vector3(Math.max(Math.abs(q.x) - sides.x, 0), Math.max(Math.abs(q.y) - sides.y, 0), Math.max(Math.abs(q.z) - sides.z, 0)).length();
+    const inside = Math.min(sides.x - Math.abs(q.x), sides.y - Math.abs(q.y), sides.z - Math.abs(q.z));
+    assert.ok(Math.max(outside, inside) <= pad, 'a point off the surface');
+  }
+  // ... and every place on the surface near a point of the cloud: the middles of its faces too, far from any corner.
+  for (let u = -1; u <= 1; u += 0.25) {
+    for (let v = -1; v <= 1; v += 0.25) {
+      for (const at of [[u, v * 0.5, 0.25], [u, v * 0.5, -0.25], [u, 0.5, v * 0.25], [1, u * 0.5, v * 0.25]]) {
+        const place = new THREE.Vector3(...at).applyMatrix4(box.matrix);
+        assert.ok(Math.min(...cloud.map((p) => p.distanceTo(place))) <= pad, 'a place on the surface far from every point');
+      }
+    }
+  }
+  // A fine mesh: far fewer points than it has corners.
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64));
+  assert.ok(surfaceCloud(ball, 16).points.length / 3 < ball.geometry.getAttribute('position').count / 4);
+  assert.deepEqual(surfaceCloud(new THREE.Group()), { points: new Float32Array(0), pad: 0 });
+});
+
+test('how deep the model reaches behind the point orbited: what the picture holds of it, a part beside the picture less and less', () => {
+  const camera = new LensCamera(32, 1, 0.1, 100);
+  camera.position.set(0, 0, 4);
+  const model = new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2)));
+  const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), { camera, current: new THREE.Group().add(model) });
+  const halfHeight = Math.tan(THREE.MathUtils.degToRad(16)) * 4;
+  const deepAt = (x, y, z) => {
+    model.position.set(x, y, z);
+    v.current.updateMatrixWorld(true);
+    camera.updateMatrixWorld();
+    return v.deepBehind(halfHeight);
+  };
+  const { pad } = surfaceCloud(model);
+  const behind = deepAt(0, 0, -1);                   // its far side 1.1 behind the point the camera turns about
+  assert.ok(behind >= 1.1 && behind <= 1.1 + 2 * pad, `${behind}`);
+  assert.equal(deepAt(0, 0, 1), 0, 'in front of that point: nothing lies behind it');
+  assert.ok(near(deepAt(0.5, -0.5, -1), behind, 1e-6), 'anywhere in the picture: the same');
+  // Beside the picture: less and less, and nothing from a quarter of the picture's half size out.
+  const edge = deepAt(halfHeight * 1.125 + 0.1 + pad, 0, -1);
+  assert.ok(edge > behind * 0.4 && edge < behind * 0.6, `${edge}`);
+  assert.equal(deepAt(halfHeight * 1.25 + 0.1 + pad + 0.01, 0, -1), 0);
+  assert.equal(deepAt(0, -(halfHeight * 1.25 + 0.1 + pad + 0.01), -1), 0);
+  // The camera holds its lens back by it.
+  camera.deepest = (h) => v.deepBehind(h);
+  camera.perspective = -7;
+  deepAt(0, 0, -1);
+  assert.ok(near(camera.lens().far, 4 + behind, 1e-6));
+  assert.equal(Object.getPrototypeOf(viewer).deepBehind.call({ current: null }, halfHeight), 0, 'no model: nothing');
+});
+
 test('the painter reads the camera through its lens: a pointer\'s line of sight, and how deep a point lies', () => {
   const camera = new LensCamera(32, 1.5, 0.1, 100);
   camera.position.set(1, 2, 4);
@@ -333,7 +429,7 @@ test('the painter reads the camera through its lens: a pointer\'s line of sight,
 });
 
 test('"All" in Export is lit by two lights shining down that hold still; elsewhere by the lights going round', () => {
-  const lights = { key: {}, rim: {}, ground: [{}, {}], ambient: {} };
+  const lights = { key: {}, rim: {}, ground: [{}, {}], ambient: {}, fill: {} };
   const shown = [];
   const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), {
     scene: { userData: lights }, orbit: { light: (on) => shown.push(on) }, grounded: false, lit: false,
@@ -343,8 +439,14 @@ test('"All" in Export is lit by two lights shining down that hold still; elsewhe
   v.setGroundLights(true);
   assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.every((l) => l.intensity > 0), lights.key.intensity], [false, false, true, 0],
     'the same view, now under the lights from above');
+  // "All" has a white light from everywhere besides, a fifth of a surface's colour, under either kind of lights.
+  assert.ok(Math.abs(lights.fill.intensity / Math.PI - 0.2) < 1e-9);
   v.orbitLight(false);
-  assert.deepEqual([lights.ground.map((l) => l.intensity), lights.key.intensity > 0], [[0, 0], true], 'a map view: the studio');
+  assert.deepEqual([lights.ground.map((l) => l.intensity), lights.key.intensity > 0, lights.fill.intensity], [[0, 0], true, 0],
+    'a map view: the studio');
+  v.orbitLight(true);
+  assert.ok(lights.fill.intensity > 0);
+  v.orbitLight(false);
   v.orbitLight(true);
   v.setGroundLights(false);
   assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.map((l) => l.intensity)], [true, true, [0, 0]]);

@@ -28,8 +28,10 @@ For each picture - a view, or a sheet of several - Qwen-Image is given:
   test): "{view}" in it becomes that phrase, "{side}" the view's side. That test may also have picture 1 show the
   model in lit clay grey, with its own texture or as a normal map (a job's "show"), and send the prop's other
   pictures after picture 2, as they are or blurred (a job's "pictures").
-A sheet of several views starts from the model with its own texture, one step in (SHEET_STRENGTH): that picture
-is the worker's model.png, kept with the others, whether or not Qwen-Image is shown it.
+Every picture is drawn from noise (STRENGTH), a sheet of several views like a view alone: Qwen-Image goes by its
+pictures alone, and its own copy of the depth map is large enough to place a sheet's figures by (copy_sides). The
+model with its own texture is never what a painting starts from: started from it one step in, as sheets once
+were, the painting kept its broad colours and shapes - a model made without its texture came out grey.
 
 Each answer goes onto the model as albedo: the albedo add-on takes its lighting and shading off first (Qwen-Image's
 server, POST /spellcast/albedo), so the next views are painted next to flat colour, not next to an earlier view's
@@ -43,7 +45,8 @@ model's own texture, retinted at the end to the paintings' tone. A view a better
 reports a "paint" under MIN_PAINT and is skipped. The result is a copy of the 3D model with the new texture,
 omnitexture/ot_NNN/omnitexture.glb, and beside it:
 
-- sheets/<n>/ for a sheet of several views: 1-render.png (picture 1), model.png (the start),
+- sheets/<n>/ for a sheet of several views: 1-render.png (picture 1), model.png (the model with its own texture
+  from there: picture 2 of a prop without pictures, a "from_model" job's painting; else only kept),
   2-mask.png (where the painting went onto the model, its weight in grey; never sent), request.json (the prompt,
   the settings, the pictures in the order Qwen-Image got them, each view's window), answer.png, and with the
   add-on albedo.png and projected.png (what went onto the model);
@@ -122,11 +125,10 @@ VIEW_COUNT = MAX_VIEWS          # the views painted, of the worker's in their or
 # the drawing starts from pure noise and the start picture does nothing; from 0.87 down it starts one step in and
 # the start shows.
 STRENGTH = 0.9
-# A sheet of several views starts from the model with its own texture, one step in (with the Turbo anything from
-# 0.87 down to 0.75 is that step). Qwen-Image's own copies of its pictures are too small in a large sheet to
-# place the figures by: from noise a 2048 sheet of four painted 4.5 % of its figures outside the model's outline
-# and the head came out larger, from the textured model 1.8 % (measured on a robot prop).
-SHEET_STRENGTH = 0.85
+# A sheet of several views is drawn from noise as well. With copies of 427 px a 2048 sheet's figures missed the
+# model's outline, and sheets started from the textured model for it; with the depth map's copy as large as
+# copy_sides asks, noise fits as well (a robot's 2048 sheet of six: 0.4-4.0 % of a figure outside the outline,
+# 0.3-3.7 % from the textured model), and nothing of the model's texture is in the painting.
 MIN_PAINT = 0.01                # a view whose mask covers less of the model than this is skipped
 MAX_PICTURES = 8                # the prop's own pictures the test may send along (Qwen-Image takes 10 with pictures 1-2)
 CALL_TIMEOUT = 10 * 60.0        # one worker command: loading a big model takes the longest
@@ -184,6 +186,8 @@ NOT_THERE = "The 3D model of this prop is missing. Make it again in the 3D stage
 FROM_MODEL = "from_model"
 NO_KIND = ("Nothing to do: \"Detail\" is set to Original. Pick Upscaled or Detailed on the right first, then press "
            "the button again.")
+NO_OWN_TEXTURE = ("This prop's 3D model was made without a texture, so there is none to make finer. Tick the prop "
+                  "and press \"Omni-Texture the chosen\" to paint it.")
 # A repaint of what the artist masked on the OmniTextured model (the page's mask marker and "Render Masked"):
 # Qwen-Image gets the model as the page's camera sees it with the masked surface in magenta, the model's depth map
 # from there, and - the example - the prop's own picture of the side that camera looks from most (example_from),
@@ -522,6 +526,15 @@ def detail_asked(params: Mapping[str, Any] | None) -> str | None:
     return kind if isinstance(kind, str) and kind in projects.OMNITEXTURE_DETAILS[1:] else None
 
 
+def detail_here(params: Mapping[str, Any] | None) -> str | None:
+    """The kind of detail the pass after the job gives the prop: the one its settings ask for, where that kind's
+    network is on this PC (omnitexture_detail.available); else None."""
+    from . import omnitexture_detail            # (it imports this module)
+
+    kind = detail_asked(params)
+    return kind if kind and omnitexture_detail.available(kind) else None
+
+
 def detail_boldness(params: Mapping[str, Any] | None) -> float:
     """How freely the "detailed" kind redraws a prop's views: its settings' detail_boldness, 0 ..
     projects.OMNITEXTURE_BOLDEST (projects.OMNITEXTURE_BOLDNESS unless set)."""
@@ -801,15 +814,14 @@ def _request(view: Mapping[str, Any], refs: list[Path], out_dir: Path, model: st
              show: str = SHOWN[0], example: Path | None = None) -> dict[str, Any]:
     """The request for one picture: `view` holds its render (showing `show`), model and mask, and for a sheet its
     "size" and the "views" in it. example: picture 2 (None: the view's textured model); refs: the pictures after
-    it. strength: a job's own; None: the stage's - a view alone from its render at STRENGTH, a sheet of several
-    from the textured model at SHEET_STRENGTH."""
+    it. strength: a job's own; None: the stage's, STRENGTH - every picture from noise (its render is the start
+    picture in name alone)."""
     pictures = [view["render"], *(str(p.resolve()) for p in (example, *refs) if p is not None)]
     if example is None:
         pictures.insert(1, view["model"])
-    several = len(view.get("views") or []) > 1
     return _body(words(view.get("views") or view, prompt, view.get("mask") in pictures, show), pictures,
-                 view["model"] if several else view["render"], int(view.get("size") or SIZE), out_dir, model, seed,
-                 preview, strength if strength is not None else SHEET_STRENGTH if several else STRENGTH,
+                 view["render"], int(view.get("size") or SIZE), out_dir, model, seed,
+                 preview, strength if strength is not None else STRENGTH,
                  copy_sides(view, len(pictures)) if example is not None else None)
 
 
@@ -985,6 +997,8 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         from_model = (params or {}).get(FROM_MODEL) is True
         if from_model and not detail_asked(params):
             raise StageError(NO_KIND)
+        if from_model and not projects.mesh_textured(prop):
+            raise StageError(NO_OWN_TEXTURE)
         send, blur = own_pictures(params)
         examples = [] if (params or {}).get("example") == "model" else examples_of(ctx, prop, examples_asked(params))
         others = [path for path in references(ctx, prop) if path not in [shown_ for _side, shown_ in examples]]
@@ -1039,7 +1053,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         if len(asked.more) > 1 and not asked.from_model:        # (ahead: the first picture's request finds it made)
             asked.shared = line.ask({"cmd": "together", "pictures": [str(path) for _side, path in asked.more],
                                      "out": str(work / EXAMPLES_SHARED)})
-        if detail_asked(params):        # (apart: without it the pass's worker makes the plan itself)
+        if detail_here(params):         # (apart: without it the pass's worker makes the plan itself)
             line.ask({"cmd": "keep_plan", "out": str(work / PLAN)}, apart=True)     # (beside the model: kept_plan)
         # The worker beside Qwen-Image (the module doc): while a picture is drawn it makes that picture's mask
         # (which waits for its plan) and the next picture's inputs and mask, then puts the picture before onto

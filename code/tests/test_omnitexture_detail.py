@@ -129,6 +129,50 @@ def test_a_job_takes_the_painted_props_that_ask_for_more_detail_through_the_pass
         projects.check_omnitexture_settings({"detail": "8k"})
 
 
+def test_the_detail_and_its_boldness_are_the_projects_detailed_until_another_is_picked(tmp_path: Path) -> None:
+    """One for all the props of a project (the page's "General Render Settings"): "detailed" at a quarter's
+    boldness until the artist picks another; picked on one prop, every prop has it, and so has a prop added later.
+    A project saved while each prop had its own keeps what its props agree on."""
+    import json
+
+    store = projects.ProjectStore(tmp_path / "projects")
+    project = store.create_project("Props")["id"]
+    first, second = (store.add_prop(project, name)["id"] for name in ("Mech", "Dragon"))
+
+    def asked() -> list[tuple[Any, Any]]:
+        return [(prop["omnitexture"]["settings"]["detail"], prop["omnitexture"]["settings"]["detail_boldness"])
+                for prop in store.get_project(project)["props"]]
+
+    assert asked() == [("detailed", 0.25)] * 2
+    answer = store.patch_prop(project, first, {"omnitexture": {"settings": {"detail": "upscaled"}}})
+    assert answer["omnitexture"]["settings"]["detail"] == "upscaled"
+    assert asked() == [("upscaled", 0.25)] * 2, "the other prop too"
+    store.patch_prop(project, second, {"omnitexture": {"settings": {"detail_boldness": 0.4, "chosen": True}}})
+    assert asked() == [("upscaled", 0.4)] * 2
+    chosen = [prop["omnitexture"]["settings"]["chosen"] for prop in store.get_project(project)["props"]]
+    assert chosen == [False, True], "whether a prop is chosen stays its own"
+    assert store.add_prop(project, "Crate")["omnitexture"]["settings"]["detail"] == "upscaled"
+    assert store.ensure_draft(project)["omnitexture"]["settings"]["detail_boldness"] == 0.4
+    assert store.get_project(project)["omnitexture"] == {"detail": "upscaled", "detail_boldness": 0.4}
+
+    # A file from before the detail was the project's: what its props agree on, else "detailed".
+    file = store.project_dir(project) / "project.json"
+
+    def saved_with(*details: str | None) -> list[tuple[Any, Any]]:
+        data = json.loads(file.read_text(encoding="utf-8"))
+        data.pop("omnitexture", None)
+        data["props"] = data["props"][:len(details)]
+        for prop, detail in zip(data["props"], details):
+            prop["omnitexture"]["settings"] = {"chosen": False, **({"detail": detail} if detail else {})}
+        file.write_text(json.dumps(data), encoding="utf-8")
+        return asked()
+
+    assert saved_with("original", None) == [("original", 0.25)] * 2
+    assert saved_with("original", "upscaled") == [("detailed", 0.25)] * 2
+    assert saved_with(None, None) == [("detailed", 0.25)] * 2
+    assert saved_with("8k", "upscaled") == [("upscaled", 0.25)] * 2
+
+
 def test_the_pass_has_the_card_loads_its_network_once_and_composes_each_prop_again(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Qwen-Image is off the card first; the network is loaded once for both props; of each prop, every picture as

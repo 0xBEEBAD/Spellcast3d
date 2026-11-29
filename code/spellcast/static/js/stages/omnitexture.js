@@ -34,7 +34,7 @@ import {
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  OMNI_BOLDNESS, TAKEN_OFF, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniOwn, omniRepaints, omniStatus, omniTakeOff,
+  OMNI_BOLDNESS, TAKEN_OFF, meshTextured, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniOwn, omniRepaints, omniStatus, omniTakeOff,
   omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
@@ -72,8 +72,9 @@ const MASKED = {
   title: 'Qwen-Image repaints only what you masked, as you see it from here. (Put the mask marker down and discard '
     + 'the mask to paint the whole Omni-Texture again.)',
 };
-// The panel's Detail: how fine the prop's painted views lie on its model (rules.js OMNI_DETAILS), each on two lines
-// like the Images stage's models. The hub says which of them it can make (status.omnitexture_details).
+// The panel's Detail: how fine the props' painted views lie on their models (rules.js OMNI_DETAILS), each on two
+// lines like the Images stage's models. The project's: picked on one prop, it is every prop's (setForAll). The hub
+// says which of them it can make (status.omnitexture_details).
 const DETAILS = [
   { value: 'original', name: 'Original', title: 'The painted views go onto the model as Qwen-Image paints them.' },
   {
@@ -102,6 +103,17 @@ const LARGER = {
   upscaled: 'Made twice as large by the upscaler (“Upscaled”): what went onto the model',
   detailed: 'Drawn again at twice the size by SeedVR2 (“Detailed”): what went onto the model',
 };
+/**
+ * A setting every prop of the project shares (the hub gives it to them all: projects.py OMNITEXTURE_SHARED): on
+ * every prop of the page at once, and saved through the prop `id`.
+ */
+function setForAll(id, patch) {
+  for (const p of store.project?.props || []) {
+    if (p.id !== id) p.omnitexture = { ...p.omnitexture, settings: { ...p.omnitexture?.settings, ...patch } };
+  }
+  queueSettings(id, 'omnitexture', patch);
+}
+
 /** Whether the hub can make that kind of detail here (status.omnitexture_details). */
 const detailReady = (kind) => kind === 'original'
   || (Array.isArray(store.status?.omnitexture_details)
@@ -232,7 +244,8 @@ async function showInputs(prop, shown) {
   const given = lines.map(([, number, own, name]) => figure(file(own ? name : `${base}/${name}`),
     shown.repaint ? repaintGiven(record.retouch, !!record.redrawn)[Number(number)] || `Picture ${number}`
       : viewCaption(Number(number), own, name) + seenAt(Number(number))));
-  // A sheet starts from the model with its own texture, which Qwen-Image is no longer shown as a picture.
+  // A result of before sheets were drawn from noise: its sheet started from the model with its own texture, one
+  // step in, without that being a picture Qwen-Image saw.
   if (!shown.repaint && !lines.some(([, , own, name]) => !own && name === start)) {
     given.push(figure(whole(start), 'Not a picture it sees: what the painting starts from, one step in - the model '
       + 'with the texture the 3D stage gave it'));
@@ -732,7 +745,7 @@ function buildProp(prop) {
     againBtn.disabled = starting || (masking && mask.working());
     const kind = omniDetailAsked(p);
     const own = OWN[kind];
-    ownBtn.hidden = !idle || masking || !chosen || !own;
+    ownBtn.hidden = !idle || masking || !chosen || !own || !meshTextured(p);    // (no texture of its own: nothing to make finer)
     if (own) {
       const ready = detailReady(kind);
       ownWords.textContent = own.words;
@@ -755,7 +768,7 @@ function buildProp(prop) {
     label: h('span', { class: 'sv-model-text' }, h('span', { class: 'sv-model-name' }, d.name),
       d.note ? h('small', { class: 'sv-model-note' }, d.note) : null),
   })), omniDetailAsked(prop), (v) => {
-    queueSettings(id, 'omnitexture', { detail: v });
+    setForAll(id, { detail: v });
     sync(cur());            // (the slider under it and the foot's second button follow at once)
   });
   detail.setAttribute('aria-label', 'Detail');
@@ -769,7 +782,7 @@ function buildProp(prop) {
     bold.style.setProperty('--fill', `${(100 * bold.value) / bold.max}%`);
   };
   bold.addEventListener('input', showBold);
-  bold.addEventListener('change', () => queueSettings(id, 'omnitexture', { detail_boldness: bold.value / 100 }));
+  bold.addEventListener('change', () => setForAll(id, { detail_boldness: bold.value / 100 }));
   bold.addEventListener('pointerup', () => bold.blur());      // (the keys belong to the viewer again)
   const boldRow = h('div', { class: 'ot-fade', hidden: true, title: BOLD },
     h('span', { class: 'ot-fade-label' }, 'Boldness'), bold, boldValue);
@@ -777,7 +790,8 @@ function buildProp(prop) {
     h('div', { class: 'ot-setting' }, h('span', { class: 'ot-fade-label' }, 'Detail'), h('div', { class: 'sv-model' }, detail)),
     boldRow);
   // The settings the next painting takes, under a heading of their own: the artist reads them as those of the model
-  // shown otherwise, and is surprised when it does not change.
+  // shown otherwise, and is surprised when it does not change. There for every prop, chosen or not: they are the
+  // project's.
   const general = h('div', { class: 'ot-general' },
     h('div', { class: 'ot-general-title' }, GENERAL), h('div', { class: 'hint' }, GENERAL_HINT), detailBox, fasterBox);
   /** The choice as the prop has it; a kind the hub cannot make is dimmed and says why. */
@@ -933,7 +947,7 @@ function buildProp(prop) {
     busy.sync(p, wholeJob() ? HELD : '');
     go.sync();
     syncMask(p);
-    detailBox.hidden = !chosen || !canRun();
+    detailBox.hidden = !canRun();
     syncDetail(p);
     fasterBox.hidden = !faster.applies();
     general.hidden = detailBox.hidden && fasterBox.hidden;

@@ -24,7 +24,7 @@ import { attempt, confirmDialog, toast } from '../ui.js';
 import { licenseChip, licenseLine } from '../licenses.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, carryDown, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine,
-  gateOpen, jobState, liveDeps, thumbUrl, toolGate,
+  gateOpen, jobState, liveDeps, stageJob, thumbUrl, toolGate,
 } from './common.js';
 import { modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
@@ -32,6 +32,8 @@ import {
   retopoSizeName, retopoSizes, retopoSkipped, retopoSwitched, retopoUsed, retopoVariant, retopoVertices, tileable,
 } from './rules.js';
 
+// Over a prop that is not being retopologized while others are: no model is drawn until the job is done (HELD).
+const HELD = 'The models show once the clean meshes are made';
 // A prop whose boxes on its tile are all empty: the artist skips its retopology (rules.retopoSkipped).
 const SKIPPED = 'Skipped: no clean mesh, no bake - Export all saves its detailed model';
 const SKIPPED_NOTE = 'Its boxes on its tile on the left are empty, so its retopology is skipped: no clean mesh is made, '
@@ -435,9 +437,16 @@ function buildProp(prop) {
         : low && !fresh ? h('span', { class: 'chip warn', title: 'The 3D model changed after this clean mesh was made. Make it again to update it.' },
           icon('alert'), 'Made from an older 3D model') : null);
     const url = low ? boxFile(p, mesh.obj, 'retopo') : p.mesh?.glb ? boxFile(p, p.mesh.glb, 'mesh') : null;
-    const key = url ? `${low ? 'obj' : 'glb'}|${url}` : 'none';
+    // No model is drawn while clean meshes are being made: drawing takes from what makes them. The progress
+    // stays in its place.
+    const held = !!url && !!stageJob('retopo');
+    const key = held ? 'held' : url ? `${low ? 'obj' : 'glb'}|${url}` : 'none';
     if (key === shown) return;
     shown = key;
+    if (held) {
+      pane.message(h('div'));
+      return;
+    }
     if (!url) {
       pane.message(emptyState('cube', 'No 3D model yet', 'This prop gets its 3D model in the 3D stage first.',
         h('button', { class: 'btn ghost', onclick: () => ctx?.goto('mesh') }, icon('cube'), 'Go to 3D')));
@@ -563,7 +572,7 @@ function buildProp(prop) {
         + `card has ${Math.round(vram / 1024)} GB: it may be slow or run out. Instant Meshes runs on the processor.`;
     }
     error.sync(p);
-    busy.sync(p);
+    busy.sync(p, HELD);
     go.sync();
     // What the tool said about the clean mesh on screen, or that it has no UVs (it can't be baked then).
     const st = mesh?.stats || {};

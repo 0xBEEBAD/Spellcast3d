@@ -159,6 +159,7 @@ const { default: PROJECTION } = await load('stages/projection.js');
 const { licenseOf, nonCommercial } = await load('licenses.js');
 const { default: RETOPO, methodFollowers, pickMethod, settingsChanged, waitingHint } = await load('stages/retopo.js');
 const { default: EXPORT } = await load('stages/rig.js');
+const { default: MESH } = await load('stages/mesh.js');
 const { placementOrNone } = await load('stages/placebar.js');
 const { toastSaved } = await load('stages/preview.js');
 const { TOOLS: DIAGNOSTICS } = await load('shell/settings.js');
@@ -732,6 +733,85 @@ test('the Export page shows the finished model where it stands in its saved file
     assert.deepEqual([viewer.placements.at(-1), viewer.gizmo], [placed, null]);
   } finally {
     EXPORT.unmount();
+  }
+});
+
+// ---- the viewport while a stage works, and from prop to prop --------------------------------------------------------
+
+/** A stage other than Retopo on screen with `props` -> {host, update, pick(prop id)}; the caller unmounts it. */
+async function mountStage(stage, id, props) {
+  RETOPO.unmount();
+  reset(props, { tools: tools(), install: { components: {} } });
+  const host = new FakeEl('div');
+  const ctx = (selectedId) => ({
+    selectedId, stageId: id, project: store.project, boxes: store.project.props, select() {}, goto() {}, moving: false,
+    settled: Promise.resolve(),
+  });
+  stage.mount(host, ctx(props[0].id));
+  await settle();
+  return {
+    host,
+    update: async () => { stage.update(ctx(props[0].id)); await settle(); },
+    pick: async (propId) => { stage.update(ctx(propId)); await settle(); },
+  };
+}
+const busyWords = (host) => {
+  const [busy] = host.byClass('sv-busy').filter((layer) => !layer.hidden);
+  return busy ? busy.byClass('sv-busy-text')[0].textContent : null;
+};
+
+test('while clean meshes are made, or textures baked, no model is drawn: the progress in its place, the model back when the job is done', async () => {
+  const baked = () => made(prop('a', 'triflow', { projection: { glb: 'projection/bake_001/projection.glb' } }),
+    'triflow', { 2: 2000 }, { picked: 2 });
+  const job = (stage) => hubJob({ id: 'j_9', stage, status: 'running', prop_ids: ['b'],
+    progress: { fraction: 0.3, message: 'Working' }, errors: {} });
+  // Retopo: a job of another prop.
+  const retopo = await mount([baked(), prop('b', 'triflow')]);
+  let drawn = viewer.shown.length;
+  assert.equal(busyWords(retopo.host), null);
+  store.jobs = [job('retopo')];
+  retopo.update();
+  await settle();
+  assert.match(busyWords(retopo.host), /^The models show once the clean meshes are made/);
+  assert.equal(viewer.shown.length, drawn, 'nothing new is drawn');
+  store.jobs = [];
+  retopo.update();
+  await settle();
+  assert.deepEqual([busyWords(retopo.host), viewer.shown.length], [null, drawn + 1], 'the job done: the model again');
+  // Projection: the same, for a bake.
+  const projection = await mountStage(PROJECTION, 'projection', [baked(), baked()].map((p, i) => ({ ...p, id: 'ab'[i] })));
+  try {
+    drawn = viewer.shown.length;
+    store.jobs = [job('projection')];
+    await projection.update();
+    assert.match(busyWords(projection.host), /^The models show once the textures are baked/);
+    assert.equal(viewer.shown.length, drawn);
+    store.jobs = [];
+    await projection.update();
+    assert.deepEqual([busyWords(projection.host), viewer.shown.length], [null, drawn + 1]);
+  } finally {
+    PROJECTION.unmount();
+  }
+});
+
+test('the map view the artist picked stays from prop to prop: in 3D and in Export, as in Projection', async () => {
+  const two = () => ['a', 'b'].map((id) => made(prop(id, 'triflow', { projection: { glb: 'projection/bake_001/projection.glb' } }),
+    'triflow', { 2: 2000 }, { picked: 2 }));
+  for (const [stage, id] of [[MESH, 'mesh'], [EXPORT, 'rig'], [PROJECTION, 'projection']]) {
+    const { host, pick } = await mountStage(stage, id, two());
+    try {
+      const button = (words) => host.all((e) => e.tagName === 'BUTTON' && e.textContent === words)[0];
+      assert.equal(viewer.view, 'all', id);
+      button('Base colour').click();
+      assert.equal(viewer.view, 'basecolor', id);
+      await pick('b');
+      assert.deepEqual([viewer.shown.at(-1).includes('/b/'), viewer.view], [true, 'basecolor'], `${id}: the next prop, the same view`);
+      button('All').click();
+      await pick('a');
+      assert.equal(viewer.view, 'all', `${id}: and back to All when that was picked`);
+    } finally {
+      stage.unmount();
+    }
   }
 });
 

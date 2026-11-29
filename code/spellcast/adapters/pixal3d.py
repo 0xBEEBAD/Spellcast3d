@@ -16,6 +16,10 @@ two or more together by Pixal3D's multi-view models, facing the front view, at t
 default; the staged engine makes it within the card's memory). Those models are an optional download
 (multiview.py); without them, the front view alone. mesh.source records what the model was made from (projects.mesh_source).
 
+A job may ask for the props without their texture (its own "textured": false, the 3D stage's second button): the
+shape alone is made, with its UVs and flat maps on them - the texture's sampling and decoding are left out -, and
+mesh.textured says so.
+
 Each prop's shape is made by the geometry its settings pick (projects.py mesh.settings.geometry, sent as "geometry"):
 Hi3D v1.0, which refines Pixal3D's coarse shape in the same launcher, or Pixal3D's own networks; the texture is
 Pixal3D's either way, and mesh.geometry records which one made the model. Hi3D's packages come with Pixal3D's install
@@ -263,6 +267,8 @@ class Pixal3DAdapter(ToolAdapter):
                 "views_dir": str((prop_dir / "mesh" / "views").resolve()) if sent else None,
                 # whose networks make the shape: "hi3d" | "pixal3d" (Pixal3D's for settings that name none)
                 "geometry": mesh_geometry(params),
+                # false: the shape alone, flat maps on its UVs (the job's own choice, never a prop's setting)
+                "textured": params.get("textured") is not False,
             }
         except (TypeError, ValueError):
             raise StageError("A mesh setting is not a number. Check seed, quality, detail and "
@@ -292,7 +298,9 @@ class Pixal3DAdapter(ToolAdapter):
                  "warning": " ".join(warnings) or None,
                  "ss_retries": _count(result.get("ss_retries"), 0)}
         return {"glb": f"mesh/{request.out.name}", "source": mesh_source(prop.get("images") or {}), "stats": stats,
-                "geometry": request.body["geometry"]}
+                "geometry": request.body["geometry"],
+                # (as Pixal3D says it made it: one that knows no such choice made the texture)
+                "textured": result.get("textured") is not False}
 
     async def _start(self, ctx: BatchContext, requests: dict[str, _Request]) -> None:
         """POST /spellcast/batch. Raises ToolNeedsRestart when Pixal3D cannot take it now (no answer, or it
