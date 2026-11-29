@@ -105,3 +105,21 @@ install fingerprint); Pixal3D's venv is installed again when the fork's pin move
 wheel's new version over the old one.
 
 The Python that runs a script: SC3D_PYTHON, else tools\python\python.exe. `--help` lists the options.
+
+Linux
+
+    <project>/build_<project>_linux.sh <output folder> [work folder]
+
+One script per compiled wheel a Linux install needs: the four above, Instant Meshes' own (instant-meshes) and
+Pixal3D's (cumesh, flex_gemm, nvdiffrast, nvdiffrec_render, o_voxel, pixal3d_kernels, sageattention). Each names
+its source commit at its top - the source of the Windows wheel of the same version - and builds a cp311 (or abi3)
+linux_x86_64 wheel with CUDA 12.8 for torch 2.8.0+cu128, CUDA kernels for sm_61..sm_120 + PTX where the source
+allows, host code for any x86-64 processor. Build on Ubuntu 22.04: the wheels then ask for glibc 2.34 and that
+distribution's libstdc++ at most. <project>.linux.json beside a script is the record of the published build
+(source, patches, compilers, architectures, size, SHA-256).
+
+These wheels are not kept in git. They are assets of the Pixal3D fork's release "wheels" on GitHub, and an
+install downloads the ones pinned in code/spellcast/install/linux-wheels.json. After a rebuild: upload the wheel,
+put its file name, size and SHA-256 into that file, replace the .linux.json; `python prepare_release.py check`
+compares the pins with the release. The engine's twin is ../engine/build_engine_linux.sh, pinned in
+code/spellcast/install/sdcpp.py.
