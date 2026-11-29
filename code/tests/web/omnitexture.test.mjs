@@ -1163,3 +1163,40 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   assert.equal(box.hidden, true);
   OMNI.unmount();
 });
+
+test('a result a job made from its views made larger is Ctrl+Z\'s, although no model showed while the job ran: Ctrl+Z shows the result as painted, Ctrl+Y the larger one again', async () => {
+  const larger = 'omnitexture/ot_002/omnitexture.glb';
+  const made = (glb) => {
+    const p = prop(glb, [RESULT, larger]);
+    p.omnitexture.repaints = [];
+    p.omnitexture.bases = [{ glb: larger, detail: 'upscaled', views: [] }];
+    return p;
+  };
+  const stage = await mount([made(larger)]);
+  stage.release();
+  hub.answer = (path, body) => ({ prop: (store.project.props[0] = made(body.glb)) });
+  keyDown('z', { ctrlKey: true });
+  await settle();
+  assert.deepEqual([changes().at(-1), hub.asked], [`POST ${API}/omnitexture/step`, { glb: RESULT }]);
+  stage.update();
+  await settle();
+  assert.ok(viewer.shown.at(-1).includes('ot_001'), 'the result as Qwen-Image painted it');
+  keyDown('y', { ctrlKey: true });
+  await settle();
+  assert.deepEqual([changes().at(-1), hub.asked], [`POST ${API}/omnitexture/step`, { glb: larger }]);
+  stage.update();
+  await settle();
+  OMNI.unmount();
+  // A result composed again without larger pictures (a view taken off on another visit) stays as before: not this
+  // visit's change, so Ctrl+Z leaves it.
+  const other = 'omnitexture/ot_003/omnitexture.glb';    // (the page remembers the stamps of models it showed)
+  const plainBase = prop(other, [RESULT, other]);
+  plainBase.omnitexture.repaints = [];
+  plainBase.omnitexture.bases = [{ glb: other, views: [] }];
+  await mount([plainBase]);
+  hub.calls = [];
+  keyDown('z', { ctrlKey: true });
+  await settle();
+  assert.deepEqual(changes(), [], 'nothing asked');
+  OMNI.unmount();
+});

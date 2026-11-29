@@ -499,6 +499,8 @@ function buildProp(prop) {
     mask.bind({
       viewer, project: projectId(), propId: id, glb: step || model, step: off ? TAKEN_OFF : null,
       steps: step || off ? p.omnitexture.steps || [] : [],
+      // (the result shown is the one a job composed from its views made larger: that step is Ctrl+Z's, seen or not)
+      enlarged: !!step && (p.omnitexture.bases || []).some((b) => b?.glb === step && b.detail),
       select: (mode) => pane.maps.select(mode, true), begin: step ? null : begin,
     });
   }

@@ -595,11 +595,14 @@ export function createMaskBar({ busy: stageBusy = () => false, changed: told = (
     seen.controls.addEventListener?.('change', moved);
     aim();
     // A step seen for the first time after the one before it (a repaint, a picture taken off): the newest change
-    // on the page, so Ctrl+Z takes it back first.
+    // on the page, so Ctrl+Z takes it back first. So is a result whose views a job made larger after painting it
+    // (omnitexture.js `enlarged`): the job showed no model on its way, so the step before was never seen.
     const shown = key(stepShown());
     const prop = `${binding.project}/${binding.propId}`;
     const { before } = around();
-    if (before && lastShown.get(prop) === before && !stamps.has(shown)) stamps.set(shown, undoStamp());
+    if (before && (lastShown.get(prop) === before || binding.enlarged) && !stamps.has(shown)) {
+      stamps.set(shown, undoStamp());
+    }
     lastShown.set(prop, stepShown());
     // A mask kept of this model goes onto it again, strokes and all, when the viewer loaded the model anew (while
     // the viewer held it, the mask is still on: put() then refuses).
