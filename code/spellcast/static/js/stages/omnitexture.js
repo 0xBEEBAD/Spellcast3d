@@ -92,8 +92,13 @@ const DETAIL_HINT = 'For this prop, from the next time it is painted. Ctrl+Z sho
 const DETAIL_COMING = 'Its network is not on this PC yet: Spellcast3D downloads it at its next start.';
 // Under the Detail while it is "Detailed": how freely SeedVR2 redraws (the prop's detail_boldness, in quarters).
 const BOLD = 'How freely SeedVR2 redraws the views. At 0 it keeps closest to what was painted. Higher, it is given a '
-  + 'smaller picture to draw from and invents more: finer grain and wear on hard surfaces - but smooth ones (skin, '
-  + 'flat cartoon colours) can come out mottled. It takes no longer.';
+  + 'smaller picture to draw from and invents more: new plates, rivets and wear on hard surfaces; near 100 % it also '
+  + 'redraws faces a little (a mouth, the eyes). It takes no longer.';
+// What the window of a view's inputs calls the picture the Detail pass made of it (the prop's result was made so).
+const LARGER = {
+  upscaled: 'Made twice as large by the upscaler (“Upscaled”): what went onto the model',
+  detailed: 'Drawn again at twice the size by SeedVR2 (“Detailed”): what went onto the model',
+};
 /** Whether the hub can make that kind of detail here (status.omnitexture_details). */
 const detailReady = (kind) => kind === 'original'
   || (Array.isArray(store.status?.omnitexture_details)
@@ -181,6 +186,9 @@ async function showInputs(prop, shown) {
     toastError(e);
     return;
   }
+  // The result shown was made from the views made larger (the Detail pass): that picture too, beside it.
+  const kind = omniDetailMade(prop.omnitexture);
+  const larger = LARGER[kind] ? [figure(whole(`${kind}.png`), LARGER[kind])] : [];
   if (record.from_model) {          // "Upscale / Detail its original": Qwen-Image was not asked
     modal({
       title: `The ${shown.side} view: the 3D model’s own texture`,
@@ -194,6 +202,7 @@ async function showInputs(prop, shown) {
           figure(whole('1-render.png'), 'The model’s depth from there: where the figures are'),
           figure(whole(record.painted_where || '2-mask.png'), 'Where the picture went onto the model (white), fading out at the edge'),
         ])),
+        larger.length ? field('What came back', h('div', { class: 'ot-inputs-grid' }, larger)) : null,
         h('div', { class: 'hint' }, `The files: projects/${projectId()}/props/${prop.id}/${base}`)),
       actions: [{ label: 'Close', value: true }],
     });
@@ -259,7 +268,7 @@ async function showInputs(prop, shown) {
         + (record.retouch?.wide ? ` · seen ${record.retouch.tan < 0 ? 'in inverse perspective' : 'with less perspective'}` : '')
         + (shown.sheet ? ` · ${record.width} × ${record.height} px, the views: ${(shown.together || []).join(', ')}` : '')),
       field('Pictures given, in this order', h('div', { class: 'ot-inputs-grid' }, given)),
-      field('What came back', h('div', { class: 'ot-inputs-grid' }, back)),
+      field('What came back', h('div', { class: 'ot-inputs-grid' }, [...back, ...larger])),
       h('div', { class: 'hint' }, `The files: projects/${projectId()}/props/${prop.id}/${base}`)),
     actions: [{ label: 'Close', value: true }],
   });

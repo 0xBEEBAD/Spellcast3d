@@ -153,6 +153,7 @@ const { viewer } = await import(VIEWER);
 const load = (path) => import(new URL(`../../spellcast/static/js/${path}`, import.meta.url));
 const { store } = await load('store.js');
 const { undoList, undoStamp } = await load('undo.js');
+const { flushSettings } = await load('actions.js');
 const { default: OMNI } = await load('stages/omnitexture.js');
 const { hubJob } = await import('./hub_job.mjs');
 
@@ -1166,6 +1167,7 @@ test('the side panel\'s Detail is the prop\'s own: Original, Upscaled or Detaile
   store.project.props[0].omnitexture.settings.chosen = false;
   stage.update();
   assert.equal(box.hidden, true);
+  await flushSettings();                             // (its saves land here, not in the test after it)
   OMNI.unmount();
 });
 

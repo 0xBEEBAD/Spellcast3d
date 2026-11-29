@@ -189,14 +189,17 @@ VAE_TILE, VAE_OVERLAP = 512, 64
 # The packages the runner is made of that take seconds to read from a disk and need no graphics card (prepare).
 SEEDVR2_READS = ("diffusers.models.autoencoders.vae", "diffusers.loaders.single_file_utils", "torch._dynamo",
                  "torch.distributed.fsdp", "einops", "omegaconf", "rotary_embedding_torch", "safetensors.torch")
-BOLDEST = 0.5           # the share of its size a figure is shrunk to before SeedVR2 draws it, at boldness 1
+# The share of its size a figure is shrunk to before SeedVR2 draws it, at boldness 1: BOLDEST ** boldness, so each
+# step of the slider shrinks it by the same factor (1/2 at 50 %, 1/4 at 100 %).
+BOLDEST = 0.25
 
 
 def lessened(crop: np.ndarray, boldness: float) -> np.ndarray:
     """What SeedVR2 is given of a figure for `boldness` (0 .. 1): the crop itself at 0, smaller the bolder (BOLDEST
-    of its size at 1). It draws the same size from less, so it invents more: finer grain and wear on hard surfaces,
-    but mottling on smooth ones - which is why 0 is the stage's own. It takes no longer."""
-    scale = 1.0 - (1.0 - BOLDEST) * min(1.0, max(0.0, boldness))
+    of its size at 1). It draws the same size from less, so it invents more: new plates, rivets and wear on hard
+    surfaces, and at the top of the range it redraws features too (a mouth, an eye's highlight) - which is why 0 is
+    the stage's own. It takes no longer."""
+    scale = BOLDEST ** min(1.0, max(0.0, boldness))
     if scale >= 1.0:
         return crop
     h, w = crop.shape[:2]
