@@ -50,14 +50,15 @@ const KEPT = 6;                    // ... of that many models at most: each hold
 const lastShown = new Map();       // "project/prop" -> the model last shown of it: tells a repaint's result as it arrives
 // "Inverse perspective" as the artist set it, kept from prop to prop while the page is open: on or off, and how far
 // along its slider (0 to 1). The slider's whole way takes the view's perspective (viewer3d.js LensCamera) from a
-// camera's own, 1, down by LENS_SPAN: a quarter of the way there is none left, from there on it is inverse.
-const lens = { on: false, amount: 0.5 };
-const LENS_SPAN = 4;
+// camera's own, 1, down by LENS_SPAN: an eighth of the way there is none left, from there on it is inverse. It
+// starts a quarter of the way, as inverse as a camera is perspective.
+const lens = { on: false, amount: 0.25 };
+const LENS_SPAN = 8;
 const BEND = {
   off: 'Inverse perspective: bends the view round the model, so that what turns away from you - the cheeks of a '
     + 'face - shows and can be masked and repainted',
   on: 'Inverse perspective is on: click for the usual view again',
-  amount: 'How far the view is bent: a quarter of the way there is no perspective left; beyond that, what is farther '
+  amount: 'How far the view is bent: an eighth of the way there is no perspective left; beyond that, what is farther '
     + 'shows larger and the sides turn towards you',
 };
 // "No Facets" as the artist set it, kept like the lens: on, a repaint's depth map goes without the model's facets.

@@ -705,6 +705,9 @@ class PassAdapter(FakeAdapter):
             self.over += 1
         return over
 
+    def after_share(self, stage: str, item: Any) -> float:
+        return 0.4 if item.params.get("pass") else 0.0
+
     def afterwards(self, stage: str, items: list[Any]) -> list[Any]:
         return [item for item in items if item.params.get("pass")]
 
@@ -751,6 +754,8 @@ def test_a_pass_after_a_jobs_props_says_where_each_is_and_keeps_what_was_made(tm
                                                                       "position": 1, "of": 4}
             assert _states(first) == ["working", "failed", "waiting", "waiting", "waiting"]
             assert first["props"][ids[0]]["message"] == first["progress"]["message"] == "Polishing…"
+            # The making filled 60 % of a bar the pass takes 40 % of: the pass goes on from there, never back.
+            assert [first["props"][p]["fraction"] for p in ids] == [0.8, 1.0, 0.6, 0.6, 0.6]
             assert _states(second) == ["done", "failed", "working", "waiting", "waiting"]
             assert _states(third) == ["done", "failed", "done", "working", "waiting"] and third["current_prop"] == ids[3]
             made = [store.get_prop("Demo", prop_id)["images"] for prop_id in ids]

@@ -54,8 +54,8 @@ test('the square crop of the viewport is as high as its shorter side', () => {
   assert.equal(squareShare(1050, 1350), 1050 / 1350);  // tall: the width's share of it
 });
 
-test('"Inverse perspective": off is a camera\'s own view; on, its slider goes through no perspective at a quarter to inverse', () => {
-  assert.deepEqual([0, 0.25, 0.5, 1].map((amount) => perspectiveOf({ on: true, amount })), [1, 0, -1, -3]);
+test('"Inverse perspective": off is a camera\'s own view; on, its slider goes through no perspective at an eighth to inverse', () => {
+  assert.deepEqual([0, 0.125, 0.25, 0.5, 1].map((amount) => perspectiveOf({ on: true, amount })), [1, 0, -1, -3, -7]);
   assert.equal(perspectiveOf({ on: false, amount: 1 }), 1);
 });
 
@@ -72,7 +72,7 @@ test('the camera "Render Masked" sends is the viewport\'s square through the vie
   assert.ok(near(plain.tan, half));
   // Bent: half the square's side at depth z is wide + tan * z, and what lies at the point orbited (depth 2 in the
   // model's units) keeps the size the camera gave it.
-  camera.perspective = perspectiveOf({ on: true, amount: 0.5 });
+  camera.perspective = perspectiveOf({ on: true, amount: 0.25 });
   const bent = cameraOf(viewer);
   assert.ok(near(bent.tan, -half) && near(bent.wide, half * 4));
   assert.ok(near(bent.wide + bent.tan * 2, plain.tan * 2));

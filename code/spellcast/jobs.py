@@ -137,6 +137,9 @@ class Job:
     behind: dict[str, tuple[float, str]] = field(default_factory=dict)
     # prop id -> how it ended (PROP_DONE, PROP_FAILED, PROP_CANCELLED: cut short by a cancel), as each prop ends
     ended: dict[str, str] = field(default_factory=dict)
+    # prop id -> the share of its progress bar the pass after the job takes (ToolAdapter.after_share): its making
+    # fills the rest, so the bar goes on from there when the pass begins
+    shares: dict[str, float] = field(default_factory=dict)
     # The picture the tool is making for current_prop as it looks so far (StageContext.preview): (its bytes, the step
     # it shows, the part of the prop's picture it is of - None: all of it), kept in memory only and gone when the
     # prop lets go of the tool or ends. `previews` counts them: each one gets a URL of its own (to_dict).
@@ -150,6 +153,14 @@ class Job:
     part: dict[str, Any] | None = None
     loading: str | None = None
     work: str | None = None
+
+    def made(self) -> float:
+        """How much of the job's props' bars their making has filled once they ended (making)."""
+        return sum(self.making(prop_id) for prop_id in self.ended)
+
+    def making(self, prop_id: str) -> float:
+        """The share of the prop's bar its making fills: all of it, but what the pass after the job takes (shares)."""
+        return 1.0 - self.shares.get(prop_id, 0.0)
 
     def prop_states(self) -> dict[str, dict[str, Any]]:
         """{prop id: {"state", "fraction", "message"}}: where each prop of the job is (adapters.base.PROP_STATES).
@@ -171,7 +182,8 @@ class Job:
                 state, (fraction, message) = base.WORKING, self.behind[prop_id]
             elif prop_id in ended:
                 state = base.PROP_FAILED if prop_id in self.errors else ended[prop_id]
-                fraction = 0.0 if ended[prop_id] == base.PROP_CANCELLED else 1.0
+                fraction = (0.0 if ended[prop_id] == base.PROP_CANCELLED
+                            else self.making(prop_id) if state == base.PROP_DONE else 1.0)
             elif self.status == RUNNING:
                 state = base.WORKING if index == lead else base.WAITING
                 if state == base.WORKING:
@@ -512,6 +524,9 @@ class JobQueue:
             else:
                 await self._run_props(job, adapter, tp)
                 after = await self._run_after(job, adapter)
+                if not after:           # no pass after all (cancelled, or no prop needs one): the bars are whole
+                    job.shares.clear()
+                    job.fraction = max(job.fraction, job.made() / max(1, len(job.prop_ids)))
         finally:
             self.procman.set_busy(tool_id, False)
             if over is not None:
@@ -605,6 +620,8 @@ class JobQueue:
                 continue
             items.append(BatchItem(prop_id=prop_id, prop=prop, params=params, prop_dir=prop_dir))
         try:
+            job.shares = {item.prop_id: min(0.9, max(0.0, float(adapter.after_share(job.stage, item))))
+                          for item in items}
             return adapter.ahead(job.stage, items)
         except Exception:
             log.exception("Job %s: nothing is started ahead of the pass after its %s props", job.id, job.stage)
@@ -631,7 +648,7 @@ class JobQueue:
             return False
         job.props = {prop_id: _prop_entry(entry["state"]) for prop_id, entry in job.prop_states().items()}
         for item in items:
-            job.props[item.prop_id] = _prop_entry(base.WAITING)
+            job.props[item.prop_id] = _prop_entry(base.WAITING, job.making(item.prop_id))
         job.current_prop, job.preview = None, None
         self._tally(job)
         try:
@@ -651,7 +668,8 @@ class JobQueue:
     def _after_context(self, job: Job) -> AfterContext:
         def update(prop_id: str, state: str, fraction: float, message: str) -> None:
             if state in (base.WAITING, base.WORKING, base.RESTING) and job.props[prop_id]["state"] not in ENDED:
-                job.props[prop_id] = _prop_entry(state, fraction, message)
+                made = job.making(prop_id)          # (the pass's own 0 .. 1 on the rest of the prop's bar)
+                job.props[prop_id] = _prop_entry(state, made + (1.0 - made) * min(1.0, max(0.0, fraction)), message)
                 self._tally(job)
 
         async def finish(prop_id: str, patch: dict[str, Any] | None) -> None:
@@ -907,11 +925,11 @@ class JobQueue:
             if job.current_prop != prop_id:
                 return                      # the next prop is on the card: its words show, not this unwrap's
             try:
-                f = min(1.0, max(0.0, float(fraction)))
+                f = min(1.0, max(0.0, float(fraction))) * job.making(prop_id)
             except (TypeError, ValueError):
                 f = 0.0
             job.prop_fraction = f
-            job.fraction = max(job.fraction, (job.done + f) / total)
+            job.fraction = max(job.fraction, (job.made() + f) / total)
             job.message = str(message)
 
         def preview(picture: bytes | None, step: int = 0, box: list[float] | None = None) -> None:
@@ -989,7 +1007,7 @@ class JobQueue:
         job.ended[prop_id] = (base.PROP_CANCELLED if cut else
                               base.PROP_FAILED if prop_id in job.errors else base.PROP_DONE)
         job.done += 1
-        job.fraction = max(job.fraction, job.done / total) if job.current_prop != prop_id else job.done / total
+        job.fraction = max(job.fraction, job.made() / total) if job.current_prop != prop_id else job.made() / total
         return restart
 
     async def _unwrap(self, job: Job, src: Path, dst: Path, uv_leniency: float,

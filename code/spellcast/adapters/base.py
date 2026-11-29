@@ -269,6 +269,11 @@ class ToolAdapter(abc.ABC):
         pass or none, to let go of what no pass took; None when nothing was started. Default: None."""
         return None
 
+    def after_share(self, stage: str, item: BatchItem) -> float:
+        """The share of a prop's progress bar the pass after its job takes (0 .. 1), told as the job begins: its
+        making fills the rest, so the bar never goes back when the pass begins. Default: 0 (no pass)."""
+        return 0.0
+
     def afterwards(self, stage: str, items: list[BatchItem]) -> list[BatchItem]:
         """Of the props a run_stage job of `stage` has made (`items`: each as it stands now, its result in
         prop[stage]), those that get one more pass together once the last of them is made (run_after: Omni-Texture's

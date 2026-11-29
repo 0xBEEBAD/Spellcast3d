@@ -43,10 +43,12 @@ log = logging.getLogger(__name__)
 
 @dataclasses.dataclass(frozen=True)
 class Network:
-    """A kind of detail: what its network needs on disk (in paths.MODELS_DETAIL), and what the artist reads
-    while a prop's pictures are on the card (the job's step in the page's status line, the prop's own words)."""
+    """A kind of detail: what its network needs on disk (in paths.MODELS_DETAIL), what the artist reads while a
+    prop's pictures are on the card (the job's step in the page's status line, the prop's own words), and the share
+    of the prop's progress bar the pass takes (its time beside the painting's, on a 4096 prop)."""
     files: tuple[str, ...]
     doing: str
+    share: float
 
 
 def _in_detail(names: Any) -> tuple[str, ...]:
@@ -57,10 +59,11 @@ def _in_detail(names: Any) -> tuple[str, ...]:
 
 # The kinds with a network, in the order a job takes them (each is loaded once).
 NETWORKS: dict[str, Network] = {
-    "upscaled": Network(files=_in_detail([f"detail/{models.DETAIL_UPSCALER}"]), doing="Upscaling the painted views"),
+    "upscaled": Network(files=_in_detail([f"detail/{models.DETAIL_UPSCALER}"]), doing="Upscaling the painted views",
+                        share=0.2),
     "detailed": Network(files=_in_detail([*models.SEEDVR2_FILES, *models.SEEDVR2_WHEELS,
                                           f"{models.SEEDVR2_CODE}/{models.SEEDVR2_CODE_LANDMARK}"]),
-                        doing="Drawing the painted views in detail"),
+                        doing="Drawing the painted views in detail", share=0.4),
 }
 LENT = "making Omni-Texture's painted views larger"     # what the card is busy with (ProcessManager.lend_card)
 COMPOSING = "Putting the larger views onto the model…"
@@ -160,6 +163,13 @@ class _Ahead:
 
 
 _ahead: _Ahead | None = None        # what the job that paints now started for its pass
+
+
+def share(item: BatchItem) -> float:
+    """ToolAdapter.after_share: the pass's share of the prop's bar, when its kind can run here (a masked repaint has
+    no pass)."""
+    kind = wanted(item.params)
+    return NETWORKS[kind].share if kind in NETWORKS and not item.params.get("retouch") and available(kind) else 0.0
 
 
 def ahead(items: list[BatchItem]) -> Callable[[], None] | None:

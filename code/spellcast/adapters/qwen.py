@@ -448,6 +448,12 @@ class QwenAdapter(ToolAdapter):
         from . import omnitexture_detail
         return omnitexture_detail.ahead(items)
 
+    def after_share(self, stage: str, item: BatchItem) -> float:
+        if stage != "omnitexture":
+            return 0.0
+        from . import omnitexture_detail
+        return omnitexture_detail.share(item)
+
     def afterwards(self, stage: str, items: list[BatchItem]) -> list[BatchItem]:
         """Omni-Texture's props whose painted views are made larger once the job's last prop is painted
         (omnitexture_detail.py)."""

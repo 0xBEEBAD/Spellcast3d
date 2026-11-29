@@ -474,7 +474,7 @@
 	             A part that turns away from you - the cheeks of a face seen from the front - can be
 	             brought into sight with "Inverse perspective", the button under the mask marker. It
 	             bends the view round the model: what is farther shows larger, and the sides turn
-	             towards you. The slider to its left says how far (a quarter of the way there is no
+	             towards you. The slider to its left says how far (an eighth of the way there is no
 	             perspective left; beyond that it is inverse). "Render Masked" paints
 	             through that same bent view: the sides it shows you take the paint, down to what you
 	             see nearly edge on. A click on the button brings the usual view back, and

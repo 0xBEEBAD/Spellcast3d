@@ -1061,11 +1061,14 @@ test('"Inverse perspective" under the mask marker bends the view, its slider say
   assert.deepEqual([viewer.camera.perspective, bend.getAttribute('aria-pressed'), glass.hidden], [1, 'false', true]);
   bend.click();
   assert.deepEqual([viewer.camera.perspective, bend.getAttribute('aria-pressed'), glass.hidden], [-1, 'true', false],
-    'half way along its slider: as inverse as a camera is perspective');
-  slider.value = 25;
+    'a quarter of the way along its slider: as inverse as a camera is perspective');
+  slider.value = 12.5;                               // (12.5 is no step of the page's slider: the arithmetic alone)
   slider.fire('input');
-  assert.equal(viewer.camera.perspective, 0, 'a quarter of the way: no perspective left');
+  assert.equal(viewer.camera.perspective, 0, 'an eighth of the way: no perspective left');
   slider.value = 100;
+  slider.fire('input');
+  assert.equal(viewer.camera.perspective, -7, 'the whole way: twice as far as it once went');
+  slider.value = 50;
   slider.fire('input');
   assert.equal(viewer.camera.perspective, -3);
   // The lens stays the artist's while the mask marker is up.

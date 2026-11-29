@@ -124,9 +124,9 @@ function viewerUrl(url) {
 
 /**
  * The props the stage is about: objects with a 3D model, or one being made. One without has nothing to make clean
- * (a tileable texture never has): it holds nobody back.
+ * (a tileable texture never has), and one whose retopology is skipped wants none: it holds nobody back.
  */
-const inStage = (p) => !tileable(p) && (!!p.mesh?.glb || !!jobFor('mesh', p.id));
+const inStage = (p) => !tileable(p) && !retopoSkipped(p) && (!!p.mesh?.glb || !!jobFor('mesh', p.id));
 
 /**
  * Why the call to action holds the props back: how many still need a pick, their clean meshes, or wait for the ones
