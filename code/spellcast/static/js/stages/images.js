@@ -28,7 +28,7 @@ import { fullMotion, ring, ripple, settle } from '../shell/anim.js';
 import {
   INPUTS_KEY, boxFile, busyLayer, carryDown, discordCorner, donateCorner, emptyState, errorLine, fadeIn, findBox, gateLine,
   gateOpen, jobState, lessonsCorner,
-  showConfigFile, thumbUrl, toolGate,
+  thumbUrl, toolGate,
 } from './common.js';
 import { fasterSwitch } from './faster.js';
 import { showGiven } from './given.js';
@@ -1465,8 +1465,8 @@ function buildBench(prop) {
     syncFoot();
   }
 
-  // Qwen-Image 2.1, in the model list's place: its name, and the chip of its licence, which shows the line
-  // with the links (licenses.js) - FLUX.3 Image Klein's name and licence while that model is picked.
+  // Qwen-Image 2.1, in the model list's place: its name - FLUX.3 Image Klein's while that model is picked, with the
+  // chip of its licence, which shows the line with the links (licenses.js).
   const toolRow = h('div', { class: 'sv-inline-field sv-tool-row' });
   const terms = h('div', { class: 'sv-terms', hidden: true });
   let shownTool = null;       // what the row shows ("<generator>:<licence's owner>:<size>"): rebuilt only when that changes
@@ -1482,7 +1482,7 @@ function buildBench(prop) {
     const quality = store.status?.config?.quality;
     const chip = licenseChip(licensed, () => {
       terms.hidden = !terms.hidden;
-      terms.replaceChildren(terms.hidden ? '' : licenseLine(licensed, { showFile: showConfigFile }) || '');
+      terms.replaceChildren(terms.hidden ? '' : licenseLine(licensed) || '');
       chip.setAttribute('aria-expanded', String(!terms.hidden));
       chip.classList.toggle('on', !terms.hidden);
     });

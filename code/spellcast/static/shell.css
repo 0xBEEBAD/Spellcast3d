@@ -151,11 +151,6 @@ input[type="number"].input::-webkit-inner-spin-button { display: none; }
 .chip.warn { background: rgba(241, 182, 76, 0.16); color: var(--warn); }
 /* "Non-commercial": a tool free for non-commercial use only (TriFlow; licenses.js), next to its name. */
 .chip.nc { padding: 1px 7px; font-size: 11px; font-weight: 650; background: rgba(241, 182, 76, 0.14); color: var(--warn); cursor: help; }
-/* "Research licence": the model's licence is for research, the pictures are the artist's (Qwen-Image 2.1;
-   licenses.js). Quieter than "Non-commercial": nothing to warn about. A button in Images (it shows the line). */
-.chip.rl { padding: 1px 7px; border: 0; font: inherit; font-size: 11px; font-weight: 650; background: rgba(108, 182, 255, 0.12); color: #a9d3ff; cursor: help; }
-button.chip.rl { cursor: pointer; transition: background 0.15s, color 0.15s; }
-button.chip.rl:hover, button.chip.rl.on { background: rgba(108, 182, 255, 0.2); color: #d4e9ff; }
 /* "Kommunity licence": FLUX.3 Image Klein's (licenses.js): non-commercial, its pictures commercially only under
    US$5M of yearly revenue - the "Non-commercial" colours, as a button in Images (it shows the line). */
 .chip.kl { padding: 1px 7px; border: 0; font: inherit; font-size: 11px; font-weight: 650; background: rgba(241, 182, 76, 0.14); color: var(--warn); cursor: help; }

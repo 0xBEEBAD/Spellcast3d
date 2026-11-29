@@ -1,7 +1,7 @@
 // The image generator in the page (no browser): which one runs (the one spellcast3d-config.ini picks, as the
 // hub says in /api/status), the Images gate when that file has a mistake, the controls each image
 // generator has and the fields a prop's workbench shows for it (Qwen-Image 2.1: no "Avoid", its own steps),
-// the example pictures (several for Qwen-Image 2.1, their routes, "Paste (Ctrl+V)"), Qwen's "Research licence"
+// the example pictures (several for Qwen-Image 2.1, their routes, "Paste (Ctrl+V)"), Qwen-Image's name without a licence chip
 // chip and line, the row of a prop's pictures (the mark of the chosen one, the × and its Ctrl+Z), and the words
 // of the status line, the install card and Diagnostics.
 //   node --test code/tests/web/images.test.mjs
@@ -94,7 +94,7 @@ const {
 } = await load('store.js');
 const { gateLine, gateOpen, toolGate } = await load('stages/common.js');
 const {
-  kommunityLicence, kommunityText, licenseChip, licenseLine, licenseOf, nonCommercial, researchLicence, researchText,
+  kommunityLicence, kommunityText, licenseChip, licenseLine, licenseOf, nonCommercial,
 } = await load('licenses.js');
 const { headline } = await load('shell/statusline.js');
 const { hubJob } = await import('./hub_job.mjs');
@@ -108,9 +108,6 @@ const {
 } = await load('stages/images.js');
 const { givenFolder } = await load('stages/given.js');
 
-const QWEN_LICENSE = 'https://huggingface.co/Qwen/Qwen-Image-2.1/blob/d26bb61231c349cf6b7896fa83353113880e1ba3/LICENSE';
-const QWEN_STATEMENT = 'https://x.com/QwenDevs/status/2101917379785838660';
-const STATEMENT = 'The pictures you make are yours, also for commercial work (Qwen, 21 Sep 2026).';
 const OTHERS = ['pixal3d', 'imesh', 'lato2', 'triflow'];
 
 /** The hub's /api/status with the image generator `image` (null: spellcast3d-config.ini has a mistake). */
@@ -537,14 +534,14 @@ test('FLUX.3 Image Klein, the third model: disabled until the engine draws it, t
   assert.equal(optionalModelState('flux3', st({ available: true })).state, 'available');
   assert.deepEqual(optionalModelState('full',st({ engine: undefined })).state, 'missing', 'the full model has no engine gate');
 
-  // the licence: its own chip and line, neither "Non-commercial" nor "Research licence"
+  // the licence: its own chip and line, not "Non-commercial"
   reset(status('qwen'));
-  assert.ok(kommunityLicence('flux3') && !nonCommercial('flux3') && !researchLicence('flux3'));
+  assert.ok(kommunityLicence('flux3') && !nonCommercial('flux3'));
   assert.equal(kommunityText('flux3'), FLUX3_TERMS);
   assert.equal(licenseOf('flux3').url, FLUX3_LICENSE, 'the licence at the revision Spellcast3D downloads');
   const chip = licenseChip('flux3');
   assert.deepEqual([chip.tagName, chip.textContent, chip.title], ['SPAN', 'Kommunity licence', FLUX3_TERMS]);
-  assert.ok(chip.classList.contains('kl') && !chip.classList.contains('rl') && !chip.classList.contains('nc'));
+  assert.ok(chip.classList.contains('kl') && !chip.classList.contains('nc'));
   const line = licenseLine('flux3');
   assert.equal(line.textContent, `${FLUX3_TERMS} Licence ↗`);
   assert.equal(line.all((e) => e.tagName === 'A')[0].getAttribute('href'), FLUX3_LICENSE);
@@ -612,7 +609,7 @@ test('FLUX.3 Image Klein, the third model: disabled until the engine draws it, t
   // back to the Turbo: Qwen-Image's name and licence, its transparent background
   turbo.click();
   assert.equal(tool().byClass('sv-tool-name')[0].textContent, 'Qwen-Image 2.1');
-  assert.equal(tool().byClass('rl')[0].textContent, 'Research licence');
+  assert.equal(tool().byClass('chip').length, 0, 'no licence chip beside Qwen-Image');
   assert.deepEqual(switches(), ['Faster image generation', 'Transparent background', 'Tileable']);
   IMAGES.unmount();
   await new Promise((resolve) => realTimeout(resolve, 600));     // the settings' own save (0.5 s) goes out
@@ -807,56 +804,18 @@ test('example pictures go to the hub in one upload, and come off one by one or a
   assert.deepEqual(calls.at(-1), ['DELETE', '/api/projects/Props/props/p_1/images/references']);
 });
 
-test('Qwen-Image 2.1 has a "Research licence", not a non-commercial one: the pictures are the artist\'s', () => {
+test('Qwen-Image 2.1 has no licence chip or line: its pictures are the artist\'s, also for commercial work', () => {
   reset(status('qwen'));
   assert.equal(nonCommercial('qwen'), false);
-  assert.equal(researchLicence('qwen'), true);
-  const own = licenseOf('qwen');
-  assert.equal(own.url, QWEN_LICENSE, 'the licence at the revision Spellcast3D downloads');
-  assert.equal(researchText('qwen'), `Qwen-Image 2.1 is under Qwen’s research licence. ${STATEMENT}`);
-  reset(status('qwen', {
-    license: { name: 'Qwen Research License (model)', url: QWEN_LICENSE, noncommercial: false, research: true, note: STATEMENT },
-  }));
-  assert.equal(researchLicence('qwen'), true, 'the hub says the same');
-  assert.equal(licenseOf('qwen').note, STATEMENT);
-  reset(status('qwen', { license: { name: 'Qwen', url: 'https://example.org/L', research: true, note: 'Theirs.' } }));
-  assert.deepEqual([licenseOf('qwen').url, licenseOf('qwen').note], ['https://example.org/L', 'Theirs.'], 'the hub\'s words when it has them');
-  reset(status('qwen', { license: { name: 'MIT', noncommercial: false, research: false } }));
-  assert.equal(licenseOf('qwen'), null, 'nothing to flag');
+  assert.deepEqual([licenseOf('qwen'), licenseChip('qwen'), licenseChip('qwen', () => {}), licenseLine('qwen')],
+    [null, null, null, null]);
+  // ... whatever the hub says of its model's licence
+  reset(status('qwen', { license: { name: 'Qwen Research License (model)', noncommercial: false, research: true } }));
+  assert.deepEqual([licenseOf('qwen'), licenseChip('qwen')], [null, null]);
   // TriFlow stays non-commercial, and its chip says so.
   reset(status('qwen'));
-  assert.equal(researchLicence('triflow'), false);
   assert.equal(licenseChip('triflow').textContent, 'Non-commercial');
   assert.equal(licenseChip('lato2'), null);
-});
-
-test('the "Research licence" chip says it on hover, and as a button opens the line with the licence and the way to Forge Neo', () => {
-  reset(status('qwen'));
-  const chip = licenseChip('qwen');
-  assert.equal(chip.tagName, 'SPAN');
-  assert.equal(chip.textContent, 'Research licence');
-  assert.ok(chip.classList.contains('rl') && !chip.classList.contains('nc'), 'not the warning colour of "Non-commercial"');
-  assert.equal(chip.title, `Qwen-Image 2.1 is under Qwen’s research licence. ${STATEMENT}`);
-  let clicked = 0;
-  const button = licenseChip('qwen', () => { clicked += 1; });
-  assert.equal(button.tagName, 'BUTTON');
-  assert.match(button.title, /Click for the licence/);
-  button.click();
-  assert.equal(clicked, 1);
-  const line = licenseLine('qwen');
-  assert.ok(line.classList.contains('research'));
-  assert.equal(line.textContent, `Qwen-Image 2.1 is under Qwen’s research licence. ${STATEMENT} Licence ↗ · Qwen’s statement ↗ · `
-    + 'Prefer Forge Neo? Switch the line in spellcast3d-config.ini (Spellcast3D’s folder).');
-  const [link, said] = line.all((e) => e.tagName === 'A');
-  assert.deepEqual([link.getAttribute('href'), link.getAttribute('target')], [QWEN_LICENSE, '_blank']);
-  assert.deepEqual([said.getAttribute('href'), said.getAttribute('target')], [QWEN_STATEMENT, '_blank'],
-    'the statement the claim about the pictures rests on');
-  // On the Images workbench: the file is one click away (File Explorer, with it selected).
-  let shown = 0;
-  const withFile = licenseLine('qwen', { showFile: () => { shown += 1; } });
-  assert.match(withFile.textContent, /Qwen’s statement ↗ · Prefer Forge Neo\? Show spellcast3d-config\.ini$/);
-  withFile.all((e) => e.tagName === 'A').at(-1).click();
-  assert.equal(shown, 1);
   assert.equal(licenseLine('forge'), null, 'Forge Neo: nothing to say');
   assert.equal(licenseLine('triflow').textContent, 'TriFlow is free for non-commercial use.License ↗ · MeshLib terms ↗',
     'the links on a line of their own');
