@@ -155,6 +155,42 @@ def test_as_many_of_the_dits_blocks_stay_on_the_card_as_it_has_room_for() -> Non
     assert dw.resident_blocks(2.0) == dw.RESIDENT_LEAST
 
 
+def test_seedvr2s_files_are_read_ahead_in_the_order_the_runner_reads_them(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """"load" starts reading the VAE's file, then the DiT's, once and in large pieces (read_ahead), before the
+    runner maps them; a file that cannot be read stops it with a line, never the pass."""
+    for name, size in ((dw.SEEDVR2_VAE, 5), (dw.SEEDVR2_DIT, 11)):
+        (tmp_path / name).write_bytes(bytes(size))
+    started = []
+
+    class Thread:
+        def __init__(self, target, args, name, daemon) -> None:     # noqa: ANN001
+            self.call = (target, *args)
+
+        def start(self) -> None:
+            started.append(self.call)
+
+    class Stop(Exception):
+        pass
+
+    def stop() -> None:
+        raise Stop
+
+    monkeypatch.setattr(dw.Detailed, "_runner", staticmethod(lambda models: tmp_path))
+    monkeypatch.setattr(dw.threading, "Thread", Thread)
+    monkeypatch.setattr(dw.torch.cuda, "mem_get_info", stop)        # (no runner here: what follows is not wanted)
+    with pytest.raises(Stop):
+        dw.Detailed(tmp_path)
+    assert started == [(dw.read_ahead, [tmp_path / dw.SEEDVR2_VAE, tmp_path / dw.SEEDVR2_DIT])]
+
+    monkeypatch.setattr(dw, "READ_CHUNK", 4)
+    capsys.readouterr()
+    dw.read_ahead(started[0][1])
+    assert "files read ahead (0.0 GB in" in capsys.readouterr().err
+    dw.read_ahead([tmp_path / "gone.safetensors"])
+    assert "Reading SeedVR2's files ahead stopped" in capsys.readouterr().err
+
+
 def test_a_causal_3d_convolution_of_one_frame_is_the_2d_one_with_its_steps_in_time_summed() -> None:
     """What the VAE's layers do to a single frame - the frame repeated before it for a causal convolution, the
     first step in time kept of what an upsampling layer makes - against the 2D layers `folded` makes of them."""

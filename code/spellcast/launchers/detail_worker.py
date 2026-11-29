@@ -34,6 +34,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -192,6 +193,25 @@ SEEDVR2_READS = ("diffusers.models.autoencoders.vae", "diffusers.loaders.single_
 # The share of its size a figure is shrunk to before SeedVR2 draws it, at boldness 1: BOLDEST ** boldness, so each
 # step of the slider shrinks it by the same factor (1/2 at 50 %, 1/4 at 100 %).
 BOLDEST = 0.25
+# The runner reads its weights tensor by tensor from the files' mapping, and the drive serves that unevenly: the DiT's
+# 3.4 GB took 4 s on most passes and 33 s on some (~100 MB/s), while one sequential read stays near 1 GB/s. So
+# "load" reads the files once, in the runner's order, while the first figure starts (read_ahead).
+READ_CHUNK = 16 << 20
+
+
+def read_ahead(paths: list[Path]) -> None:
+    """Read the files once, one after another, so the runner finds them in Windows' file cache. Nothing waits for it."""
+    started, total, buffer = time.monotonic(), 0, bytearray(READ_CHUNK)
+    try:
+        for path in paths:
+            with open(path, "rb", buffering=0) as f:
+                while got := f.readinto(buffer):
+                    total += got
+    except OSError as exc:
+        print(f"Reading SeedVR2's files ahead stopped: {exc}", file=sys.stderr)
+        return
+    print(f"SeedVR2's files read ahead ({total / 2 ** 30:.1f} GB in {time.monotonic() - started:.1f} s)",
+          file=sys.stderr)
 
 
 def lessened(crop: np.ndarray, boldness: float) -> np.ndarray:
@@ -241,6 +261,8 @@ class Detailed:
 
     def __init__(self, models: Path) -> None:
         root = self._runner(models)
+        threading.Thread(target=read_ahead, args=([root / SEEDVR2_VAE, root / SEEDVR2_DIT],),
+                         name="seedvr2-read-ahead", daemon=True).start()
         swapped = BLOCKS - resident_blocks(torch.cuda.mem_get_info()[0] / 2 ** 30)
         asked = sys.argv
         sys.argv = [asked[0], "picture.png", "--model_dir", str(root), "--dit_model", SEEDVR2_DIT, "--batch_size",
