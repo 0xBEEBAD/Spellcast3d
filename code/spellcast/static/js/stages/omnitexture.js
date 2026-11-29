@@ -55,7 +55,18 @@ const VIEWS_EYE = {
 };
 const REPAINT_EYE = { hide: 'Hide this repaint: the model shows what is under it', show: 'Show this repaint on the model again' };
 // The side panel's button: the whole Omni-Texture anew, or - while something is masked - the mask alone.
-const AGAIN = { words: 'Paint it again', title: 'Paints this prop’s Omni-Texture anew (the one it has now is replaced)' };
+const AGAIN = {
+  words: 'OmniTex it again',
+  title: 'Qwen-Image paints this prop’s Omni-Texture anew (the one it has now is replaced)',
+};
+// Beside it, by the prop's Detail: that detail given to the texture the 3D stage made, with Qwen-Image left out
+// (the job's from_model: adapters/omnitexture.py FROM_MODEL). None while Detail is "Original".
+const OWN = {
+  upscaled: { words: 'Upscale its original', does: 'made twice as fine by the sharpening network' },
+  detailed: { words: 'Detail its original', does: 'drawn again in detail by SeedVR2' },
+};
+const ownTitle = (does) => `Leaves Qwen-Image out: the texture the 3D stage gave this prop, as seen from every side, `
+  + `is ${does} and put back onto the model. It replaces the Omni-Texture the prop has now.`;
 const MASKED = {
   words: 'Render Masked',
   title: 'Qwen-Image repaints only what you masked, as you see it from here. (Put the mask marker down and discard '
@@ -73,12 +84,16 @@ const DETAILS = [
   {
     value: 'detailed', name: 'Detailed', note: '(Best)',
     title: 'Once the props are painted, a second image model (SeedVR2) draws every painted view again at twice the '
-      + 'size - clean edges, flat panels, real bevels - before it goes onto the model. About 2 to 3 minutes more '
-      + 'per prop.',
+      + 'size - clean edges, flat panels, real bevels - before it goes onto the model. About a minute and a half '
+      + 'more per prop.',
   },
 ];
 const DETAIL_HINT = 'For this prop, from the next time it is painted. Ctrl+Z shows it as Qwen-Image painted it.';
 const DETAIL_COMING = 'Its network is not on this PC yet: Spellcast3D downloads it at its next start.';
+/** Whether the hub can make that kind of detail here (status.omnitexture_details). */
+const detailReady = (kind) => kind === 'original'
+  || (Array.isArray(store.status?.omnitexture_details)
+    && store.status.omnitexture_details.some((k) => k?.kind === kind && k.ready === true));
 const WHAT = 'Qwen-Image 2.1 paints the 3D model from a few sides and the pictures are projected back onto it: a new, sharper '
   + 'colour texture. The shape stays the same, and Project bakes these colours.';
 const LIVE_LINGER_MS = 600;   // the last rough picture stays this long after its prop: the model arrives meanwhile
@@ -162,6 +177,24 @@ async function showInputs(prop, shown) {
     toastError(e);
     return;
   }
+  if (record.from_model) {          // "Upscale / Detail its original": Qwen-Image was not asked
+    modal({
+      title: `The ${shown.side} view: the 3D model’s own texture`,
+      wide: true,
+      className: 'ot-inputs',
+      body: h('div', { class: 'stack' },
+        h('div', { class: 'hint' }, 'Qwen-Image painted nothing here: the texture the 3D stage gave the model, as this '
+          + 'camera sees it, went onto the model - made finer first, by the prop’s Detail.'),
+        field('The pictures', h('div', { class: 'ot-inputs-grid' }, [
+          figure(whole('answer.png'), shown.sheet ? 'The model’s own texture, every view in its place' : 'The model’s own texture from there'),
+          figure(whole('1-render.png'), 'The model’s depth from there: where the figures are'),
+          figure(whole(record.painted_where || '2-mask.png'), 'Where the picture went onto the model (white), fading out at the edge'),
+        ])),
+        h('div', { class: 'hint' }, `The files: projects/${projectId()}/props/${prop.id}/${base}`)),
+      actions: [{ label: 'Close', value: true }],
+    });
+    return;
+  }
   const lines = (Array.isArray(record.pictures) ? record.pictures : [])
     .map((line) => /^picture (\d+): (prop: )?(.+)$/.exec(line)).filter(Boolean);
   // Captions by file: picture 2 was the mask at first, then the model with its own texture, and is now the prop's
@@ -173,6 +206,7 @@ async function showInputs(prop, shown) {
       : !own && name === 'model.png' ? ': the model with the texture the 3D stage gave it'
         : !own && name === record.mask_image ? ', the mask: white is painted'
           : own && n === 2 && record.example ? `, the example: the prop’s own picture of its ${record.example}`
+            : own && record.examples?.[n - 3] ? `, an example too: the prop’s own picture of its ${record.examples[n - 3]}`
             : `: the prop’s own picture${!own && record.pictures_size
               ? `, blurred (shrunk to ${record.pictures_size} px and enlarged back)` : ''}`);
   // How large Qwen-Image's own copy of a picture is, when the request said (request.json's ref_sides).
@@ -438,7 +472,7 @@ function buildProp(prop) {
           : !painted && p.mesh?.glb && !jobFor('omnitexture', p.id)
             ? h('span', { class: 'chip ot-chosen' }, icon('sparkles'), 'Chosen: waits for “Omni-Texture the chosen”') : null,
       painted && !omnitextureFresh(p) ? h('span', {
-        class: 'chip warn', title: 'The 3D model was made again after this Omni-Texture. Paint it again to use the new one.',
+        class: 'chip warn', title: 'The 3D model was made again after this Omni-Texture. OmniTex it again to use the new one.',
       }, icon('alert'), '3D model changed: Omni-Texture again') : null);
     const t = target(p);
     const held = !!t.url && !!wholeJob();
@@ -631,27 +665,31 @@ function buildProp(prop) {
   const gate = gateLine('omnitexture');
   const error = errorLine('omnitexture');
   let starting = false;
+  /** The prop's Omni-Texture made anew: painted by Qwen-Image, or - `fromModel` - from the 3D model's own texture. */
+  async function again(fromModel) {
+    if (starting) return;
+    starting = true;
+    syncAgain();
+    await mask.settle();
+    await attempt(() => startJob('omnitexture', [id], fromModel ? { params: { from_model: true } } : {}));
+    starting = false;
+    sync(cur());
+  }
   // The panel's own button paints the prop's whole Omni-Texture anew - but not while the artist is masking: then
   // it is the mask bar's "Render Masked", so a press meant for the mask never replaces the whole texture.
   const againWords = h('span', null, AGAIN.words);
   const againBtn = h('button', {
     class: 'btn ghost sv-wide', title: AGAIN.title,
-    onclick: async () => {
-      if (mask.masking()) {
-        mask.render();
-        return;
-      }
-      if (starting) return;
-      starting = againBtn.disabled = true;
-      await mask.settle();
-      await attempt(() => startJob('omnitexture', [id]));
-      starting = false;
-      sync(cur());
-    },
+    onclick: () => (mask.masking() ? mask.render() : again(false)),
   }, icon('sparkles'), againWords);
+  // To its right: the prop's Detail given to the texture the 3D stage made (OWN).
+  const ownWords = h('span', null, '');
+  const ownBtn = h('button', { class: 'btn ghost sv-wide', hidden: true, onclick: () => again(true) },
+    icon('cube'), ownWords);
   // As "Render Masked", the mask's words above it and "No Facets" on its left (maskbar.js `side`).
-  const againRow = h('div', { class: 'ot-again' }, mask.side.facets, againBtn);
+  const againRow = h('div', { class: 'ot-again' }, mask.side.facets, againBtn, ownBtn);
   function syncAgain() {
+    const p = cur();
     const masking = mask.masking();
     // The hub readies its worker for the repaint that follows (and keeps it while the artist goes on masking).
     if (masking && onScreen?.step && !waits() && Date.now() - readiedToMask > READY_TO_MASK_MS) {
@@ -668,7 +706,22 @@ function buildProp(prop) {
       againBtn.classList.toggle('primary', masking);
       againBtn.classList.toggle('ghost', !masking);
     }
+    // "Render Masked" for whatever is masked - on a prop's own 3D model too -, else the whole Omni-Texture anew
+    // for a chosen prop that has one.
+    const idle = !jobFor('omnitexture', id) && canRun();
+    const chosen = omniChosen(p);
+    againBtn.hidden = !idle || !(masking || (chosen && omniTextured(p)));
     againBtn.disabled = starting || (masking && mask.working());
+    const kind = omniDetailAsked(p);
+    const own = OWN[kind];
+    ownBtn.hidden = !idle || masking || !chosen || !own;
+    if (own) {
+      const ready = detailReady(kind);
+      ownWords.textContent = own.words;
+      ownBtn.title = ready ? ownTitle(own.does) : `${ownTitle(own.does)} ${DETAIL_COMING}`;
+      ownBtn.disabled = starting || !ready;
+    }
+    againRow.hidden = againBtn.hidden && ownBtn.hidden;
     mask.side.facets.hidden = !masking;
     mask.side.facets.disabled = againBtn.disabled;
     mask.side.words.hidden = !masking || againBtn.hidden;
@@ -691,11 +744,9 @@ function buildProp(prop) {
   function syncDetail(p) {
     const asked = omniDetailAsked(p);
     detail.set(asked);
-    const known = store.status?.omnitexture_details;
     for (const [i, button] of detail.buttons.entries()) {
       const { value, title } = DETAILS[i];
-      const kind = Array.isArray(known) ? known.find((k) => k?.kind === value) : null;
-      const ready = value === 'original' || kind?.ready === true;
+      const ready = detailReady(value);
       button.disabled = !ready && value !== asked;
       button.title = ready ? title : `${title} ${DETAIL_COMING}`;
     }
@@ -798,12 +849,10 @@ function buildProp(prop) {
   });
 
   function sync(p) {
-    const j = jobFor('omnitexture', id);
     const chosen = omniChosen(p);
     heading.set(p, !canRun() ? '' : chosen ? 'Chosen for Omni-Texture' : 'Not chosen: keeps its own texture',
       thumbUrl(p, 'omnitexture') || thumbUrl(p, 'mesh')
       || (p.images?.chosen ? thumbUrl(p, 'images') || boxFile(p, p.images.chosen, 'images') : null));
-    againBtn.hidden = againRow.hidden = !chosen || !omniTextured(p) || !!j || !canRun();
     syncAgain();
     gate.sync();
     error.sync(p);

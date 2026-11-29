@@ -400,7 +400,8 @@
 	             large picture so that they agree with each other (usually four in a picture, so
 	             two pictures a prop), and they are laid back onto the model: about 4 minutes a
 	             prop on an RTX 3060. It takes the shape from the 3D model and the look from the
-	             prop's own front picture (the one its 3D model was made from), so the result can
+	             prop's own pictures - its front, then its back, left and right, as far as its 3D
+	             model was made from them -, so the result can
 	             differ from the colours the 3D stage gave the model. "Original | Omni-Texture" at the viewport's top right switches
 	             between the model as the 3D stage made it and the result.
 	             Nothing is painted until you press "Omni-Texture the chosen": going on to Retopo
@@ -416,6 +417,11 @@
 	                edges, flat panels, real bevels where the painting was smeared. About a minute
 	                and a half more per prop on an RTX 3060. It keeps as much of its network on the
 	                graphics card as the card has free: about 6 GB of an 8 GB card.
+	             At the bottom of the right panel, "OmniTex it again" has Qwen-Image paint the prop
+	             anew. Beside it, with Detail on Upscaled or Detailed, stands "Upscale its original" or
+	             "Detail its original": that leaves Qwen-Image out. The texture the 3D stage gave the
+	             prop is seen from the same 8 sides, made finer by that network and put back onto the
+	             model - a new Omni-Texture in place of the one the prop has.
 	             The larger views only pay off on a 4K texture (the 3D stage's "Texture size"). It is
 	             the prop's own choice and holds from the next time the prop is painted; Ctrl+Z
 	             then shows the prop as Qwen-Image painted it, Ctrl+Y the larger one again.

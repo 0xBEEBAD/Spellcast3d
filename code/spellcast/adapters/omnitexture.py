@@ -15,8 +15,9 @@ For each picture - a view, or a sheet of several - Qwen-Image is given:
 
 - picture 1, the model's depth map from there (white near) on black, also the picture a view alone starts from
   (strength STRENGTH over all of it);
-- picture 2, the example: the prop's own picture of its front, one of those its 3D model was made from
-  (example_of; another side's when it has no front). Not the model with the texture the 3D stage gave it: shown
+- picture 2, the example: the prop's own picture of its front, one of those its 3D model was made from, and after
+  it its pictures of its back, left and right, as far as it has them (examples_of: EXAMPLES_MOST in all; a job's
+  "examples" - the settings' test - shows fewer). Not the model with the texture the 3D stage gave it: shown
   that, Qwen-Image copies it instead of painting a better one. A prop without pictures of its own, and a job's "example":
   "model" (the settings' test), still get that one;
 - no mask: its job is a good render of the model. The mask is the worker's, which picks what of the painting
@@ -149,9 +150,10 @@ PROMPT_MATCH = "Seamlessly match the surroundings that are outside the masked ar
 SHOWN = ("depth", "clay", "texture", "normal")
 PICTURE_SIZES = (512, 256, 128)  # the longest side the test may blur the prop's pictures to (a job's "pictures")
 ALONE = ("front", "back")       # the views painted first, with nothing painted in their sight (the worker's VIEWS)
-# Which of the prop's own pictures is the example, by the side it shows, in order of choice; a picture of any other
-# side (from above, from below) only when it has none of these.
-EXAMPLE_SIDES = ("front", "left", "right", "back")
+# Which of the prop's own pictures are the examples, by the side each shows, in order of choice - EXAMPLES_MOST of
+# them at most; a picture of any other side (from above, from below) only when it has none of these.
+EXAMPLE_SIDES = ("front", "back", "left", "right")
+EXAMPLES_MOST = 4
 # How large Qwen-Image's own copies of a sheet's pictures are (the launcher's ref_sides). Left to the launcher they
 # are alike, 427 px for a 2048 sheet: a figure of 200 px in the depth map's, too small to paint detail from, while
 # the example can be small.
@@ -173,6 +175,12 @@ COPY_STEP = 32                  # a copy's sides are multiples of this (the laun
 SHEET_STEP = 128
 SHEET_MOST = 2048
 NOT_THERE = "The 3D model of this prop is missing. Make it again in the 3D stage, then Omni-Texture it."
+# A job's "from_model": true has no view painted by Qwen-Image: the 3D model's own texture, as each camera sees it,
+# is the painting, for the detail pass after the job to draw finer (omnitexture_detail.py) - the 3D stage's
+# texture upscaled or detailed, with the prop's Detail saying which. The result is an Omni-Texture like any other.
+FROM_MODEL = "from_model"
+NO_KIND = ("Nothing to do: \"Detail\" is set to Original. Pick Upscaled or Detailed on the right first, then press "
+           "the button again.")
 # A repaint of what the artist masked on the OmniTextured model (the page's mask marker and "Render Masked"):
 # Qwen-Image gets the model as the page's camera sees it with the masked surface in magenta, the model's depth map
 # from there, and - the example - the prop's own picture of the side that camera looks from most (example_from),
@@ -620,13 +628,28 @@ def references(ctx: StageContext, prop: Mapping[str, Any]) -> list[Path]:
     return [path for _side, path in own_views(ctx, prop)][:MAX_PICTURES]
 
 
-def example_of(ctx: StageContext, prop: Mapping[str, Any]) -> tuple[str, Path] | None:
-    """The prop's own picture Qwen-Image is shown as picture 2, with its side: of its front, else by
-    EXAMPLE_SIDES; None for a prop without pictures."""
-    def choice(view: tuple[str, Path]) -> int:
-        return EXAMPLE_SIDES.index(view[0]) if view[0] in EXAMPLE_SIDES else len(EXAMPLE_SIDES)
+def examples_of(ctx: StageContext, prop: Mapping[str, Any], most: int = EXAMPLES_MOST) -> list[tuple[str, Path]]:
+    """The prop's own pictures Qwen-Image is shown as pictures 2 and on, each with its side: of the sides in
+    EXAMPLE_SIDES, in that order, `most` of them at most; of a prop with a picture of none of those sides, the first
+    it has; none for a prop without pictures."""
+    views = own_views(ctx, prop)
+    sided = sorted((view for view in views if view[0] in EXAMPLE_SIDES), key=lambda view: EXAMPLE_SIDES.index(view[0]))
+    return (sided or views[:1])[:max(1, most)]
 
-    return min(own_views(ctx, prop), key=choice, default=None)
+
+def examples_asked(params: Mapping[str, Any] | None) -> int:
+    """How many examples a job shows: its "examples" (the settings' Omni-Texture test), else EXAMPLES_MOST."""
+    try:
+        asked = int((params or {}).get("examples") or 0)
+    except (TypeError, ValueError):
+        return EXAMPLES_MOST
+    return asked if 1 <= asked <= EXAMPLES_MOST else EXAMPLES_MOST
+
+
+def example_of(ctx: StageContext, prop: Mapping[str, Any]) -> tuple[str, Path] | None:
+    """The prop's own picture a repaint falls back on, with its side: the first of examples_of; None for a prop
+    without pictures."""
+    return next(iter(examples_of(ctx, prop, 1)), None)
 
 
 def example_from(ctx: StageContext, prop: Mapping[str, Any], forward: list[float]) -> tuple[str, Path] | None:
@@ -787,9 +810,11 @@ class _Asked:
     show: str                           # what picture 1 shows (SHOWN)
     strength: float | None              # the job's own (the settings' test), else the stage's (_request)
     example: tuple[str, Path] | None    # picture 2: the prop's own picture and its side (None: the textured model)
+    more: list[tuple[str, Path]]        # ... and after it the prop's pictures of its other sides (examples_of)
     refs: list[Path]                    # the prop's other pictures sent after it (the settings' test), else none
     blur: int | None                    # ... blurred to this longest side
     preview: bool
+    from_model: bool = False            # the pictures are the model's own texture as the cameras see it (FROM_MODEL)
 
 
 @dataclasses.dataclass
@@ -877,32 +902,43 @@ async def _draw(ctx: StageContext, line: _Line, work: Path, j: int, total: int, 
     for key, kept in (("render", "1-render.png"), ("model", "model.png")):      # (its mask follows: run)
         os.replace(made[key], inputs / kept)
         made[key] = str(inputs / kept)
-    given = await _given(line, asked, made["size"], inputs)
-    # Qwen-Image's own progress, as this picture's share of the prop's.
     start = f"From {them}" if alone else f"{len(views)} views in one picture"
-    sub = dataclasses.replace(ctx, report=lambda f, m: ctx.report(
-        (j + 0.9 * max(0.0, min(1.0, f))) / total, f"{start}{turn}: {m}"))
-    example = asked.example or (None, None)
-    body = _request(made, given, out_dir, asked.model, asked.seed + k, asked.preview, asked.strength, asked.prompt,
-                    asked.show, example[1])
-    # (the page's captions follow "shown", "example" - the side picture 2 shows - and "pictures_size")
-    record = {**_record(body, inputs, ctx.prop_dir), "shown": asked.show, "example": example[0],
-              "pictures_size": asked.blur, "painted_where": "2-mask.png"}
+    keep = inputs / "answer.png"
+    if asked.from_model:                    # the model's own texture from there is the painting
+        record: dict[str, Any] = {"from_model": True, "painted_where": "2-mask.png"}
+        ctx.report((j + 0.5) / total, f"{start}{turn}: its own texture…")
+        shutil.copyfile(made["model"], keep)
+    else:
+        given = await _given(line, asked, made["size"], inputs)
+        # Qwen-Image's own progress, as this picture's share of the prop's.
+        sub = dataclasses.replace(ctx, report=lambda f, m: ctx.report(
+            (j + 0.9 * max(0.0, min(1.0, f))) / total, f"{start}{turn}: {m}"))
+        example = asked.example or (None, None)
+        body = _request(made, [*(path for _side, path in asked.more), *given], out_dir, asked.model, asked.seed + k,
+                        asked.preview, asked.strength, asked.prompt, asked.show, example[1])
+        # (the page's captions follow "shown", "example" - the side picture 2 shows -, "examples" - the sides the
+        # pictures after it show - and "pictures_size")
+        record = {**_record(body, inputs, ctx.prop_dir), "shown": asked.show, "example": example[0],
+                  "examples": [side for side, _path in asked.more],
+                  "pictures_size": asked.blur, "painted_where": "2-mask.png"}
     if not alone:                           # where each view lies in the sheet
         record["views"] = [{"name": v["name"], "side": v["side"], "window": v["window"]} for v in views]
         record["scale"] = made.get("scale")
     (inputs / "request.json").write_text(json.dumps(record, indent=1), encoding="utf-8")
-    result = await generate(sub, body)
-    drawn = [Path(p) for p in result.get("images") or [] if Path(p).is_file()]
-    if not drawn:
-        raise StageError(f"Qwen-Image made no picture of {them}. Try again.")
-    keep = inputs / "answer.png"
-    os.replace(drawn[0], keep)
+    if not asked.from_model:
+        result = await generate(sub, body)
+        drawn = [Path(p) for p in result.get("images") or [] if Path(p).is_file()]
+        if not drawn:
+            raise StageError(f"Qwen-Image made no picture of {them}. Try again.")
+        os.replace(drawn[0], keep)
     shutil.rmtree(out_dir, ignore_errors=True)
+    # (the model's own texture is in one tone from every side: it goes on as it comes)
+    as_it_comes = {"agree": False} if asked.from_model else {}
     if alone:
-        project = {"cmd": "project", "index": k, "picture": str(keep), "layer": str(inputs / "layer.webp")}
+        project = {"cmd": "project", "index": k, "picture": str(keep), "layer": str(inputs / "layer.webp"),
+                   **as_it_comes}
     else:                                   # each view's own cut of the painting, and its layer
-        project = {"cmd": "paint", "index": j, "picture": str(keep), "painting": str(keep),
+        project = {"cmd": "paint", "index": j, "picture": str(keep), "painting": str(keep), **as_it_comes,
                    "views": [{"index": i, "layer": str(own / "layer.webp"),
                               "answer": str(own / "answer.png")} for i, own in folders.items()]}
         painted.sheets.append((inputs, list(folders.values())))
@@ -929,13 +965,18 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         src = ctx.abs(mesh_rel) if mesh_rel else None
         if src is None or not src.is_file():
             raise StageError(NOT_THERE)
+        from_model = (params or {}).get(FROM_MODEL) is True
+        if from_model and not detail_asked(params):
+            raise StageError(NO_KIND)
         send, blur = own_pictures(params)
-        example = None if (params or {}).get("example") == "model" else example_of(ctx, prop)
-        others = [path for path in references(ctx, prop) if example is None or path != example[1]]
+        examples = [] if (params or {}).get("example") == "model" else examples_of(ctx, prop, examples_asked(params))
+        others = [path for path in references(ctx, prop) if path not in [shown_ for _side, shown_ in examples]]
         asked = _Asked(model=model_of(prop), seed=int((params or {}).get("seed") or 0) or 1234,
                        prompt=str((params or {}).get("prompt") or "").strip() or None, show=shown(params),
-                       strength=float((params or {}).get("strength") or 0) or None, example=example,
-                       refs=others if send else [], blur=blur, preview=ctx.preview is not None)
+                       strength=float((params or {}).get("strength") or 0) or None,
+                       example=examples[0] if examples else None, more=examples[1:],
+                       refs=others if send else [], blur=blur, preview=ctx.preview is not None,
+                       from_model=from_model)
         started = time.monotonic()
         before = _signature(src)
         for used_up in (ctx.prop_dir / FOLDER).glob(f"ot_*/{PLAN}"):    # (of a job whose pass never ran)
@@ -951,8 +992,8 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         if spare is None:
             shutil.rmtree(work, ignore_errors=True)
             (work / "views").mkdir(parents=True)
-        painted = _Painted(albedo=await albedo_ready(ctx))
-        if not painted.albedo:              # the installer brings it: its files or the engine's pass are missing
+        painted = _Painted(albedo=not from_model and await albedo_ready(ctx))
+        if not painted.albedo and not from_model:   # the installer brings it: its files or the engine's pass are missing
             log.warning("Omni-Texture: without the albedo add-on, the painted pictures go onto the model with their "
                         "lighting")
         ctx.report(0.0, "Reading the 3D model…")
@@ -1073,7 +1114,8 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         # the views painted together: the sheet's folder (what Qwen-Image was given and answered), its views'
         "sheets": [{"folder": kept(sheet), "views": [kept(view) for view in views]}
                    for sheet, views in painted.sheets],
-        "stats": {**finished.get("stats", {}), "model": asked.model, "seed": asked.seed,
+        "stats": {**finished.get("stats", {}),
+                  **({FROM_MODEL: True} if asked.from_model else {"model": asked.model, "seed": asked.seed}),
                   "sheet_side": together[-1] if together else None,      # the largest side the layout could take
                   "albedo": ALBEDO_COLOUR if painted.projected else None,
                   "warning": " ".join(words for words in (painted.warning, lost) if words) or None,
@@ -1777,18 +1819,19 @@ def kept_plan(prop_dir: Path, result: str) -> Path:
     return (prop_dir / result).with_name(PLAN)
 
 
-def _painted_with(folder: Path, albedo: Any, detail: str | None = None) -> dict[str, Any]:
+def _painted_with(folder: Path, albedo: Any, detail: str | None = None, from_model: bool = False) -> dict[str, Any]:
     """What the job put onto the model of the picture kept in `folder`: the albedo add-on's answer, in the
     painting's colour when the job's ALBEDO_COLOUR was "painting" (stats "albedo"), else the painting itself.
     With `detail` and that kind's larger picture kept there: that one, with all its pixels - made from the
     picture as it went on (went_on), so only a painting's is still brought to the tone of those before it."""
     larger = folder / f"{detail}.png" if detail else None
     if larger is not None and larger.is_file():
-        return {"picture": str(larger), "scale": DETAIL_SCALE, "agree": went_on(folder).name != "projected.png"}
+        return {"picture": str(larger), "scale": DETAIL_SCALE,
+                "agree": not from_model and went_on(folder).name != "projected.png"}
     if albedo and (folder / "albedo.png").is_file():
         return {"picture": str(folder / "albedo.png"),
                 **({"colour": str(folder / "answer.png")} if albedo == "painting" else {})}
-    return {"picture": str(folder / "answer.png")}
+    return {"picture": str(folder / "answer.png"), **({"agree": False} if from_model else {})}
 
 
 def _laid_out_otherwise(prop_dir: Path, block: Mapping[str, Any], loaded: Mapping[str, Any]) -> bool:
@@ -1854,7 +1897,7 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
 
     load = _load(prop_dir / str((prop.get("mesh") or {}).get("glb")), work,
                  sum(len(sheet.get("views") or []) for sheet in sheets), together)
-    paintings = {source: _painted_with(source, stats.get("albedo"), detail)
+    paintings = {source: _painted_with(source, stats.get("albedo"), detail, stats.get(FROM_MODEL) is True)
                  for source in painted_folders(prop_dir, block, views)}
     # Every view of the job, each from a larger picture that goes on as it comes: the job's own plan serves.
     if set(keep) == set(job) and kept_plan(prop_dir, base).is_file() \

@@ -948,23 +948,32 @@ def test_the_views_painted_and_the_words_are_the_stages_unless_the_job_says(
 def test_qwen_image_gets_the_depth_map_and_the_props_own_front_picture_not_the_textured_model(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The stage's view: picture 1 the depth map (also the start), picture 2 the example - the prop's own picture
-    of its front, for every view alike, and none of its other pictures - and no mask. The model with the texture
+    of its front, for every view alike -, after it its pictures of its other sides (the back before the left and
+    the right; a job's "examples" shows fewer), and no mask. The model with the texture
     the 3D stage gave it is no picture any more (shown that, Qwen-Image copies it); it is still kept, and is picture 2 for a prop without pictures and for a job that asks for it.
     request.json names the pictures in their order and the example's side."""
     asked: list[dict[str, Any]] = []
-    own = ("0_front.png", "1_back.png")
+    own = ("0_front.png", "1_left.png", "2_back.png", "3_top.png")
     patch, worker, _ = _paint(tmp_path / "stage", monkeypatch, FakeAlbedo(), asked=asked, own=own)
     assert [c["show"] for c in worker.calls if c["cmd"] == "view"] == ["depth", "depth"]
     assert not [c for c in worker.calls if c["cmd"] == "blur"]
     for body in asked:
-        assert [Path(p).name for p in body["ref_images"]] == ["1-render.png", "0_front.png"]
+        assert [Path(p).name for p in body["ref_images"]] == ["1-render.png", "0_front.png", "2_back.png",
+                                                              "1_left.png"], "never the one from above"
         assert Path(body["init_image"]).name == "1-render.png"
         assert "mask_image" not in body, "no mask: Qwen-Image paints the whole picture"
     folder = tmp_path / "stage" / "prop" / Path(patch["views"][0]).parent
     record = json.loads((folder / "request.json").read_text(encoding="utf-8"))
-    assert record["pictures"] == ["picture 1: 1-render.png", "picture 2: prop: mesh/views/0_front.png"]
-    assert (record["shown"], record["example"], record["pictures_size"], record["painted_where"]) \
-        == ("depth", "front", None, "2-mask.png")
+    assert record["pictures"] == ["picture 1: 1-render.png", "picture 2: prop: mesh/views/0_front.png",
+                                  "picture 3: prop: mesh/views/2_back.png", "picture 4: prop: mesh/views/1_left.png"]
+    assert (record["shown"], record["example"], record["examples"], record["pictures_size"],
+            record["painted_where"]) == ("depth", "front", ["back", "left"], None, "2-mask.png")
+    asked.clear()
+    _paint(tmp_path / "one", monkeypatch, FakeAlbedo(), asked=asked, own=own, params={"examples": 1})
+    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", "0_front.png"]
+    assert [omnitexture.examples_asked(p) for p in (None, {}, {"examples": 2}, {"examples": "3"}, {"examples": 9},
+                                                    {"examples": 0}, {"examples": "x"})] == [4, 4, 2, 3, 4, 4, 4]
+    own = own[:1]
     assert "mask_image" not in record
     assert (folder / "model.png").is_file() and (folder / "2-mask.png").is_file()
     for case, params, pictures in (("none", None, ()), ("asked", {"example": "model"}, own)):
@@ -973,6 +982,41 @@ def test_qwen_image_gets_the_depth_map_and_the_props_own_front_picture_not_the_t
         assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", "model.png"], case
         kept = tmp_path / case / "prop" / Path(patch["views"][0]).parent / "request.json"
         assert json.loads(kept.read_text(encoding="utf-8"))["example"] is None
+
+
+def test_a_job_from_the_models_own_texture_asks_qwen_image_nothing(tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job's "from_model": every picture is the 3D model's own texture as its camera sees it - kept as the
+    painting, put onto the model as it comes (in one tone from every side: nothing to agree), no lighting taken off
+    - for the detail pass after the job to draw finer. Its result is an Omni-Texture like any other, and says what
+    it was made from. With Detail on Original there is nothing for it to do."""
+    asked: list[dict[str, Any]] = []
+    for case, worker in (("alone", FakeWorker()), ("sheet", FakeSheetWorker([[0, 2], [1]], side=1536))):
+        albedo = FakeAlbedo()
+        patch, worker, warnings = _paint(tmp_path / case, monkeypatch, albedo, asked=asked, own=("0_front.png",),
+                                         params={"from_model": True, "detail": "detailed"}, worker=worker,
+                                         card_side=2048)
+        assert asked == [] and albedo.calls == [] and warnings == [], case
+        put_on = [c for c in worker.calls if c["cmd"] in ("project", "paint")]
+        assert put_on and all(c["agree"] is False for c in put_on), case
+        for call in put_on:
+            folder = Path(call["picture"].replace(".tmp", "")).parent      # (the work folder, as it is kept)
+            assert call["picture"].endswith("answer.png") and (folder / "answer.png").read_bytes()                 == (folder / "model.png").read_bytes(), "the model's own texture from there is the painting"
+            assert json.loads((folder / "request.json").read_text(encoding="utf-8"))["from_model"] is True
+        stats = patch["stats"]
+        assert stats["from_model"] is True and stats["albedo"] is None and "seed" not in stats and "model" not in stats
+        assert patch["views"] and patch["projected"] == [] and patch["glb"].endswith("omnitexture.glb")
+        assert [c for c in worker.calls if c["cmd"] == "keep_plan"], "its plan is kept for the pass"
+    # composed again from them (a view taken off, the pass's larger pictures): as they come, still
+    folder = tmp_path / "pictures"
+    folder.mkdir()
+    (folder / "answer.png").write_bytes(PNG)
+    assert omnitexture._painted_with(folder, None, None, True) == {"picture": str(folder / "answer.png"), "agree": False}
+    (folder / "detailed.png").write_bytes(PNG)
+    assert omnitexture._painted_with(folder, None, "detailed", True)["agree"] is False
+    assert omnitexture._painted_with(folder, None, "detailed")["agree"] is True, "a painting with its lighting"
+    with pytest.raises(StageError, match="Pick Upscaled or Detailed"):
+        _paint(tmp_path / "original", monkeypatch, FakeAlbedo(), params={"from_model": True})
 
 
 def test_a_sheets_depth_map_reaches_qwen_image_large_and_its_example_small(
@@ -990,15 +1034,17 @@ def test_a_sheets_depth_map_reaches_qwen_image_large_and_its_example_small(
     assert sides({"size": 1024, "views": four[:1]}, 2) is None and sides({"size": 1024}, 2) is None
     assert all(side % omnitexture.COPY_STEP == 0 for scale in (0.9, 0.95, 1.0, 1.06)
                for side in sides({"size": 2048, "scale": scale, "views": four}, 2))
-    own = ("0_front.png", "1_back.png")
-    for case, params, asked_for in (("stage", None, [[864, 512], None]), ("model", {"example": "model"}, [None, None]),
-                                    ("more", {"pictures": "full"}, [[864, 512, 512], None])):
+    own = ("0_front.png", "1_back.png", "2_top.png")
+    for case, params, asked_for in (("stage", None, [[864, 512, 512], None]),
+                                    ("one", {"examples": 1}, [[864, 512], None]),
+                                    ("model", {"example": "model"}, [None, None]),
+                                    ("more", {"pictures": "full"}, [[864, 512, 512, 512], None])):
         asked: list[dict[str, Any]] = []
         patch, _worker, _ = _paint(tmp_path / case, monkeypatch, FakeAlbedo(), params=params, asked=asked, own=own,
                                    worker=FakeSheetWorker([[0, 2], [1]], side=1536), card_side=2048)
         assert [body["ref_sides"] for body in asked] == asked_for, case
     kept = tmp_path / "more" / "prop" / "omnitexture" / "ot_001" / "sheets" / "1" / "request.json"
-    assert json.loads(kept.read_text(encoding="utf-8"))["ref_sides"] == [864, 512, 512], "kept for the page"
+    assert json.loads(kept.read_text(encoding="utf-8"))["ref_sides"] == [864, 512, 512, 512], "kept for the page"
 
 
 def test_a_repaints_example_is_the_props_picture_of_the_side_the_page_looks_from(tmp_path: Path) -> None:
@@ -1050,7 +1096,12 @@ def test_the_example_is_the_props_front_else_another_side_and_one_from_above_or_
         return found and (found[0], found[1].name)
 
     assert chosen("0_front.png", "1_left.png", "2_back.png", "3_right.png") == ("front", "0_front.png")
-    assert chosen("0_top.png", "1_back.png", "2_right.png", "3_left.png") == ("left", "3_left.png")
+    every = omnitexture.examples_of(ctx, {"images": {"chosen": "images/0001.png"}})
+    assert [side for side, _path in every] == ["front", "back", "left", "right"], "the examples, in their order"
+    assert [side for side, _ in omnitexture.examples_of(ctx, {"images": {"chosen": "images/0001.png"}}, 2)] \
+        == ["front", "back"]
+    assert chosen("0_top.png", "1_back.png", "2_right.png", "3_left.png") == ("back", "1_back.png")
+    assert chosen("0_bottom.png", "1_right.png", "2_left.png") == ("left", "2_left.png")
     assert chosen("0_bottom.png", "1_back.png") == ("back", "1_back.png")
     assert chosen("0_top.png", "1_bottom.png") == ("top", "0_top.png"), "from above or below only when nothing else"
     assert chosen() == ("front", "0001.png"), "made from one picture: that picture"
@@ -1066,7 +1117,7 @@ def test_the_settings_test_may_send_the_props_own_pictures_as_they_are_or_blurre
     asked: list[dict[str, Any]] = []
     own = ("0_front.png", "1_left.png", "2_back.png")
     patch, worker, _ = _paint(tmp_path / "blurred", monkeypatch, FakeAlbedo(), asked=asked,
-                              params={"pictures": 256}, own=own)
+                              params={"pictures": 256, "examples": 1}, own=own)
     blurs = [(c["side"], c["size"], [Path(p).name for p in c["pictures"]]) for c in worker.calls if c["cmd"] == "blur"]
     assert blurs == [(256, omnitexture.SIZE, list(own[1:]))] * 2
     assert [Path(p).name for p in asked[1]["ref_images"]] == ["1-render.png", "0_front.png", "3-1_left.png",
@@ -1077,8 +1128,8 @@ def test_the_settings_test_may_send_the_props_own_pictures_as_they_are_or_blurre
     assert record["pictures"][2:] == ["picture 3: 3-1_left.png", "picture 4: 4-2_back.png"]   # the page shows these
 
     asked.clear()
-    patch, worker, _ = _paint(tmp_path / "full", monkeypatch, FakeAlbedo(), asked=asked, params={"pictures": "full"},
-                              own=own)
+    patch, worker, _ = _paint(tmp_path / "full", monkeypatch, FakeAlbedo(), asked=asked,
+                              params={"pictures": "full", "examples": 1}, own=own)
     assert not [c for c in worker.calls if c["cmd"] == "blur"]
     assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", *own], "the prop's own files, each once"
     asked.clear()

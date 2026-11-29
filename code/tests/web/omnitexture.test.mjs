@@ -848,10 +848,10 @@ test('a fade waits until the hand paint is in the files', async () => {
   OMNI.unmount();
 });
 
-test('"Paint it again" and "Omni-Texture the chosen" wait until the hand paint is in the files', async () => {
+test('"OmniTex it again" and "Omni-Texture the chosen" wait until the hand paint is in the files', async () => {
   let stage = await mount();
   paintBase(stage);
-  stage.host.all((e) => e.tagName === 'BUTTON' && e.textContent === 'Paint it again')[0].click();
+  stage.host.all((e) => e.tagName === 'BUTTON' && e.textContent === 'OmniTex it again')[0].click();
   await waitsForThePaint(stage, ['POST /api/jobs']);
   OMNI.unmount();
 
@@ -946,7 +946,7 @@ test('a tool taken up in the lit view shows the base colour; "Render Masked" put
   OMNI.unmount();
 });
 
-test('the side panel\'s "Render Masked" has the mask\'s words above it and "No Facets" on its left, and as "Paint it again" neither; "No Facets" stays as it was set', async () => {
+test('the side panel\'s "Render Masked" has the mask\'s words above it and "No Facets" on its left, and as "OmniTex it again" neither; "No Facets" stays as it was set', async () => {
   const stage = await mount();
   stage.release();
   stage.tool('Discard the mask (Ctrl+Z brings it back)').click();   // (the mask the test before left on the model)
@@ -956,10 +956,10 @@ test('the side panel\'s "Render Masked" has the mask\'s words above it and "No F
   const [above] = stage.host.byClass('ot-mask-words');
   const [facets] = stage.host.byClass('ot-facets');
   const [sideField] = above.byClass('mk-ask-input');
-  assert.deepEqual(row.children, [facets, again], '"No Facets" on the left part, the button on the rest');
+  assert.deepEqual(row.children.slice(0, 2), [facets, again], '"No Facets" on the left part, the button on the rest');
   const { children } = stage.host.byClass('sv-foot')[0];
   assert.equal(children.indexOf(above), children.indexOf(row) - 1, 'right above the button\'s row');
-  assert.deepEqual([again.textContent, above.hidden, facets.hidden], ['Paint it again', true, true]);
+  assert.deepEqual([again.textContent, above.hidden, facets.hidden], ['OmniTex it again', true, true]);
 
   // Masked: the button is "Render Masked", the words above it and "No Facets" beside it.
   stage.tool('Mask marker').click();
@@ -1001,6 +1001,53 @@ test('the side panel\'s "Render Masked" has the mask\'s words above it and "No F
   const next = (await mount()).host.byClass('ot-facets')[0];
   assert.equal(next.getAttribute('aria-pressed'), 'true');
   next.click();                                      // (off again for the tests that follow)
+  OMNI.unmount();
+});
+
+test('beside "OmniTex it again": the prop\'s Detail given to the texture the 3D stage made, Qwen-Image left out; none while Detail is Original', async () => {
+  const p = prop(RESULT, [RESULT]);
+  p.omnitexture.repaints = [];
+  const stage = await mount([p]);
+  stage.release();
+  const [row] = stage.host.byClass('ot-again');
+  const [, again, own] = row.children;
+  assert.deepEqual([again.textContent, again.hidden, own.hidden], ['OmniTex it again', false, true]);
+  store.status.omnitexture_details = [{ kind: 'upscaled', ready: true }, { kind: 'detailed', ready: false }];
+  store.project.props[0].omnitexture.settings.detail = 'upscaled';
+  stage.update();
+  assert.deepEqual([own.textContent, own.hidden, own.disabled], ['Upscale its original', false, false]);
+  store.project.props[0].omnitexture.settings.detail = 'detailed';
+  stage.update();
+  assert.deepEqual([own.textContent, own.disabled], ['Detail its original', true], 'its network is not here yet');
+  assert.match(own.title, /SeedVR2.*not on this PC yet/s);
+  store.status.omnitexture_details[1].ready = true;
+  stage.update();
+  assert.equal(own.disabled, false);
+  // While something is masked the row is the mask's alone.
+  stage.tool('Mask marker').click();
+  assert.deepEqual([again.textContent, own.hidden], ['Render Masked', true]);
+  stage.tool('Orbit').click();
+  assert.deepEqual([again.textContent, own.hidden], ['OmniTex it again', false]);
+  own.click();
+  await settle();
+  assert.deepEqual(hub.job.params, { from_model: true }, 'the job takes the model\'s own texture as its painting');
+  OMNI.unmount();
+});
+
+test('a prop that was never OmniTextured, and is not chosen, still has "Render Masked" in the side panel while something on it is masked', async () => {
+  const stage = await mount([begun()]);
+  stage.release();
+  const [row] = stage.host.byClass('ot-again');
+  const [, again] = row.children;
+  assert.equal(row.hidden, true, 'nothing to paint again, nothing masked');
+  stage.tool('Mask marker').click();
+  strokeAt(viewer, { x: 8, y: 8, w: 6, h: 6 });
+  await settle();
+  assert.deepEqual([row.hidden, again.hidden, again.textContent], [false, false, 'Render Masked']);
+  assert.equal(stage.host.byClass('ot-mask-words')[0].hidden, false, 'with the field for its words');
+  stage.tool('Discard the mask (Ctrl+Z brings it back)').click();
+  stage.tool('Orbit').click();
+  assert.equal(row.hidden, true);
   OMNI.unmount();
 });
 
