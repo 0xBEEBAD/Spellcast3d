@@ -40,12 +40,18 @@ def _own_hi3d_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pyte
 
 
 @pytest.fixture(autouse=True)
-def _own_detail_folder(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The folder of Omni-Texture's detail networks is each test's own, empty one: a job of a test runs no detail
-    pass because this PC happens to have them (every prop asks for "detailed" unless set otherwise)."""
+def _no_detail_networks_of_the_pc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Omni-Texture's detail networks in the real models folder do not count in a test: no job of a test runs a
+    detail pass because this PC happens to have them (every prop asks for "detailed" until set otherwise). A test
+    that sets up a folder of its own (paths.MODELS_DETAIL), or says itself what is available, is not affected."""
     from spellcast import paths
 
-    monkeypatch.setattr(paths, "MODELS_DETAIL", tmp_path_factory.mktemp("detail"))
+    try:
+        from spellcast.adapters import omnitexture_detail
+    except ImportError:     # (a tool's venv, for its own tests: no hub job runs there)
+        return
+    real, own = omnitexture_detail.available, paths.MODELS_DETAIL
+    monkeypatch.setattr(omnitexture_detail, "available", lambda kind: paths.MODELS_DETAIL != own and real(kind))
 
 
 @pytest.fixture(autouse=True)

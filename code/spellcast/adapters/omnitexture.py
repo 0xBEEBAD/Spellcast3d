@@ -29,7 +29,9 @@ For each picture - a view, or a sheet of several - Qwen-Image is given:
   model in lit clay grey, with its own texture or as a normal map (a job's "show"), and send the prop's other
   pictures after picture 2, as they are or blurred (a job's "pictures").
 A sheet of several views starts from the model with its own texture, one step in (SHEET_STRENGTH): that picture
-is the worker's model.png, kept with the others, whether or not Qwen-Image is shown it.
+is the worker's model.png, kept with the others, whether or not Qwen-Image is shown it. A model made without its
+texture (projects.mesh_textured) is plain grey, and that grey would stay in the painting: its sheets start from
+its figures in the colours of the prop's own picture instead, top to bottom (the worker's "start").
 
 Each answer goes onto the model as albedo: the albedo add-on takes its lighting and shading off first (Qwen-Image's
 server, POST /spellcast/albedo), so the next views are painted next to flat colour, not next to an earlier view's
@@ -184,6 +186,8 @@ NOT_THERE = "The 3D model of this prop is missing. Make it again in the 3D stage
 FROM_MODEL = "from_model"
 NO_KIND = ("Nothing to do: \"Detail\" is set to Original. Pick Upscaled or Detailed on the right first, then press "
            "the button again.")
+NO_OWN_TEXTURE = ("This prop's 3D model was made without a texture, so there is none to make finer. Tick the prop "
+                  "and press \"Omni-Texture the chosen\" to paint it.")
 # A repaint of what the artist masked on the OmniTextured model (the page's mask marker and "Render Masked"):
 # Qwen-Image gets the model as the page's camera sees it with the masked surface in magenta, the model's depth map
 # from there, and - the example - the prop's own picture of the side that camera looks from most (example_from),
@@ -836,6 +840,7 @@ class _Asked:
     blur: int | None                    # ... blurred to this longest side
     preview: bool
     from_model: bool = False            # the pictures are the model's own texture as the cameras see it (FROM_MODEL)
+    start: Path | None = None           # a sheet's figures start in this picture's colours (a model without its texture)
     shared: asyncio.Future[dict[str, Any]] | None = None    # `more` in one picture, asked of the worker (several)
 
 
@@ -850,13 +855,14 @@ class _Painted:
     warning: str | None = None
 
 
-def _pictures_for(line: _Line, j: int, sheet: Mapping[str, Any],
-                  show: str) -> tuple[asyncio.Future[dict[str, Any]], asyncio.Future[dict[str, Any]]]:
+def _pictures_for(line: _Line, j: int, sheet: Mapping[str, Any], show: str,
+                  start: Path | None = None) -> tuple[asyncio.Future[dict[str, Any]], asyncio.Future[dict[str, Any]]]:
     """The worker asked for the job's j-th picture, a view alone or a sheet of several: for what Qwen-Image is
     given (as a sheet's answer: "render", "model", "size", "views"), then for its mask ("mask", and per view its
-    "paint"), which waits for the worker's plan."""
+    "paint"), which waits for the worker's plan. `start`: the picture whose colours a sheet's start takes (_Asked)."""
     if len(sheet["views"]) > 1:
-        given = line.ask({"cmd": "sheet", "index": j, "show": show, "mask": False})
+        given = line.ask({"cmd": "sheet", "index": j, "show": show, "mask": False,
+                          **({"start": str(start)} if start is not None else {})})
     else:
         k = int(sheet["views"][0])
         given = line.then(line.ask({"cmd": "view", "index": k, "show": show, "mask": False}),
@@ -994,6 +1000,8 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         from_model = (params or {}).get(FROM_MODEL) is True
         if from_model and not detail_asked(params):
             raise StageError(NO_KIND)
+        if from_model and not projects.mesh_textured(prop):
+            raise StageError(NO_OWN_TEXTURE)
         send, blur = own_pictures(params)
         examples = [] if (params or {}).get("example") == "model" else examples_of(ctx, prop, examples_asked(params))
         others = [path for path in references(ctx, prop) if path not in [shown_ for _side, shown_ in examples]]
@@ -1002,7 +1010,8 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
                        strength=float((params or {}).get("strength") or 0) or None,
                        example=examples[0] if examples else None, more=examples[1:],
                        refs=others if send else [], blur=blur, preview=ctx.preview is not None,
-                       from_model=from_model)
+                       from_model=from_model,
+                       start=examples[0][1] if examples and not projects.mesh_textured(prop) else None)
         started = time.monotonic()
         before = _signature(src)
         for used_up in (ctx.prop_dir / FOLDER).glob(f"ot_*/{PLAN}"):    # (of a job whose pass never ran)
@@ -1053,7 +1062,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         # The worker beside Qwen-Image (the module doc): while a picture is drawn it makes that picture's mask
         # (which waits for its plan) and the next picture's inputs and mask, then puts the picture before onto
         # the model.
-        ahead = _pictures_for(line, 0, sheets[0], asked.show) if sheets else None
+        ahead = _pictures_for(line, 0, sheets[0], asked.show, asked.start) if sheets else None
         masks: list[tuple[asyncio.Future[dict[str, Any]], Path]] = []       # each kept picture's, and where
         # A picture that cannot go onto the model stops the one drawn behind it, as a cancel would.
         drawing = dataclasses.replace(ctx, cancelled=lambda: ctx.cancelled() or line.failed is not None)
@@ -1063,7 +1072,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
             last = j == total - 1
             given, mask = ahead
             made = await given
-            ahead = None if last else _pictures_for(line, j + 1, sheets[j + 1], asked.show)
+            ahead = None if last else _pictures_for(line, j + 1, sheets[j + 1], asked.show, asked.start)
             if last:                    # the next prop's 3D model is read while this is painted
                 reading = _start_spare(ctx, count, together, after=mask)
                 if j:                   # (this prop's plan was made a whole drawing ago)

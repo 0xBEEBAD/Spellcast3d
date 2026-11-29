@@ -486,14 +486,14 @@ def _paint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, albedo: FakeAlbedo,
            own: tuple[str, ...] = (), worker: FakeWorker | None = None,
            card_side: int | None = None, had: Callable[[Path], dict[str, Any]] | None = None,
            workers: Callable[[], FakeWorker] | None = None,
-           prop_dir: Path | None = None) -> tuple[dict[str, Any], FakeWorker, list[str]]:
+           prop_dir: Path | None = None, textured: bool = True) -> tuple[dict[str, Any], FakeWorker, list[str]]:
     """omnitexture.run on a prop with a 3D model, Qwen-Image's painting and the worker played by fakes -> (the
     patch it returned, the worker, the warnings it gave the artist). params: the job's; asked: takes what
     Qwen-Image was asked, view by view; own: the prop's own pictures (mesh/views/); worker: another than the
     two-view FakeWorker; card_side: Qwen-Image's word for the largest sheet it draws (None: it does not say);
     had: makes the result the prop has before the job in its folder -> its "omnitexture" block; workers: makes
     each worker asked for (the job's, then the one that puts repaints on again); prop_dir: the prop's folder in a
-    store (its 3D model there already), else one made here."""
+    store (its 3D model there already), else one made here; textured: false for a 3D model made without its texture."""
     from spellcast.adapters import qwen
 
     async def generate(ctx: StageContext, body: dict[str, Any]) -> dict[str, Any]:
@@ -524,7 +524,8 @@ def _paint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, albedo: FakeAlbedo,
     ctx = StageContext(project="P", prop_id="p1", prop_dir=prop_dir, base_url="http://qwen", client=None,  # type: ignore[arg-type]
                        settings={}, report=lambda f, m: None, cancelled=lambda: False, stage="omnitexture",
                        warn=warnings.append)
-    prop = {"mesh": {"glb": "mesh/mesh.glb"}, **({"omnitexture": had(prop_dir)} if had else {})}
+    prop = {"mesh": {"glb": "mesh/mesh.glb", **({} if textured else {"textured": False})},
+            **({"omnitexture": had(prop_dir)} if had else {})}
     patch = asyncio.run(omnitexture.run(ctx, prop, {"seed": 5, **(params or {})}))
     return patch, worker, warnings
 
@@ -2697,6 +2698,28 @@ def test_a_result_composed_from_larger_pictures_says_so_in_the_project_file_too(
     for read in (store, ProjectStore(tmp_path / "projects")):
         bases = read.get_prop("P", pid)["omnitexture"]["bases"]
         assert bases == [{"glb": larger, "views": [view], "detail": "upscaled"}, {"glb": ST, "views": [view]}]
+
+
+def test_a_model_made_without_its_texture_has_its_sheets_start_from_its_own_pictures_colours(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sheet of several views starts from the model with its own texture; a model made without one is plain
+    grey, which would stay in the painting. So the worker is told the prop's own front picture for the sheet's
+    start - not for a view painted alone, which starts from noise, and never for a model with its texture. And
+    "Upscale / Detail its original" has no texture to make finer on such a model: it says so."""
+    for textured in (True, False):
+        _patch, worker, _ = _paint(tmp_path / str(textured), monkeypatch, FakeAlbedo(),
+                                   own=("0_front.png", "1_back.png"), worker=FakeSheetWorker([[0, 2], [1]]),
+                                   textured=textured)
+        (sheet,) = [call for call in worker.calls if call["cmd"] == "sheet"]
+        (alone,) = [call for call in worker.calls if call["cmd"] == "view"]
+        assert "start" not in alone
+        if textured:
+            assert "start" not in sheet
+        else:
+            assert Path(sheet["start"]) == tmp_path / "False" / "prop" / "mesh" / "views" / "0_front.png"
+    with pytest.raises(StageError, match="made without a texture"):
+        _paint(tmp_path / "own", monkeypatch, FakeAlbedo(), params={"from_model": True, "detail": "detailed"},
+               textured=False)
 
 
 def test_a_prop_that_asks_for_detail_has_its_worker_keep_the_plan_for_the_pass(

@@ -189,6 +189,22 @@
 .pt-source::before { width: 12px; height: 1.5px; margin: -0.75px 0 0 -6px; }
 .pt-source::after { width: 1.5px; height: 12px; margin: -6px 0 0 -0.75px; }
 
+/* ---- 3D (js/stages/mesh.js) ------------------------------------------------------------------------------------- */
+
+/* "Generate 3D" and "Without textures" side by side in the viewport's lower-left corner, over the busy layer like
+   Donate, which steps up. */
+.sv-stagebox > .ms-go-row { position: absolute; left: 12px; bottom: 10px; z-index: 6; display: flex; gap: 8px; }
+.sv-stagebox > .ms-go-row[hidden] { display: none; }
+.btn.ms-go {
+  height: 42px; padding: 0 14px 0 12px; gap: 8px; font-size: 14px; font-weight: 650; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+.btn.ms-plain { padding: 0 14px; }
+.sv-stagebox:has(> .ms-go-row:not([hidden])) > .btn.donate { bottom: 62px; }
+.ms-glyph { display: grid; place-items: center; }
+.ms-glyph .icon { width: 18px; height: 18px; }
+.ms-glyph .spinner { width: 16px; height: 16px; border-width: 2px; }
+.btn.ms-go.working:disabled { opacity: 0.85; cursor: progress; }
+
 /* ---- Omni-Texture (js/stages/omnitexture.js) ------------------------------------------------------------------- */
 
 /* "Omni-Texture the chosen", in the viewport's lower-left corner, over the busy layer like Donate, which steps up. */

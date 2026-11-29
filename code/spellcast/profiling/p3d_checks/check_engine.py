@@ -873,7 +873,8 @@ class FakeHooks:
 
     def finish(self, req: Any, mesh: Any, notes: dict) -> dict:
         self.world.tap("finish", prop=req.id, mesh=mesh)
-        assert all(getattr(mesh, name).is_contiguous() for name in ("vertices", "faces", "coords", "attrs")),             "the decoded mesh reaches the hook's native code laid out other than in rows"
+        assert all(getattr(mesh, name).is_contiguous() for name in ("vertices", "faces", "coords", "attrs")
+                   if getattr(mesh, name) is not None), "the decoded mesh reaches the hook's native code laid out other than in rows"
         self.world.finished[req.id] = (mesh, copy.deepcopy(notes))
         return {"mode": "multi" if req.multi else "single", "views": req.payload["views"], "warning": None,
                 "ss_retries": notes.get("ss_retries", 0)}
@@ -3474,6 +3475,47 @@ def hi3d_props_take_their_own_geometry_parts_and_pixal3d_props_theirs() -> None:
         props = [who for name, who in started if name == part]
         assert props == sorted(props, key=lambda who: who not in "CM"), (part, props)
     assert {name for _, name, *_ in world.entries("load")} >= set(HI3D_NETWORKS) - {"hi3d_t1024"} | {"hi3d_t1024"}
+
+
+@test
+def a_prop_asked_for_without_its_texture_gets_the_shape_alone() -> None:
+    """PropRequest.textured False: the prop goes through every part but `tex`, the texture's network and decoder
+    are not loaded for it, its hook gets the shape a textured prop gets and no texture volume, and it leaves no
+    checkpoint. Beside it in one batch a textured prop is made as alone - Hi3D's props alike."""
+    import torch
+
+    def shape(world: World, prop: str) -> tuple:
+        mesh, _ = world.finished[prop]
+        return mesh.vertices, mesh.faces
+
+    for names, build, whole in (("AC", {}, alone), ("HM", {"hi3d": True}, hi3d_alone)):
+        world = World()
+        world.run([request(name, textured=False) for name in names], **build)
+        assert world.states() == dict.fromkeys(names, "done"), world.results
+        started = world.starts()
+        assert not [prop for part, prop in started if part == "tex"], started
+        assert [prop for part, prop in started if part == "finish"], started
+        loaded = {name for _, name, *_ in world.entries("load")}
+        assert not {name for name in loaded if name.startswith("tex_flow") or name == "tex_dec"}, loaded
+        assert world.checkpoints() == [], "nothing to resume a prop without its texture from"
+        for name in names:
+            mesh, _ = world.finished[name]
+            assert mesh.coords is None and mesh.attrs is None, name
+            want = whole(name)
+            assert all(torch.equal(got, want[f"mesh/{key}"]) for got, key in zip(shape(world, name),
+                                                                                 ("vertices", "faces"))), name
+            steps = [(step, total) for _, part, prop, step, total, _ in world.events("step")
+                     if part == "finish" and prop == name]
+            assert steps == [(1, 3), (2, 3), (3, 3)], (name, steps)
+        # with a textured prop in the batch: that one as alone, the other still without
+        world = World()
+        first, second = names
+        world.run([request(first, textured=False), request(second)], **build)
+        assert world.states() == dict.fromkeys(names, "done"), world.results
+        assert [prop for part, prop in world.starts() if part == "tex"] == [second]
+        assert world.finished[first][0].attrs is None
+        signature = hi3d_signature(world, second) if build else world.signature(second)
+        assert differing(signature, whole(second)) == [], second
 
 
 @test

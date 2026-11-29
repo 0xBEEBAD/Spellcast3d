@@ -178,6 +178,9 @@ export const meshFresh = (box, { multiview = false } = {}) => !!box.mesh?.glb
   && (!!box.mesh.imported || !box.images?.chosen || !box.mesh.source || box.mesh.source === meshSource(box.images))
   && !(multiview && frontOnly(box));
 
+/** The prop's 3D model has a texture of its own: not one made without it (mesh.textured; projects.mesh_textured). */
+export const meshTextured = (box) => box?.mesh?.textured !== false;
+
 /**
  * The clean meshes were made from the 3D model the prop has now, with the method it is set to now (a new
  * method makes them "to do" again; the old ones stay until new ones replace them). retopo.obj is the one the
@@ -539,8 +542,9 @@ export const bakeFresh = (box) => !!box.projection?.glb && !box.projection.stale
   && (!box.projection.source_mesh || box.projection.source_mesh === highPoly(box));
 
 const FRESH = { mesh: meshFresh, retopo: retopoFresh, projection: bakeFresh };
-// The work a call to action queues on its way down: Images' "Generate 3D" and Omni-Texture's "Retopologize" make
-// the 3D models that are missing, Retopo's "Project textures" bakes. Omni-Texture and Retopo are in no carry: only
+// The work a call to action queues on its way down: Omni-Texture's "Retopologize" makes the 3D models that are
+// missing, Retopo's "Project textures" bakes. Images' "Generate 3D" queues none: it goes down to 3D, whose own
+// buttons make the models, with their texture or without (meshPlan). Omni-Texture and Retopo are in no carry: only
 // their own buttons start them ("Omni-Texture the chosen", "Retopo All") - going on to a later stage never does, the
 // artist who moved on meant to. A prop chosen for Omni-Texture but not painted is baked with the texture it has, and
 // a job the artist did start is queued before whatever a later button adds, so the bake that follows reads its result.
@@ -577,6 +581,26 @@ export function carryPlan(upTo, boxes, deps) {
 export function rowPlan(stage, boxes, deps) {
   return carryPlan(stage, boxes, deps).filter(([s]) => s === stage);
 }
+
+/**
+ * The job of the 3D stage's own buttons ("Generate 3D", "Without textures"): every prop that has a picture and lacks
+ * an up-to-date 3D model, as rowPlan('mesh'); `again`: every prop made from a picture, whatever model it has -
+ * never the artist's own model. [[stage, [prop id, ...], tool]], or [].
+ */
+export function meshPlan(boxes, deps, { again = false } = {}) {
+  if (!again) return rowPlan('mesh', boxes, deps);
+  const tool = STAGE_TOOLS.mesh[0];
+  if (!deps.open('mesh', tool)) return [];
+  const ids = boxes.filter((b) => !tileable(b) && READY.mesh(b) && !b.mesh?.imported && !deps.pending('mesh', b))
+    .map((b) => b.id);
+  return ids.length ? [['mesh', ids, tool]] : [];
+}
+
+/**
+ * The props that keep the 3D stage from going on: those that can get a 3D model there - a picture, no tileable
+ * texture - and have none yet.
+ */
+export const meshMissing = (boxes) => boxes.filter((b) => !tileable(b) && !!b.images?.chosen && !b.mesh?.glb);
 
 /** How many props a plan's jobs of `stage` work on. */
 export const planCount = (plan, stage) => plan.reduce((n, [s, ids]) => n + (s === stage ? ids.length : 0), 0);

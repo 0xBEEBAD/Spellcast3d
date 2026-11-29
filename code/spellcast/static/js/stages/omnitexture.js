@@ -34,7 +34,7 @@ import {
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  OMNI_BOLDNESS, TAKEN_OFF, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniOwn, omniRepaints, omniStatus, omniTakeOff,
+  OMNI_BOLDNESS, TAKEN_OFF, meshTextured, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniOwn, omniRepaints, omniStatus, omniTakeOff,
   omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
@@ -744,7 +744,7 @@ function buildProp(prop) {
     againBtn.disabled = starting || (masking && mask.working());
     const kind = omniDetailAsked(p);
     const own = OWN[kind];
-    ownBtn.hidden = !idle || masking || !chosen || !own;
+    ownBtn.hidden = !idle || masking || !chosen || !own || !meshTextured(p);    // (no texture of its own: nothing to make finer)
     if (own) {
       const ready = detailReady(kind);
       ownWords.textContent = own.words;

@@ -140,8 +140,10 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": TEXTURE_SIZE,
                      "geometry": "pixal3d"},
         # imported: {"materials", "warnings", "skipped", "overrides"} when the mesh is the artist's own model.
-        # geometry: the one that made the mesh (None: imported, or none yet).
-        "outputs": {"glb": None, "source": None, "imported": None, "geometry": None},
+        # geometry: the one that made the mesh (None: imported, or none yet). textured: False for a model made
+        # without its texture (the 3D stage's second button; a job's "textured": false): the shape with its UVs
+        # and flat maps on them, for Omni-Texture to paint (mesh_textured).
+        "outputs": {"glb": None, "source": None, "imported": None, "geometry": None, "textured": True},
     },
     "omnitexture": {
         # chosen: the artist wants this prop's colour texture painted anew (a click on its tile in the Omni-Texture
@@ -536,6 +538,12 @@ def default_geometry(project_geometry: Any = None) -> str:
     return DEFAULT_GEOMETRY
 
 
+def mesh_textured(prop: dict[str, Any]) -> bool:
+    """The prop's 3D model has a texture of its own: not one made without it (mesh.textured; rules.js meshTextured
+    says the same)."""
+    return (prop.get("mesh") or {}).get("textured") is not False
+
+
 def mesh_geometry(settings: Any) -> str:
     """The geometry mesh.settings choose (GEOMETRIES): FIRST_GEOMETRY when they name none that exists (a prop saved
     before there was a choice; rules.js meshGeometry says the same)."""
@@ -666,6 +674,7 @@ def _normalize_mesh(block: dict[str, Any], saved: dict[str, Any], says_geometry:
     the file has them) keep Pixal3D's (mesh_geometry), and a model whose block did not say which made it
     (`says_geometry` false: made before there was a choice) was Pixal3D's."""
     block["settings"]["geometry"] = mesh_geometry(saved)
+    block["textured"] = block.get("textured") is not False
     if not says_geometry:
         block["geometry"] = FIRST_GEOMETRY if block.get("glb") and not block.get("imported") else None
     elif block["geometry"] not in GEOMETRIES:
@@ -1903,6 +1912,8 @@ class ProjectStore:
                 block["imported"] = None
             if stage == "mesh" and "glb" in patch and "geometry" not in patch:
                 block["geometry"] = None
+            if stage == "mesh" and "glb" in patch:      # (an import, or a model that does not say: with its texture)
+                block["textured"] = patch.get("textured") is not False
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D

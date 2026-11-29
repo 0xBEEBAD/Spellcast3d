@@ -190,6 +190,7 @@ class GenerateRequest(BaseModel):
     views: list[ViewSpec] | None = None   # 1: that slice alone; 2+: multi-view (a front one required)
     views_dir: str | None = None          # where to save the views the model saw (<n>_<view>.png)
     geometry: str = "pixal3d"             # GEOMETRIES (a batch only; /spellcast/generate is Pixal3D's own)
+    textured: bool = True                 # False: the shape alone, flat maps on its UVs (a batch only: glb_steps)
 
 
 class BatchItem(GenerateRequest):
@@ -1487,8 +1488,9 @@ def announce(req: GenerateRequest, seed: int, prop: str = "") -> None:
     source = req.image_path if not views else "; ".join(
         f"{pixal3d_mv.VIEW_NAMES.get(v.azimuth, v.azimuth)} {v.image_path}" + (f" {v.rect}" if v.rect else "")
         for v in pixal3d_mv.ordered(views))
+    texture = req.texture_size if getattr(req, "textured", True) else f"none, flat maps of {req.texture_size}"
     print(f"[spellcast] Mesh for {prop + ': ' if prop else ''}{source} (quality {req.resolution}, seed {seed}, "
-          f"detail {req.decimation_target}, texture {req.texture_size})", flush=True)
+          f"detail {req.decimation_target}, texture {texture})", flush=True)
 
 
 # ---- batches on the staged engine ---------------------------------------------------------------
@@ -1946,7 +1948,7 @@ class BatchRunner:
             error = self._item_problem(payload, multi, several)
             items.append(pixal3d_batch.Item(payload.id, payload.out_path, payload.seed, multi,
                                             len(views) if multi else 1, payload.resolution, error,
-                                            geometry=payload.geometry))
+                                            geometry=payload.geometry, textured=without_texture(payload) is None))
             if error is None:
                 plans[payload.id] = (payload, payload.seed, multi)
         batch = pixal3d_batch.Batch(body.batch_id, items, failure_words, marker=work_dir / pixal3d_batch.ON_CARD,
@@ -2073,7 +2075,8 @@ class BatchRunner:
             props.append(types.PropRequest(
                 id=prop_id, seed=seed, resolution=payload.resolution, multi=multi,
                 sampler_params=samplers, max_num_tokens=tokens,
-                request_hash=fingerprint(payload, seed, multi, samplers, tokens), payload=payload, **geometry))
+                request_hash=fingerprint(payload, seed, multi, samplers, tokens), payload=payload, **geometry,
+                **(without_texture(payload) or {})))
         ahead = getattr(self.hooks, "ahead", None)
 
         def on_event(event: Any) -> None:
@@ -2141,7 +2144,17 @@ def fingerprint(payload: BatchItem, seed: int, multi: bool, samplers: dict[str, 
         pictures.append({"size": size, "changed": changed, "rect": rect, "azimuth": azimuth})
     geometry = {"geometry": payload.geometry} if payload.geometry != "pixal3d" else {}
     return pixal3d_batch.request_hash(seed=seed, resolution=payload.resolution, multi=multi, sampler_params=samplers,
-                                      max_num_tokens=max_num_tokens, pictures=pictures, **geometry)
+                                      max_num_tokens=max_num_tokens, pictures=pictures, **geometry,
+                                      **(without_texture(payload) or {}))
+
+
+def without_texture(payload: Any) -> dict[str, bool] | None:
+    """{"textured": False} for a prop asked for without its texture, where the engine knows of the choice
+    (pixal3d.staged PropRequest.textured); else None - an engine from before it makes the texture."""
+    if getattr(payload, "textured", True) is not False:
+        return None
+    known = getattr(staged_module().PropRequest, "__dataclass_fields__", {})
+    return {"textured": False} if "textured" in known else None
 
 
 def route_progress(px: ModuleType, batches: pixal3d_batch.BatchRegistry) -> None:

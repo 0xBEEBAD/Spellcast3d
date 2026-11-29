@@ -457,7 +457,7 @@ class Batches:
             "mode": "multi" if len(views) >= 2 else "single", "views": max(1, len(views)),
             "warning": "The shape needed 3 tries." if retried else None, "ss_retries": 2 if retried else 0,
             "resolution": request["resolution"], "slow": ["finish"] if "FAKE_SPILL" in marks else [],
-            "resumed": entry["resumed"]}}
+            "resumed": entry["resumed"], **({} if request.get("textured", True) else {"textured": False})}}
 
 
 def main() -> None:

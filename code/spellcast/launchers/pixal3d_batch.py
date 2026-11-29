@@ -72,9 +72,11 @@ ALL_KEYS = ("cutout", "camera", "features", "ss", "cond_lr", "lr", "upsample", *
             "tex", "finish")
 
 
-def hi3d_parts(passes: int) -> tuple[Part, ...]:
-    """The parts of a Hi3D prop with `passes` passes (2 for 1024, 3 for 1536), shares laid out by HI3D_SECONDS."""
-    keys = [key for key in HI3D_ORDER if not (key[:-1] in ("hi3d_p", "hi3d_d") and int(key[-1]) > passes)]
+def hi3d_parts(passes: int, textured: bool = True) -> tuple[Part, ...]:
+    """The parts of a Hi3D prop with `passes` passes (2 for 1024, 3 for 1536), shares laid out by HI3D_SECONDS;
+    one made without its texture has no "tex"."""
+    keys = [key for key in HI3D_ORDER if not (key[:-1] in ("hi3d_p", "hi3d_d") and int(key[-1]) > passes)
+            and (textured or key != "tex")]
     total = float(sum(HI3D_SECONDS[key] for key in keys))
     parts, start = [], 0.0
     for key in keys:
@@ -84,8 +86,15 @@ def hi3d_parts(passes: int) -> tuple[Part, ...]:
     return tuple(parts)
 
 
-def parts_of(geometry: str, resolution: int) -> tuple[Part, ...]:
-    return hi3d_parts(2 if resolution <= 1024 else 3) if geometry == "hi3d" else PARTS
+def parts_of(geometry: str, resolution: int, textured: bool = True) -> tuple[Part, ...]:
+    """A prop's parts with their shares of its bar. Made without its texture (`textured` false) it has no "tex",
+    and its mesh's share begins where the texture's would."""
+    if geometry == "hi3d":
+        return hi3d_parts(2 if resolution <= 1024 else 3, textured)
+    if textured:
+        return PARTS
+    return tuple(Part(part.key, part.label, PART["tex"].start, part.end) if part.key == FINISH.key else part
+                 for part in PARTS if part.key != "tex")
 
 
 def _moved(fraction: float, part: Part) -> float:
@@ -186,9 +195,10 @@ class Item:
     """One prop of a batch."""
 
     def __init__(self, prop_id: str, out_path: str = "", seed: int = 0, multi: bool = False, views: int = 1,
-                 resolution: int = 1024, error: dict[str, str] | None = None, geometry: str = "pixal3d") -> None:
+                 resolution: int = 1024, error: dict[str, str] | None = None, geometry: str = "pixal3d",
+                 textured: bool = True) -> None:
         self.id = prop_id
-        self.parts = parts_of(geometry, resolution)     # its parts, with their words and shares of its bar
+        self.parts = parts_of(geometry, resolution, textured)   # its parts, with their words and shares of its bar
         self.part_of = {part.key: part for part in self.parts}
         self.state = FAILED if error else WAITING
         self.part: str | None = None        # the last part begun
@@ -561,7 +571,9 @@ class Batch:
             "views": result.get("views") or item.views, "warning": result.get("warning"),
             "ss_retries": int(result.get("ss_retries") or 0),
             "resolution": result.get("resolution") or item.resolution,
-            "slow": list(result.get("slow") or item.slow), "resumed": bool(result.get("resumed") or item.resumed)}
+            "slow": list(result.get("slow") or item.slow), "resumed": bool(result.get("resumed") or item.resumed),
+            # (said only of a model made without its texture: pixal3d_glb's result)
+            **({"textured": False} if result.get("textured") is False else {})}
         self.finished = {"id": item.id, "result": dict(item.result)}
         if self.current == item.id:
             self.current = None

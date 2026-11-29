@@ -873,9 +873,10 @@ def test_membench_batch_body_passes_the_launchers_validation(tmp_path: Path, mon
     assert server.BatchRunner._refusal(SimpleNamespace(projects_root=work.resolve()), request) is None
     assert all(server.validate(item) is None for item in request.items)
     hub_keys = {"id", "image_path", "seed", "resolution", "decimation_target", "texture_size", "views", "views_dir",
-                "out_path", "geometry"}                         # adapters/pixal3d.py _request + the id of _start
-    # the bench names the geometry only for a prop set to Hi3D (the launcher's default is Pixal3D's own)
-    assert all(set(item) | {"geometry"} == hub_keys for item in body["items"])
+                "out_path", "geometry", "textured"}             # adapters/pixal3d.py _request + the id of _start
+    # the bench names the geometry only for a prop set to Hi3D (the launcher's default is Pixal3D's own), and
+    # never asks for a prop without its texture
+    assert all(set(item) | {"geometry", "textured"} == hub_keys for item in body["items"])
     assert set(server.BatchItem.model_fields) == hub_keys
     assert set(body) == set(server.BatchRequest.model_fields)
     mv = body["items"][0]

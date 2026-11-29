@@ -1298,6 +1298,47 @@ def test_the_result_is_what_save_glb_and_the_hook_answer(fakes: Fakes, staged_ty
 
 
 @needs_sources
+def test_a_mesh_without_its_texture_volume_gets_flat_maps_on_its_uvs(fakes: Fakes, staged_types: Any,
+                                                                    tmp_path: Path) -> None:
+    """A prop made without its texture (the engine's DecodedMesh with no texture volume): the same five steps, the
+    bake with nothing to sample, and a file whose maps are flat - the page's clay, matt, no metal - at the
+    texture's size, on the same mesh and UVs as with a texture. Its result says so."""
+    import io
+
+    import trimesh
+    from PIL import Image
+
+    def made(textured: bool) -> tuple[Any, dict[str, Any]]:
+        out = tmp_path / ("whole" if textured else "plain") / "mesh" / "mesh.glb"
+        out.parent.parent.mkdir()
+        mesh = decoded()
+        if not textured:
+            mesh.coords = mesh.attrs = None
+        steps = glbmod.finish_steps(Px(), mesh, LAYOUT, RESOLUTION, DECIMATION, TEXTURE, str(out), False, 0, False,
+                                    ROTATION, streak(None), types=staged_types)
+        assert [kind for kind, _ in steps.steps] == ["cpu", "gpu", "cpu", "gpu", "cpu"]
+        with CardMode():
+            result = glbmod.run_all(steps)
+        return trimesh.load(str(out), force="mesh", process=False), result
+
+    whole, said = made(True)
+    plain, result = made(False)
+    assert "textured" not in said and result == {**said, "textured": False}
+    assert np.array_equal(np.asarray(plain.vertices), np.asarray(whole.vertices))
+    assert np.array_equal(np.asarray(plain.faces), np.asarray(whole.faces))
+    assert np.array_equal(np.asarray(plain.visual.uv), np.asarray(whole.visual.uv)), "unwrapped all the same"
+    material = plain.visual.material
+
+    def pixels(image: Any) -> Any:
+        return np.asarray(image if isinstance(image, Image.Image) else Image.open(io.BytesIO(image)))
+
+    base, packed = pixels(material.baseColorTexture), pixels(material.metallicRoughnessTexture)
+    assert base.shape[:2] == packed.shape[:2] == (TEXTURE, TEXTURE)
+    assert np.abs(base[..., :3].astype(int) - glbmod.PLAIN_COLOUR).max() <= 2 and (base[..., 3:] == 255).all()
+    assert np.abs(packed.astype(int) - (0, glbmod.PLAIN_ROUGHNESS, glbmod.PLAIN_METALLIC)).max() <= 2
+
+
+@needs_sources
 def test_a_prop_deleted_meanwhile_fails_with_kind_input(fakes: Fakes, staged_types: Any, tmp_path: Path) -> None:
     out = tmp_path / "gone" / "mesh" / "mesh.glb"          # <prop>/mesh/ with <prop> gone
     steps = make_steps(staged_types, out)

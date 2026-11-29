@@ -269,6 +269,37 @@ def test_a_prop_that_fails_fails_alone_and_says_so_at_once(tmp_path: Path) -> No
     assert all(mesh_of(store, prop_id)["glb"] is None for prop_id in ids[1:])
 
 
+def test_a_prop_made_without_its_texture_has_no_texture_part_and_its_mesh_takes_that_share() -> None:
+    """The launcher's record of a batch (pixal3d_batch): a prop asked for without its texture goes through every
+    part but "tex", and "Building the 3D mesh" begins where the texture would - no jump in its bar. Hi3D's alike."""
+    import sys
+
+    sys.path.insert(0, str(paths.LAUNCHERS))
+    try:
+        import pixal3d_batch
+    finally:
+        sys.path.remove(str(paths.LAUNCHERS))
+    for geometry, resolution in (("pixal3d", 1536), ("hi3d", 1536), ("hi3d", 1024)):
+        whole = pixal3d_batch.parts_of(geometry, resolution)
+        plain = pixal3d_batch.parts_of(geometry, resolution, textured=False)
+        assert [part.key for part in plain] == [part.key for part in whole if part.key != "tex"], geometry
+        assert plain[0].start == 0.0 and plain[-1].end == 1.0
+        assert all(before.end == after.start for before, after in zip(plain, plain[1:])), (geometry, plain)
+        assert pixal3d_batch.Item("p", textured=False, geometry=geometry, resolution=resolution).parts == plain
+        assert pixal3d_batch.Item("p", geometry=geometry, resolution=resolution).parts == whole
+    assert pixal3d_batch.parts_of("pixal3d", 1536, textured=False)[-1].start == pixal3d_batch.PART["tex"].start
+    # What the hub is told of a prop made so says it; of any other, nothing of it.
+    import types
+
+    plain, whole = pixal3d_batch.Item("plain", textured=False), pixal3d_batch.Item("whole")
+    batch = pixal3d_batch.Batch("b", [plain, whole], lambda kind, detail: detail)
+    for item, result in ((plain, {"mode": "single", "textured": False}), (whole, {"mode": "single"})):
+        batch.on_event(types.SimpleNamespace(kind="prop_done", part="finish", prop_id=item.id, step=0, total=0,
+                                             detail={"result": result, "seconds": 2.0}))
+    told = batch.snapshot()["items"]
+    assert told["plain"]["result"]["textured"] is False and "textured" not in told["whole"]["result"]
+
+
 def test_a_tileable_texture_gets_no_3d_model_and_the_prop_after_it_is_an_object_again(tmp_path: Path) -> None:
     store, ids = project(tmp_path, b"", b"")
     texture = lambda: tileable_prop(store.get_prop("P", ids[1]))    # noqa: E731

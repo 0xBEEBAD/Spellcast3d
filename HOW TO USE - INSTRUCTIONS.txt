@@ -159,7 +159,7 @@
 	             of its own (named after what you circled for it, else after this prop). "Variations",
 	             under "More", is how many pictures one Render makes (1 unless you change it; they
 	             are drawn one after the other). Click a prop in the list
-	             to change it again. "Generate 3D" makes the 3D models of all your props.
+	             to change it again. "Generate 3D" goes on to the 3D stage and loads the 3D generator.
 	             Ctrl+Z only undoes what you did in the stage you are in: going to "All 3D" and
 	             back keeps what you can undo in Images.
 	             On the "New prop" cards, Ctrl+V takes a picture you copied as the prop's picture,
@@ -359,6 +359,14 @@
 	
 	-  3D:       each prop's picture becomes a textured 3D model. The side the picture shows is
 	             the model's front (it faces +Z).
+	             Nothing is made until you say so: "Generate 3D", in the lower-left corner of the
+	             viewport, makes the model of every prop that has none (the number on it says how
+	             many). "Without textures", to its right, makes them without their texture: the
+	             shape and its UVs, in plain grey. That is quicker, and meant for props you have
+	             Omni-Texture paint anyway; such a model says "No texture". "Make 3D again" in the
+	             right panel makes one prop again, with its texture. The big button under the list
+	             goes on to Omni-Texture once every prop has its 3D model (a tileable texture gets
+	             none and does not count).
 	             Shape, at the top of the settings, picks who makes this prop's shape: Pixal3D
 	             (faster, follows the picture closely) or Hi3D (finer carved detail, slower). Each
 	             prop has its own; a new prop starts with the one you picked last (Pixal3D at first).
@@ -375,7 +383,8 @@
 	             such a prop offers ("Download (22 GB)"); it runs in the background while you work.
 	             Until then only the Front view is used (the panel says so). Once they are there,
 	             such a model says "Made from the front view only" and gets an amber dot: "Make 3D
-	             again" (or "Generate 3D" in Images, for every prop) makes it from all its views.
+	             again" (or "Generate 3D" in the viewport's corner, for every such prop) makes it from
+	             all its views.
 	             All the props of one press go through each step of the work together, props made
 	             from views first: each part of Pixal3D is read once and used for every prop,
 	             which is what keeps a job inside a smaller graphics card. So the models appear
