@@ -25,7 +25,7 @@ SHOWN: tuple[str, ...] = ("code", "models", "run-browser", "tools",
 # so an update never trips on them. Every tracked entry of the root is named here or in SHOWN.
 LEAVES_OUT: tuple[str, ...] = ("code/tests/", ".gitattributes", ".gitignore", ".gitmodules",
                                "DEVELOPERS.md", "LICENSE", "README.md", "prepare_release.py",
-                               "spellcast_yt_video_demo_banner.jpg")
+                               "spellcast_yt_video_demo_banner.jpg", "spellcast3d-stage-by-stage.gif")
 SPARSE_PATTERNS: tuple[str, ...] = ("/*", *(f"!/{entry}" for entry in LEAVES_OUT))      # git sparse-checkout --no-cone
 
 
