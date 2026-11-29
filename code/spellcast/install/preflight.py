@@ -15,6 +15,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import urllib.error
 import urllib.request
@@ -40,6 +41,11 @@ GLIBC_MIN = (2, 35)
 # OpenMP runtime) or what a tool was SEEN to fail for on a minimal system belongs here: a library named on a guess
 # keeps a tool from installing for nothing.
 SYSTEM_LIBRARIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (("libgomp.so.1", "libgomp1", (paths.QWEN,)),)
+# Linux: the tools whose GPU kernels are Triton's (PyTorch's own dependency there). Triton builds a small launcher in
+# C for each kernel at its first use, with the system's compiler, so these tools cannot work without one - and the
+# Debian / Ubuntu package that brings a compiler with the C library's headers.
+TRITON_TOOLS = (paths.PIXAL3D, paths.LATO2, paths.TRIFLOW)
+C_COMPILER_PACKAGE = "build-essential"
 
 
 @dataclass
@@ -176,9 +182,32 @@ def system_libraries() -> set[str] | None:
     return {line.split()[0] for line in listed.stdout.splitlines()[1:] if line.split()}
 
 
+def c_compiler_problem() -> str | None:
+    """Linux: why Triton could not build its launchers here (None: it can). The compiler is found in Triton's own
+    order - $CC, gcc, clang - and tried on what Triton builds: a shared object from C that includes Python's
+    header."""
+    compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
+    if not compiler:
+        return "no C compiler (gcc or clang) was found"
+    with tempfile.TemporaryDirectory(prefix="spellcast-cc-") as folder:
+        source = Path(folder) / "probe.c"
+        source.write_text("#include <Python.h>\nint probe(void) { return 0; }\n", encoding="utf-8")
+        argv = [compiler, str(source), "-O3", "-shared", "-fPIC", "-o", str(Path(folder) / "probe.so"),
+                f"-I{sysconfig.get_paths()['include']}"]
+        try:
+            built = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"the C compiler {compiler} could not be run ({e})"
+    if built.returncode != 0:
+        said = (built.stderr.strip().splitlines() or ["no message"])[0]
+        return f"the C compiler {compiler} could not build a small test ({said[:200]})"
+    return None
+
+
 def _check_system(r: Report, todo: list[Component]) -> None:
-    """Linux: a 64-bit Intel / AMD processor, a C library as new as the prebuilt files need, and the shared
-    libraries the tools load. A missing library blocks only the tools that load it."""
+    """Linux: a 64-bit Intel / AMD processor, a C library as new as the prebuilt files need, a C compiler for the
+    tools that run Triton's kernels, and the shared libraries the tools load. A missing compiler or library blocks
+    only the tools that need it."""
     machine = platform.machine().lower()
     if machine not in ("x86_64", "amd64"):
         r.fatal.append(f"Spellcast3D's tools are built for 64-bit Intel / AMD processors (x86_64), but this computer "
@@ -191,6 +220,12 @@ def _check_system(r: Report, todo: list[Component]) -> None:
                        f"22.04, Debian 12, Fedora 36 or later), but this system has {name or 'another C library'} "
                        f"{version}.".rstrip(" ."))
         return
+    compiling = [c for c in todo if c.id in TRITON_TOOLS]
+    problem = c_compiler_problem() if compiling else None
+    if problem:
+        r.block(compiling, f"This tool prepares its GPU programs with a C compiler at their first use, and {problem}. "
+                           f"Install one (Ubuntu / Debian: sudo apt install {C_COMPILER_PACKAGE}) and start "
+                           f"Spellcast3D again.")
     known = system_libraries()
     if known is None:
         return

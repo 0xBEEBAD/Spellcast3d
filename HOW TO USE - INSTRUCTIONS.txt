@@ -98,7 +98,7 @@
 
 	-  a 64-bit Linux with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, or later
 	-  NVIDIA's own driver, 570 or newer (the command  nvidia-smi  must work)
-	-  git and curl                       (Ubuntu / Debian:  sudo apt install git curl)
+	-  git, curl and a C compiler         (Ubuntu / Debian:  sudo apt install git curl build-essential)
 
 	There is no zip for Linux. Get the folder with git, into a place without spaces in its path:
 

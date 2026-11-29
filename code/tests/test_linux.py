@@ -168,10 +168,12 @@ class _Tool:
         self.id = tool_id
 
 
-def _system(monkeypatch: pytest.MonkeyPatch, machine: str, libc: tuple[str, str], libraries: set[str] | None) -> None:
+def _system(monkeypatch: pytest.MonkeyPatch, machine: str, libc: tuple[str, str], libraries: set[str] | None,
+            compiler_problem: str | None = None) -> None:
     monkeypatch.setattr(preflight.platform, "machine", lambda: machine)
     monkeypatch.setattr(preflight.platform, "libc_ver", lambda: libc)
     monkeypatch.setattr(preflight, "system_libraries", lambda: libraries)
+    monkeypatch.setattr(preflight, "c_compiler_problem", lambda: compiler_problem)
 
 
 SAMPLE_LIBRARIES = (("libGL.so.1", "libgl1", (paths.PIXAL3D, paths.TRIFLOW)),
@@ -207,6 +209,32 @@ def test_a_missing_system_library_blocks_only_the_tools_that_load_it(monkeypatch
     report = preflight.Report()
     preflight._check_system(report, todo)       # type: ignore[arg-type]
     assert not report.fatal and not report.blocked
+
+
+def test_without_a_c_compiler_only_the_tools_that_run_tritons_kernels_are_blocked(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    todo = [_Tool(tool) for tool in paths.ALL_VENV_IDS]
+    _system(monkeypatch, "x86_64", ("glibc", "2.39"), None, compiler_problem="no C compiler (gcc or clang) was found")
+    report = preflight.Report()
+    preflight._check_system(report, todo)       # type: ignore[arg-type]
+    assert not report.fatal and set(report.blocked) == {paths.PIXAL3D, paths.LATO2, paths.TRIFLOW}
+    assert "no C compiler" in report.blocked[paths.PIXAL3D] and "sudo apt install build-essential" in report.blocked[
+        paths.PIXAL3D]
+    asked: list[int] = []
+    monkeypatch.setattr(preflight, "c_compiler_problem", lambda: asked.append(1))
+    preflight._check_system(preflight.Report(), [_Tool(paths.HUB), _Tool(paths.QWEN), _Tool(paths.IMESH)])  # type: ignore[list-item]
+    assert not asked, "nothing is compiled for the tools that need no compiler"
+
+
+@posix_only
+def test_the_c_compiler_is_tried_on_what_triton_builds(monkeypatch: pytest.MonkeyPatch) -> None:
+    here = preflight.c_compiler_problem()
+    assert here is None or "C compiler" in here
+    monkeypatch.setenv("CC", "/no/such/compiler")
+    assert "could not be run" in (preflight.c_compiler_problem() or "")
+    monkeypatch.delenv("CC")
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: None)
+    assert preflight.c_compiler_problem() == "no C compiler (gcc or clang) was found"
 
 
 def test_the_real_table_of_system_libraries_never_blocks_the_hub() -> None:
