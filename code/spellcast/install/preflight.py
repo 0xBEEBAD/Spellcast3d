@@ -38,12 +38,14 @@ DRIVER_URL = "https://www.nvidia.com/drivers"
 GLIBC_MIN = (2, 35)
 # Linux: shared libraries a tool loads from the system - the library, the Debian / Ubuntu package that brings it,
 # the tools that cannot work without it. Only what a tool's own binaries name as needed (Qwen-Image's engine: GCC's
-# OpenMP runtime) or what a tool was SEEN to fail for on a minimal system (TriFlow: open3d, which TRELLIS imports,
-# loads X11 and OpenGL) belongs here: a library named on a guess keeps a tool from installing for nothing.
+# OpenMP runtime) or what a tool was SEEN to fail for on a minimal system (TriFlow: the open3d that TRELLIS imports
+# loads X11 and OpenGL, the pyglet under its renderer loads GLU) belongs here: a library named on a guess keeps a
+# tool from installing for nothing.
 SYSTEM_LIBRARIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("libgomp.so.1", "libgomp1", (paths.QWEN,)),
     ("libX11.so.6", "libx11-6", (paths.TRIFLOW,)),
     ("libGL.so.1", "libgl1", (paths.TRIFLOW,)),
+    ("libGLU.so.1", "libglu1-mesa", (paths.TRIFLOW,)),
 )
 # Linux: the tools whose GPU kernels are Triton's (PyTorch's own dependency there). Triton builds a small launcher in
 # C for each kernel at its first use, with the system's compiler, so these tools cannot work without one - and the
