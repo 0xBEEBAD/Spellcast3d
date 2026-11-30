@@ -205,6 +205,12 @@ def test_a_missing_system_library_blocks_only_the_tools_that_load_it(monkeypatch
     preflight._check_system(report, todo)       # type: ignore[arg-type]
     assert not report.fatal and set(report.blocked) == {paths.TRIFLOW}
     assert "sudo apt install libglu1-mesa" in report.blocked[paths.TRIFLOW]
+    _system(monkeypatch, "x86_64", ("glibc", "2.39"), set())            # a tool is told all it lacks at once
+    report = preflight.Report()
+    preflight._check_system(report, todo)       # type: ignore[arg-type]
+    assert set(report.blocked) == {paths.PIXAL3D, paths.TRIFLOW}
+    assert "libGL.so.1 libGLU.so.1" in report.blocked[paths.TRIFLOW]
+    assert "sudo apt install libgl1 libglu1-mesa)" in report.blocked[paths.TRIFLOW]
     _system(monkeypatch, "x86_64", ("glibc", "2.39"), None)             # the loader cannot be asked: nothing is said
     report = preflight.Report()
     preflight._check_system(report, todo)       # type: ignore[arg-type]

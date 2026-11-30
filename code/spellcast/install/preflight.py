@@ -233,13 +233,13 @@ def _check_system(r: Report, todo: list[Component]) -> None:
     known = system_libraries()
     if known is None:
         return
-    for library, package, tools in SYSTEM_LIBRARIES:
-        if library in known:
-            continue
-        needing = [c for c in todo if c.id in tools]
-        if needing:
-            r.block(needing, f"The system library {library} is missing. Install it (Ubuntu / Debian: sudo apt install "
-                             f"{package}) and start Spellcast3D again.")
+    for c in todo:
+        lacking = [(library, package) for library, package, tools in SYSTEM_LIBRARIES
+                   if c.id in tools and library not in known]
+        if lacking:
+            libraries, packages = (" ".join(names) for names in zip(*lacking))
+            r.block([c], f"Missing on this system: {libraries}. Install (Ubuntu / Debian: sudo apt install "
+                         f"{packages}) and start Spellcast3D again.")
 
 
 def _check_gpu(r: Report, todo: list[Component], gpu_info: gpu.GpuInfo | None) -> None:
