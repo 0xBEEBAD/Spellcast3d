@@ -48,7 +48,7 @@ import zipfile
 from pathlib import Path
 from typing import Callable, Sequence
 
-from .. import paths
+from .. import certs, paths
 
 FOLDERS: tuple[Path, ...] = (paths.MODELS_CHECKPOINTS, paths.MODELS_VAE, paths.MODELS_TEXT_ENCODERS,
                              paths.MODELS_LORAS, paths.MODELS_QWEN, paths.MODELS_PIXAL3D, paths.MODELS_HI3D,
@@ -1213,7 +1213,7 @@ def _fetch(url: str, part: Path, size: int, log: Log, name: str) -> bool:
         if have:
             req.add_header("Range", f"bytes={have}-")
         try:
-            with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp:
+            with certs.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp:
                 if have and resp.status != 206:      # the server ignored the range: start again
                     have = 0
                 resumed = resumed or bool(have)
@@ -1312,7 +1312,7 @@ def download_code(url: str, top: str, digest: str, dst: Path, what: str, log: Lo
             log(f"  {what}: {problem}; trying again ...")
             time.sleep(min(30, 5 * attempt))
         try:
-            with urllib.request.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp, open(archive, "wb") as f:
+            with certs.urlopen(req, timeout=DOWNLOAD_TIMEOUT) as resp, open(archive, "wb") as f:
                 shutil.copyfileobj(resp, f, 1 << 20)
             break
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:

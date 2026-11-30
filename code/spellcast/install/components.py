@@ -1127,6 +1127,16 @@ class Pixal3D(Component):
     def repair_work(self) -> str | None:
         return models.pixal3d_link_work() or super().repair_work() or hi3d_work() or pixal3d_calibration_work()
 
+    def download_hosts(self) -> set[str]:
+        """What install.py downloads from, while something of it is still to come: huggingface.co for the models of
+        _hf_repos; github.com for the rest (DINOv3, RMBG-2.0, NAF) and, for a venv that is not there yet, the big
+        wheels that are not kept in git."""
+        missing = set(self.missing_files())
+        from_hf = {name for name, _repo, _files in _hf_repos()}
+        fresh = not paths.venv_python(self.id).exists()
+        return ({"huggingface.co"} if missing & from_hf else set()) | ({"github.com"} if fresh or missing - from_hf
+                                                                      else set())
+
     def models_present_gb(self) -> float:
         # models/pixal3d, and an older install's real code/pixal3d/MODELS until it is moved there (the multi-view
         # models and the copies there count for no more than Pixal3D's own)
@@ -1687,9 +1697,16 @@ class _RetopoTool(_PinnedModels):
         fetch_wheels(ctx, () if os.name == "nt" else self.wheel_projects, self.title)
         if any(w.parent == PIXAL3D_WHL for w in self.wheels):
             checkout_submodule(ctx, paths.PIXAL3D_DIR, "install.py", "Pixal3D")     # for its prebuilt wheels
-        missing = [_root_rel(p) for p in (self.requirement_files()["requirements"], *self.wheels) if not p.is_file()]
+        lacking = [p for p in (self.requirement_files()["requirements"], *self.wheels) if not p.is_file()]
+        missing = [_root_rel(p) for p in lacking]
         if missing and not ctx.dry_run:
-            raise InstallError(f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing, so this copy of "
+            are = "is" if len(missing) == 1 else "are"
+            if all(p.parent == PIXAL3D_WHL for p in lacking) and (paths.PIXAL3D_DIR / "install.py").is_file():
+                # the checkout is there, so these are the big wheels Pixal3D's own installation downloads into it
+                raise InstallError(f"{', '.join(missing)} {are} missing: Pixal3D's installation downloads "
+                                   f"{'it' if len(missing) == 1 else 'them'}, and it has not finished. {self.title} "
+                                   f"is installed at the start after Pixal3D's.")
+            raise InstallError(f"{', '.join(missing)} {are} missing, so this copy of "
                                f"Spellcast3D is incomplete. Please download Spellcast3D again.")
 
     def install(self, ctx: Ctx) -> None:

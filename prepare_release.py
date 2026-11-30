@@ -54,7 +54,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True      # importing spellcast.paths must not leave __pycache__ in the tree
 sys.path.insert(0, str(ROOT / "code"))
-from spellcast import paths  # noqa: E402  (stdlib only)
+from spellcast import certs, paths  # noqa: E402  (stdlib only)
 from spellcast.install import layout  # noqa: E402  (stdlib only)
 from spellcast.install import models as tool_models  # noqa: E402  (stdlib only)
 from spellcast.install import sdcpp  # noqa: E402  (stdlib only)
@@ -803,7 +803,7 @@ def download(url: str, dest: Path, size: int | None) -> None:
     if have:
         req.add_header("Range", f"bytes={have}-")
     try:
-        resp = urllib.request.urlopen(req, timeout=60)
+        resp = certs.urlopen(req, timeout=60)
     except urllib.error.HTTPError as e:
         if e.code == 416 and size and have == size:
             os.replace(part, dest)
@@ -1515,7 +1515,7 @@ def check_license_text(r: Report) -> None:
 def _get_json(url: str) -> Any:
     req = urllib.request.Request(url, headers={"User-Agent": "spellcast3d-release-check",
                                                "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with certs.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

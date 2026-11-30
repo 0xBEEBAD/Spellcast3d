@@ -22,7 +22,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import gpu, paths
+from .. import certs, gpu, paths
 from . import submodules, venvs
 from .components import PROBE_URLS, Component, git_exe, torch_build
 from .runner import disk_of, pip_cache_dir
@@ -346,7 +346,7 @@ def _same_disk(a: Path, b: Path) -> bool:
 def _reachable(url: str) -> str | None:
     """None when url answers, else a short description of the problem."""
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=20):
+        with certs.urlopen(urllib.request.Request(url, method="HEAD"), timeout=20):
             return None
     except urllib.error.HTTPError as e:
         # 404/405 still prove the server is there; 403/407/429/5xx usually mean a proxy or firewall.
@@ -355,11 +355,16 @@ def _reachable(url: str) -> str | None:
         return str(getattr(e, "reason", e))
 
 
+def _advice(problem: str) -> str:
+    """What to do about a server that did not answer: a refused certificate is no connection problem."""
+    return certs.REFUSED_WORDS if certs.refused(problem) else "Check your connection, VPN or firewall and start again."
+
+
 def _check_internet(r: Report, todo: list[Component]) -> None:
     problem = _reachable("https://pypi.org/simple/pip/")
     if problem:
         r.fatal.append(f"Could not reach pypi.org, where the Python packages come from ({problem}). Installing "
-                       f"needs the internet: check your connection, VPN or firewall and start again.")
+                       f"needs the internet. {_advice(problem)}")
         return
     reached = ["pypi.org"]
     # Qwen-Image 2.1 uses the GPU without PyTorch: download.pytorch.org must not block it.
@@ -368,7 +373,7 @@ def _check_internet(r: Report, todo: list[Component]) -> None:
         problem = _reachable("https://download.pytorch.org/whl/cu128/")
         if problem:
             r.block(needs_torch, f"Could not reach download.pytorch.org, where PyTorch comes from ({problem}). "
-                                 f"Check your connection, VPN or firewall and start again.")
+                                 f"{_advice(problem)}")
         else:
             reached.append("download.pytorch.org")
     # The other servers the components must download from now (e.g. huggingface.co for AI models, github.com for
@@ -384,7 +389,7 @@ def _check_internet(r: Report, todo: list[Component]) -> None:
         problem = _reachable(PROBE_URLS[host])
         if problem:
             r.block(needing, f"Could not reach {host}, where {_WHAT_FROM.get(host, 'some of its files')} come from "
-                             f"({problem}). Check your connection, VPN or firewall and start again.")
+                             f"({problem}). {_advice(problem)}")
         else:
             reached.append(host)
     r.info.append(f"Internet: {', '.join(reached[:-1]) + ' and ' if len(reached) > 1 else ''}{reached[-1]} reachable")

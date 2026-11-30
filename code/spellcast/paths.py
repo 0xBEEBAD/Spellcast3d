@@ -312,6 +312,10 @@ def clean_env(venv_id: str | None = None, extra: dict[str, str] | None = None) -
     from . import gpu       # (stdlib only, and it imports nothing of this package at its top)
 
     env.update(gpu.tools_env())     # a PC with several NVIDIA cards: the one the tools use
+    from . import certs     # (stdlib only; it imports this module)
+
+    for name, value in certs.child_env(venv_id).items():
+        env.setdefault(name, value)     # (an SSL_CERT_FILE of the artist's own stands)
     if PORTABLE_GIT.exists():
         env["GIT_PYTHON_GIT_EXECUTABLE"] = str(PORTABLE_GIT)
         ca = PORTABLE_GIT_DIR / "mingw64" / "etc" / "ssl" / "certs" / "ca-bundle.crt"
