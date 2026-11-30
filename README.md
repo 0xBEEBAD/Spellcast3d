@@ -30,7 +30,7 @@ So - the more 3D assets you create at once, the more time you save.
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit
+- Windows 10 or 11, 64-bit, or Linux (see [Linux](#linux) below)
 - NVIDIA graphics card with 8 GB of video memory or more, GTX 10xx series or newer</br>(RTX 30xx and newer are
   the fastest)
 - 16 GB of RAM
@@ -48,6 +48,22 @@ Don't worry about Python, git or CUDA: they are inside the zip.
 
 Initial startup takes a few minutes and opens your browser.</br>
 The AI tools then install in the background (30 to 90 minutes, mostly downloads).
+
+### Linux
+
+The same cards and the same stages. You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04,
+Debian 12, Fedora 36, or later), NVIDIA's own driver 570 or newer, `git`, `curl` and a C compiler
+(Ubuntu / Debian: `sudo apt install git curl build-essential`).</br>
+There is no zip: get the folder with git, into a place without spaces in its path, and start it.
+
+```bash
+git clone https://github.com/IgorAherne/spellcast3d.git
+cd spellcast3d
+./run-browser/run-spellcast3d.sh
+```
+
+The first start downloads Spellcast3D's own Python into the folder and then goes on as on Windows.</br>
+Nothing else is installed into your system. Update with `tools/update.sh`.
 
 ## Image generators
 
