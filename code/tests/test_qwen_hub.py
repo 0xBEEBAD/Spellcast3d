@@ -292,7 +292,7 @@ def test_the_request_maps_the_images_settings(tmp_path: Path) -> None:
     assert (sizes["width"], sizes["height"], sizes["seed"]) == (256, qwen.MAX_SIDE, -1)
     assert qwen.qwen_request({"prompt": "x", "width": 832, "height": "1216"}, [], tmp_path)["height"] == 1216
 
-    # Resolution: the Shape's sides (kept at 1K in the prop) times 1, 1.5 or 2, on the engine's 32-pixel grid.
+    # Resolution: the Shape's sides (kept at 1K in the prop) times 0.75, 1, 1.5 or 2, on the engine's 32-pixel grid.
     def sized(shape: tuple[int, int], resolution: object) -> tuple[int, int]:
         request = qwen.qwen_request({"prompt": "x", "width": shape[0], "height": shape[1], "resolution": resolution},
                                     [], tmp_path)
@@ -303,7 +303,10 @@ def test_the_request_maps_the_images_settings(tmp_path: Path) -> None:
     assert sized((832, 1216), 1.5) == (1248, 1824) and sized((1216, 832), 2) == (2432, 1664)
     assert all(side % qwen.GRID == 0 and side <= qwen.MAX_SIDE for shape in ((1024, 1024), (832, 1216), (1216, 832))
                for resolution in qwen.RESOLUTIONS for side in sized(shape, resolution))
-    assert defaults.get("resolution", 1) == 1 and list(qwen.RESOLUTIONS.values()) == ["1K", "1.5K", "2K"]
+    assert defaults.get("resolution", 1) == 1 and list(qwen.RESOLUTIONS.values()) == ["0.7K", "1K", "1.5K", "2K"]
+    # 0.7K: halves of the grid go up, as the page rounds them (its sizeAt: what it shows is what is made)
+    assert sized((1024, 1024), 0.75) == (768, 768) and sized((832, 1216), 0.75) == (640, 928)
+    assert sized((1216, 832), 0.75) == (928, 640)
     for wrong in (3, 1.25, 0, "big"):
         with pytest.raises(StageError, match="Resolution"):
             sized((1024, 1024), wrong)

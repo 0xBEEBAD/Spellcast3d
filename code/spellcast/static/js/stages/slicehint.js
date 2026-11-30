@@ -7,13 +7,17 @@
 // are seen as one. "Got it" ends it for good - in this browser, for every project and prop (as the tooltips'
 // switch is kept).
 
+import { h } from '../dom.js';
 import { toast } from '../ui.js';
 
 const PREF_KEY = 'spellcast3d.sliceHint';
-export const HINT_TEXT = 'Does image contain multiple views/figures?\n'
-  + 'If yes, slice it into separate views, above viewport.\n'
-  + '\n'                                                  // the check stands apart from the question
-  + 'Verify front is front, left is left, and no duplicates.';
+// Its words, the ones in [brackets] bold. A blank line sets the check apart from the question.
+export const HINT_WORDS = [
+  'Does image contain multiple views/figures?\nIf yes, slice it into separate views, above viewport.\n\n'
+  + 'Confirm that ', ['front'], ' is front, ', ['left'], ' is left, and ', ['no duplicates'], '.',
+];
+export const HINT_TEXT = HINT_WORDS.flat().join('');
+const hintMessage = () => HINT_WORDS.map((part) => (Array.isArray(part) ? h('b', null, part[0]) : part));
 export const HINT_MS = 12000;        // how long it stays
 export const ATTENTION_MS = 2000;    // after it shows: the slicer's buttons ask for attention
 const GRACE_MS = 4000;               // a render's picture may reach the page a moment after its job ended
@@ -75,7 +79,7 @@ export function createSliceHint({ attention = () => {}, show = toast } = {}) {
     rendered() {
       if (!hintWanted()) return;
       hide();
-      shown = show(HINT_TEXT, 'warn', 0, { label: 'Got it', onclick: () => { gotIt(); hide(); } });
+      shown = show(hintMessage(), 'warn', 0, { label: 'Got it', onclick: () => { gotIt(); hide(); } });
       timers = [setTimeout(attention, ATTENTION_MS), setTimeout(hide, HINT_MS)];
     },
     hide,

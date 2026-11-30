@@ -704,7 +704,12 @@ pre.log {
 .toast-text { flex: 1; padding-top: 1px; word-break: break-word; }
 .toast.leaving { opacity: 0; transform: translateY(6px); }
 /* A message with a button of its own (ui.js toast's action): the button beside the words, in the "x"'s place. */
-.toast.asks { align-items: center; padding-right: 12px; max-width: 520px; }
+/* It sits at the bottom of the screen, in the workbench's corner (the hint after a render, slicehint.js): not over
+   the picture, as the other messages are. */
+.toast.asks {
+  position: fixed; left: calc(var(--bench-left) + 28px); bottom: 28px;
+  align-items: center; padding-right: 12px; max-width: 520px;
+}
 .toast.asks .toast-text { white-space: pre-line; }   /* its words may be several lines */
 .toast.asks > .icon { margin-top: 0; }
 .toast-action { flex: none; margin-left: 4px; white-space: nowrap; }

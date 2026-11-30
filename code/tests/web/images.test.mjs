@@ -326,17 +326,19 @@ test('a prop\'s workbench: Qwen-Image 2.1 has no "Avoid" and no guidance; Forge 
     [['Resolution', 2], ['Shape', 2], ['Variations', 2], ['Seed', 2]], 'each on one line, its control beside its name');
   const [resolution] = host.showing((e) => e.classList.contains('field') && labelOf(e) === 'Resolution');
   const sizes = resolution.byClass('seg-btn');
-  assert.deepEqual(sizes.map((b) => b.textContent), ['1K', '1.5K', '2K']);
-  assert.deepEqual(sizes.map((b) => b.title.split(':')[0]), ['1024 × 1024 pixels', '1536 × 1536 pixels', '2048 × 2048 pixels'],
-    'each says the pixels it gives the Shape picked');
-  assert.match(sizes[2].title, /4 times the pixels of 1K/);
-  sizes[1].click();
+  assert.deepEqual(sizes.map((b) => b.textContent), ['0.7K', '1K', '1.5K', '2K']);
+  assert.deepEqual(sizes.map((b) => b.title.split(':')[0]),
+    ['768 × 768 pixels', '1024 × 1024 pixels', '1536 × 1536 pixels', '2048 × 2048 pixels'], 'each says the pixels it gives the Shape picked');
+  assert.match(sizes[3].title, /4 times the pixels of 1K/);
+  assert.match(sizes[0].title, /the 3D stage enlarges it/);
+  sizes[2].click();
   assert.equal(store.project.props[0].images.settings.resolution, 1.5);
   const [shapes] = host.byClass('sv-shapes');
   assert.deepEqual(shapes.byClass('seg-btn').map((b) => b.title),
     ['Square · 1536 × 1536', 'Portrait · 1248 × 1824', 'Landscape · 1824 × 1248'], 'each Shape says its pixels at that Resolution');
   shapes.byClass('seg-btn')[1].click();
-  assert.equal(sizes[2].title.split(':')[0], '1664 × 2432 pixels', 'the Shape stays as it is kept (832 × 1216), 2K doubles it');
+  assert.equal(sizes[3].title.split(':')[0], '1664 × 2432 pixels', 'the Shape stays as it is kept (832 × 1216), 2K doubles it');
+  assert.equal(sizes[0].title.split(':')[0], '640 × 928 pixels', 'halves of the 32-pixel grid go up, as the hub rounds them');
   assert.deepEqual([store.project.props[0].images.settings.width, store.project.props[0].images.settings.height], [832, 1216]);
   // The pointer on a Render button rings the Resolution once: what the pictures are about to be rendered at.
   const rung = [];
@@ -2517,7 +2519,8 @@ test('Smart Mask over a large picture or a tileable one: the part its change tak
       hubProp.images.settings = { prompt: 'a hut', width: 1024, height: 768 };   // the shape of the picture shown
       const { host, layer, brush, wipe, sized, stroke, point, on, keyOnPage } = mountMarked(kit);
       const [win] = host.byClass('mk-window');
-      const [k1, , k2] = host.byClass('seg-btn').filter((b) => /^[\d.]+K$/.test(b.textContent));
+      const resolutions = host.byClass('seg-btn').filter((b) => /^[\d.]+K$/.test(b.textContent));
+      const [k1, k2] = ['1K', '2K'].map((label) => resolutions.find((b) => b.textContent === label));
       const [viewport] = host.byClass('sv-rerender');
       const refused = () => viewport.title === MASK_TOO_LARGE;   // the button says why it sends nothing
       const pct = (v, of) => `${(v / of) * 100}%`;

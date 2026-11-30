@@ -14,7 +14,7 @@ runner starts it afresh), "error". While a [profiling] switch of the config file
 spellcast/profiling/qwen_profiled.py instead: the same server with the developers' profilers attached from outside.
 
 The prop's images settings it reads: prompt (sent as the artist typed it), width and height (the Shape, at 1K) and
-resolution (RESOLUTIONS: the Shape's sides times 1, 1.5 or 2), seed, batch_count ("Variations": one call, so the
+resolution (RESOLUTIONS: the Shape's sides times 0.75, 1, 1.5 or 2), seed, batch_count ("Variations": one call, so the
 prompt is encoded once; the engine draws its pictures one after the other), transparent (a picture with its own alpha: Pixal3D then needs
 no background removal; the launcher wraps the prompt in Qwen's RGBA wording), qwen_model and Qwen's own qwen_steps
 (namespaced, so Forge's steps never leak in). Its example pictures (images.references, up to MAX_REFERENCES) go along
@@ -50,6 +50,7 @@ import asyncio
 import functools
 import json
 import logging
+import math
 import os
 import shutil
 from pathlib import Path
@@ -124,7 +125,8 @@ MAX_BATCH = 16
 MAX_SEED = 2 ** 32 - 1                         # the launcher's limit (Stable Diffusion's usual seed range)
 MIN_SIDE, MAX_SIDE, GRID = 256, 2432, 32       # stable-diffusion.cpp wants sides that divide by 32
 # The Images panel's Resolution: what the Shape's sides (1024 x 1024, 832 x 1216...) are multiplied by.
-RESOLUTIONS = {1.0: "1K", 1.5: "1.5K", 2.0: "2K"}
+# (0.7K: 768 px a side of the square; the 3D stage enlarges the picture to the size it reads, as any other)
+RESOLUTIONS = {0.75: "0.7K", 1.0: "1K", 1.5: "1.5K", 2.0: "2K"}
 SAMPLER = "euler"
 
 # The prompt of a prop that has example pictures and no words of its own.
@@ -285,8 +287,9 @@ def _whole(params: Mapping[str, Any], key: str, default: int, label: str) -> int
 
 
 def _side(value: float) -> int:
-    """A picture side on stable-diffusion.cpp's 32-pixel grid (the nearest), within MIN_SIDE..MAX_SIDE."""
-    return min(MAX_SIDE, max(MIN_SIDE, round(value / GRID) * GRID))
+    """A picture side on stable-diffusion.cpp's 32-pixel grid (the nearest; halfway up, as the page's sizeAt
+    rounds: the size the page shows is the size made), within MIN_SIDE..MAX_SIDE."""
+    return min(MAX_SIDE, max(MIN_SIDE, math.floor(value / GRID + 0.5) * GRID))
 
 
 class QwenAdapter(ToolAdapter):

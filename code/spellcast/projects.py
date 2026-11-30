@@ -258,7 +258,7 @@ _RETIRED_RETOPO_SETTINGS: tuple[str, ...] = ("lato2_vertices", "triflow_faces")
 # Qwen-Image's numbers in images.settings, the same way. Keep in sync with adapters/qwen.py, which checks them again.
 IMAGES_NUMBERS: dict[str, tuple[bool, float, float, str]] = {
     "qwen_steps": (True, 1, 100, "Steps"),
-    "resolution": (False, 1, 2, "Resolution"),
+    "resolution": (False, 0.75, 2, "Resolution"),
 }
 # The built-in image generator's models (images.settings.qwen_model; adapters/qwen.py QWEN_MODELS checks it again),
 # the default first: Qwen-Image 2.1's two (install/models.py QWEN_MODELS) and FLUX.3 Image Klein.

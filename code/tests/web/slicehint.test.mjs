@@ -12,7 +12,15 @@ globalThis.localStorage = {
   getItem: (k) => { if (!storageWorks) throw new Error('blocked'); return saved.get(k) ?? null; },
   setItem: (k, v) => { if (!storageWorks) throw new Error('blocked'); saved.set(k, String(v)); },
 };
-globalThis.document ??= { createElement: () => ({}) };   // ui.js is loaded for its toast, which these tests replace
+// An element as far as the hint's words are made of them (its bold words); ui.js is loaded for its toast, which these
+// tests replace.
+globalThis.Node ??= class {};
+class FakeEl extends Node {
+  constructor(tag) { super(); this.tagName = tag.toUpperCase(); this.children = []; }
+  append(...nodes) { this.children.push(...nodes); }
+  get textContent() { return this.children.join(''); }
+}
+globalThis.document ??= { createElement: (tag) => new FakeEl(tag) };
 
 const {
   ATTENTION_MS, HINT_MS, HINT_TEXT, createSliceHint, hintWanted, renderWatch,
@@ -26,7 +34,7 @@ test('the words, and the times the artist asked for: 12 s on screen, the buttons
     'Does image contain multiple views/figures?',
     'If yes, slice it into separate views, above viewport.',
     '',
-    'Verify front is front, left is left, and no duplicates.',
+    'Confirm that front is front, left is left, and no duplicates.',
   ]);
   assert.equal(HINT_MS, 12000);
   assert.equal(ATTENTION_MS, 2000);
@@ -82,7 +90,11 @@ test('the hint shows for HINT_MS after a render, from its start at the next one;
     const hint = createSliceHint({ attention: () => { asked += 1; }, show });
     hint.rendered();
     assert.equal(shown.length, 1);
-    assert.deepEqual([shown[0].message, shown[0].kind, shown[0].timeout, shown[0].action.label], [HINT_TEXT, 'warn', 0, 'Got it'],
+    const words = shown[0].message;
+    assert.equal(words.map((w) => (typeof w === 'string' ? w : w.textContent)).join(''), HINT_TEXT);
+    assert.deepEqual(words.filter((w) => typeof w !== 'string').map((w) => [w.tagName, w.textContent]),
+      [['B', 'front'], ['B', 'left'], ['B', 'no duplicates']], 'the first "front", the first "left" and "no duplicates" in bold');
+    assert.deepEqual([shown[0].kind, shown[0].timeout, shown[0].action.label], ['warn', 0, 'Got it'],
       'a warning that stays until this module takes it away, with its own button');
     mock.timers.tick(ATTENTION_MS - 1);
     assert.equal(asked, 0);
