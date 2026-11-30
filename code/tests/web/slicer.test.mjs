@@ -24,7 +24,8 @@ class FakeEl extends FakeNode {
   addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
   append(...nodes) { this.children.push(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; }
-  animate() {}
+  animate(...frames) { (this.animated ||= []).push(frames); return { finished: Promise.resolve(), playState: 'finished' }; }
+  getBoundingClientRect() { return this.box || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
   click() { for (const fn of this.listeners.click || []) fn({}); }
   get textContent() { return this.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join(''); }
   get classList() {
@@ -320,7 +321,8 @@ test('the slicer\'s buttons are one row in the header it is given, while a pictu
   const [bar] = host.children;
   const [views, acts] = bar.children;
   assert.equal(acts.className, 'sl-acts', 'the buttons are one group: it goes under the views as a whole');
-  const [quad, row, toggle, bin, copy] = acts.children;
+  const [quad, row, toggle, bin, copy, ring] = acts.children;
+  assert.equal(ring.className, 'sl-ring', 'what swells around the cutting buttons when they ask for attention: no button');
   assert.deepEqual(views.children.map((b) => b.textContent), ['Front', 'Back', '← Left', 'Right →'], 'a sheet\'s reading order');
   assert.deepEqual([quad, row, toggle, bin, copy].map((b) => b.textContent), ['4 quadrants', '4 in a row', 'Slice into views', '', 'Copy'],
     'Copy is the last');
@@ -350,6 +352,45 @@ test('the slicer\'s buttons are one row in the header it is given, while a pictu
   slicer.picture(picture, 'images/0001.png');
   slicer.destroy();
   assert.deepEqual(host.children, [], 'gone with the slicer');
+});
+
+test('the three buttons that cut a picture ask for attention together, unless the artist is slicing; taking it up is told', async () => {
+  const host = new FakeEl('div');
+  let taken = 0;
+  const slicer = createSlicer('p_1', { toolbar: host, onSlice: () => { taken += 1; } });
+  await slicer.attention();
+  assert.deepEqual(host.children, [], 'no picture, no buttons: nothing to point at');
+  const picture = Object.assign(new FakeEl('img'), { complete: true, naturalWidth: SHEET.w, naturalHeight: SHEET.h });
+  slicer.picture(picture, 'images/0001.png');
+  const [, acts] = host.children[0].children;
+  const [quad, row, toggle, , , ring] = acts.children;
+  const box = (left, top, width, height) => ({ left, top, right: left + width, bottom: top + height, width, height });
+  Object.assign(acts, { box: box(400, 70, 600, 40) });
+  Object.assign(quad, { box: box(424, 77, 116, 32) });
+  Object.assign(row, { box: box(546, 77, 104, 32) });
+  Object.assign(toggle, { box: box(655, 77, 136, 32) });
+  const before = [quad, row, toggle].map((b) => (b.animated || []).length);
+  assert.equal(slicer.slicing(), false);
+  await slicer.attention();
+  // the ring lies around the three, a little outside them, in the row's own coordinates
+  assert.deepEqual([ring.style.left, ring.style.top, ring.style.width, ring.style.height], ['20px', '3px', '375px', '40px']);
+  assert.equal((ring.animated || []).length, 1, 'it swells');
+  assert.deepEqual([quad, row, toggle].map((b) => (b.animated || []).length - before.shift()), [1, 1, 1], 'and the three breathe with it');
+  // slicing is on: they are in use, nothing asks; and the workbench was told both ways it is taken up
+  toggle.click();
+  assert.deepEqual([slicer.slicing(), taken], [true, 1]);
+  const ringsBefore = ring.animated.length;
+  await slicer.attention();
+  assert.equal(ring.animated.length, ringsBefore);
+  toggle.click();
+  assert.deepEqual([slicer.slicing(), taken], [false, 1], 'ending it is not taking it up');
+  quad.click();
+  assert.deepEqual([slicer.slicing(), taken], [true, 2], 'a preset');
+  slicer.stop();
+  slicer.update({ busy: true });
+  await slicer.attention();
+  assert.equal(ring.animated.length, ringsBefore, 'a picture is being made: the buttons are not there');
+  slicer.destroy();
 });
 
 test('a slicer without a header to be in has its row over the picture', () => {

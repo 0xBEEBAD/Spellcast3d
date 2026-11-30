@@ -271,7 +271,13 @@
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; min-width: 0;
   animation: sc-fade 0.3s ease-out;
 }
-.sl-acts { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
+.sl-acts { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
+/* Around the three buttons that cut a picture, while they ask for attention (slicer.js attention: it is sized
+   then; anim.js nudge makes it swell). It takes no room in the row and no pointer. */
+.sl-ring {
+  position: absolute; border-radius: 12px; pointer-events: none; opacity: 0;
+  box-shadow: 0 0 0 2px rgba(139, 125, 255, 0.9), 0 0 18px rgba(139, 125, 255, 0.55);
+}
 /* A slicer without a header to be in: the row lies over the picture's top, on glass, the hints under it. */
 .sl > .sl-bar { position: absolute; top: 10px; left: 10px; right: 10px; }
 :where(.sl > .sl-bar) :is(.sl-toggle, .sl-preset, .sl-save, .sl-copy) { background: rgba(20, 23, 29, 0.78); backdrop-filter: blur(6px); }

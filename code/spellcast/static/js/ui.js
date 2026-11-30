@@ -5,19 +5,30 @@ import { icon } from './icons.js';
 
 const TOAST_ICON = { info: 'info', success: 'check', error: 'alert', warn: 'alert' };
 
-export function toast(message, kind = 'info', timeout = kind === 'error' ? 10000 : 4500) {
+/**
+ * A message over the workbench's bottom-left corner, gone after `timeout` ms (0: it stays until dismissed).
+ * `action` ({label, onclick}): a button of its own beside the words, in the place of the "x" - a hint that
+ * asks for an answer. -> {el, dismiss}.
+ */
+export function toast(message, kind = 'info', timeout = kind === 'error' ? 10000 : 4500, action = null) {
   const host = document.getElementById('toasts');
-  const el = h('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : 'status' },
+  const el = h('div', { class: `toast ${kind}${action ? ' asks' : ''}`, role: kind === 'error' ? 'alert' : 'status' },
     icon(TOAST_ICON[kind] || 'info'),
     h('div', { class: 'toast-text' }, message),
-    h('button', { class: 'icon-btn small', title: 'Dismiss', onclick: () => dismiss() }, icon('x')));
+    action
+      ? h('button', { type: 'button', class: 'btn small toast-action', onclick: () => { dismiss(); action.onclick?.(); } }, action.label)
+      : h('button', { class: 'icon-btn small', title: 'Dismiss', onclick: () => dismiss() }, icon('x')));
+  let gone = false;
   const dismiss = () => {
+    if (gone) return;
+    gone = true;
     el.classList.add('leaving');
     setTimeout(() => el.remove(), 200);
   };
   host.append(el);
   while (host.children.length > 5) host.firstChild.remove();
   if (timeout) setTimeout(dismiss, timeout);
+  return { el, dismiss };
 }
 
 export const toastError = (err) => toast(err?.message || String(err), 'error');

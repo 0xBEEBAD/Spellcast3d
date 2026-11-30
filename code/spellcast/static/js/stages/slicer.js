@@ -25,6 +25,7 @@ import { getProp, store } from '../store.js';
 import { queueViews, selectImage } from '../actions.js';
 import { attempt, dialogOpen } from '../ui.js';
 import { isNewest, isUndoKey, undoList, undoStamp } from '../undo.js';
+import { nudge } from '../shell/anim.js';
 import { closeMenuIn, menuOpen, popupMenu } from '../shell/popups.js';
 import { VIEW_ORDER, effectiveViews, viewsSignature } from './rules.js';
 
@@ -321,9 +322,10 @@ export function viewChip(views, src) {
  * (null: no picture), update({busy}) on every render, stop() to end slicing, destroy() when the workbench goes.
  * `toolbar`: an empty element above the picture (the workbench's header), the slicer's own: it holds the row
  * of buttons while a picture shows and none is being made, nothing otherwise. Without one the row lies over
- * the picture's top. `onSave` (-> true once saved): a "Save" button before "Copy".
+ * the picture's top. `onSave` (-> true once saved): a "Save" button before "Copy". `onSlice()`: the artist took
+ * up slicing ("Slice into views" or a preset).
  */
-export function createSlicer(propId, { toolbar = null, onSave = null } = {}) {
+export function createSlicer(propId, { toolbar = null, onSave = null, onSlice = null } = {}) {
   let img = null;           // the <img> the picture shows in
   let src = null;           // its path in the prop ("images/0003.png"), as images.views has it
   let natural = null;       // {w, h}: its size, once loaded
@@ -390,10 +392,11 @@ export function createSlicer(propId, { toolbar = null, onSave = null } = {}) {
   // The row of buttons, centred: the view the next drag draws (while slicing), then the presets, "Slice into
   // views", the bin of this picture's slices, Save and Copy. Where it is narrow the two groups go on a row each (the
   // views over the buttons), never one button alone on a second row.
-  const acts = h('div', { class: 'sl-acts' },
-    presetBtn('quad', '4 quadrants', 'Cut the picture into 2 × 2 views: front and back on top, ← left and right → under them'),
-    presetBtn('row', '4 in a row', 'Cut the picture into 4 views next to each other: front, back, ← left, right →'),
-    toggle, clear, save, copy);
+  const quad = presetBtn('quad', '4 quadrants', 'Cut the picture into 2 × 2 views: front and back on top, ← left and right → under them');
+  const row = presetBtn('row', '4 in a row', 'Cut the picture into 4 views next to each other: front, back, ← left, right →');
+  // Laid over the three buttons that cut a picture, when they ask for attention (attention(), anim.js nudge).
+  const ring = h('span', { class: 'sl-ring', 'aria-hidden': 'true' });
+  const acts = h('div', { class: 'sl-acts' }, quad, row, toggle, clear, save, copy, ring);
   const bar = h('div', { class: 'sl-bar' }, stack, acts);
   // The row is put into `toolbar` as a picture shows (paint); without one it is a part of the layer.
   const el = h('div', { class: 'sl', hidden: true }, svg, area, hints, !toolbar && bar);
@@ -451,6 +454,7 @@ export function createSlicer(propId, { toolbar = null, onSave = null } = {}) {
     drag = null;
     stopMove();
     paint();
+    if (on) onSlice?.();
   }
 
   function preset(kind) {
@@ -459,6 +463,7 @@ export function createSlicer(propId, { toolbar = null, onSave = null } = {}) {
     on = true;
     active = firstFree(views(), src);
     paint();
+    onSlice?.();
   }
 
   // ---- drawing a slice ------------------------------------------------------------------------------
@@ -744,6 +749,26 @@ export function createSlicer(propId, { toolbar = null, onSave = null } = {}) {
     /** Slicing ends (a tool over the picture was taken up: the presses are its now). */
     stop() {
       if (on) setOn(false);
+    },
+
+    /** Slicing is on. */
+    slicing: () => on,
+
+    /**
+     * "Here": the three buttons that cut a picture into its views ask for attention together (a ring around
+     * them, and they breathe with it: anim.js nudge) - while they show and the artist is not slicing already.
+     */
+    attention() {
+      if (on || busy || !img || (toolbar && !inToolbar)) return Promise.resolve();
+      const [first, last, box] = [quad, toggle, acts].map((e) => e.getBoundingClientRect());
+      const [left, top] = [Math.min(first.left, last.left), Math.min(first.top, last.top)];
+      Object.assign(ring.style, {
+        left: `${left - box.left - 4}px`,
+        top: `${top - box.top - 4}px`,
+        width: `${Math.max(first.right, last.right) - left + 8}px`,
+        height: `${Math.max(first.bottom, last.bottom) - top + 8}px`,
+      });
+      return Promise.all([nudge(quad), nudge(row), nudge(toggle, ring)]);
     },
 
     /** On every render: `busy` while a generation of the prop's pictures is queued or runs. */
