@@ -303,8 +303,8 @@ def test_the_request_maps_the_images_settings(tmp_path: Path) -> None:
     assert sized((832, 1216), 1.5) == (1248, 1824) and sized((1216, 832), 2) == (2432, 1664)
     assert all(side % qwen.GRID == 0 and side <= qwen.MAX_SIDE for shape in ((1024, 1024), (832, 1216), (1216, 832))
                for resolution in qwen.RESOLUTIONS for side in sized(shape, resolution))
-    assert defaults.get("resolution", 1) == 1 and list(qwen.RESOLUTIONS.values()) == ["0.77K", "1K", "1.5K", "2K"]
-    # 0.77K: halves of the grid go up, as the page rounds them (its sizeAt: what it shows is what is made)
+    assert defaults.get("resolution", 1) == 1 and list(qwen.RESOLUTIONS.values()) == ["0.7K", "1K", "1.5K", "2K"]
+    # 0.7K: halves of the grid go up, as the page rounds them (its sizeAt: what it shows is what is made)
     assert sized((1024, 1024), 0.75) == (768, 768) and sized((832, 1216), 0.75) == (640, 928)
     assert sized((1216, 832), 0.75) == (928, 640)
     for wrong in (3, 1.25, 0, "big"):

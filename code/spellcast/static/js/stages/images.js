@@ -90,7 +90,7 @@ const SHAPES = [
 ];
 // Qwen-Image's Resolution: the Shape's sides times this, on the engine's 32-pixel grid (adapters/qwen.py RESOLUTIONS).
 export const RESOLUTIONS = [
-  { value: 0.75, label: '0.77K' }, { value: 1, label: '1K' }, { value: 1.5, label: '1.5K' }, { value: 2, label: '2K' },
+  { value: 0.75, label: '0.7K' }, { value: 1, label: '1K' }, { value: 1.5, label: '1.5K' }, { value: 2, label: '2K' },
 ];
 /** The picture's size for the Shape `shape` ('1024x1024') at `resolution` -> [width, height]. */
 export const sizeAt = (shape, resolution) => shape.split('x').map((side) => Math.round((side * resolution) / 32) * 32);

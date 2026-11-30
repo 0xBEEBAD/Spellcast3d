@@ -326,7 +326,7 @@ test('a prop\'s workbench: Qwen-Image 2.1 has no "Avoid" and no guidance; Forge 
     [['Resolution', 2], ['Shape', 2], ['Variations', 2], ['Seed', 2]], 'each on one line, its control beside its name');
   const [resolution] = host.showing((e) => e.classList.contains('field') && labelOf(e) === 'Resolution');
   const sizes = resolution.byClass('seg-btn');
-  assert.deepEqual(sizes.map((b) => b.textContent), ['0.77K', '1K', '1.5K', '2K']);
+  assert.deepEqual(sizes.map((b) => b.textContent), ['0.7K', '1K', '1.5K', '2K']);
   assert.deepEqual(sizes.map((b) => b.title.split(':')[0]),
     ['768 × 768 pixels', '1024 × 1024 pixels', '1536 × 1536 pixels', '2048 × 2048 pixels'], 'each says the pixels it gives the Shape picked');
   assert.match(sizes[3].title, /4 times the pixels of 1K/);

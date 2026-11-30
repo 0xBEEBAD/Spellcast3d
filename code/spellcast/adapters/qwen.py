@@ -125,8 +125,8 @@ MAX_BATCH = 16
 MAX_SEED = 2 ** 32 - 1                         # the launcher's limit (Stable Diffusion's usual seed range)
 MIN_SIDE, MAX_SIDE, GRID = 256, 2432, 32       # stable-diffusion.cpp wants sides that divide by 32
 # The Images panel's Resolution: what the Shape's sides (1024 x 1024, 832 x 1216...) are multiplied by.
-# (0.77K: 768 px a side of the square; the 3D stage enlarges the picture to the size it reads, as any other)
-RESOLUTIONS = {0.75: "0.77K", 1.0: "1K", 1.5: "1.5K", 2.0: "2K"}
+# (0.7K: 768 px a side of the square; the 3D stage enlarges the picture to the size it reads, as any other)
+RESOLUTIONS = {0.75: "0.7K", 1.0: "1K", 1.5: "1.5K", 2.0: "2K"}
 SAMPLER = "euler"
 
 # The prompt of a prop that has example pictures and no words of its own.
