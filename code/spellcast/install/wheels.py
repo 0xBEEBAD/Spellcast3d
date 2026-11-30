@@ -104,6 +104,6 @@ def fetch(projects: Iterable[str], log: Log) -> None:
             log(f"{name} in {paths.shown(LINUX_DIR)} is not the expected file (its SHA-256 differs): it is "
                 f"downloaded again.")
             path.unlink()
-        log(f"Downloading {name} ({size / 1e6:.0f} MB) from GitHub ...")
+        log(f"Downloading {name} ({max(1, round(size / 1e6))} MB) from GitHub ...")
         path.parent.mkdir(parents=True, exist_ok=True)
         models.download_file(url(project), path, size, sha256, log)
