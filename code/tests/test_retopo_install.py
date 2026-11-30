@@ -846,6 +846,52 @@ def test_preflight_budgets_the_disk_a_shared_venv_gives_back(tmp_path: Path, mon
     assert r.blocked == {}                                                  # LATO.2 keeps ~7 GB less
 
 
+# ---- downloads with git ---------------------------------------------------------------------------------------
+
+def test_a_download_with_git_is_tried_again_and_its_failure_carries_gits_word(tmp_path: Path,
+                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """git cannot resume what it was receiving (TriFlow's parts are 130 MB from four repositories): one dropped
+    connection is not the artist's to start again for, and a failure that stays says what git said."""
+    from spellcast import certs
+
+    said: list[str] = []
+    out = Output(transient=False)
+    out.line = said.append                  # type: ignore[method-assign]
+    out.log_only = lambda text: None        # type: ignore[method-assign]
+    ctx = Ctx(out=out, dry_run=False, base_python=Path(sys.executable))
+    pauses: list[float] = []
+    monkeypatch.setattr(components.time, "sleep", pauses.append)
+    runs = tmp_path / "runs"
+    # a stand-in for git: fails as often as its argument says, with git's lines for a connection that dropped
+    program = ("import pathlib, sys\n"
+               f"runs = pathlib.Path({str(runs)!r})\n"
+               "before = len(runs.read_text()) if runs.exists() else 0\n"
+               "runs.write_text('x' * (before + 1))\n"
+               "if before < int(sys.argv[1]):\n"
+               "    print(sys.argv[2])\n"
+               "    print(\"fatal: clone of 'https://github.com/a/b.git' into submodule path 'b' failed\")\n"
+               "    raise SystemExit(128)")
+    dropped = "fatal: unable to access 'https://github.com/a/b.git/': Recv failure: Connection was reset"
+
+    def download(failures: int, word: str = dropped) -> None:
+        runs.unlink(missing_ok=True)
+        components.git_download(ctx, [sys.executable, "-c", program, str(failures), word], tmp_path, "the source of X")
+
+    download(2)
+    assert len(runs.read_text()) == 3 and pauses == list(components.GIT_PAUSES), "the third try got through"
+    assert sum("trying again" in line for line in said) == 2
+    with pytest.raises(InstallError) as failed:
+        download(9)
+    assert len(runs.read_text()) == components.GIT_ATTEMPTS == len(components.GIT_PAUSES) + 1
+    assert failed.value.reason == (f"Downloading the source of X with git failed ({dropped}). Check your internet "
+                                   f"connection and start again.")
+    # what trying again cannot change is said at once, in its own words
+    with pytest.raises(InstallError) as failed:
+        download(9, "fatal: unable to access 'https://github.com/a/b.git/': SSL certificate problem: self-signed "
+                    "certificate in certificate chain")
+    assert len(runs.read_text()) == 1 and failed.value.reason == certs.refused_words()
+
+
 # ---- TriFlow's nested submodules, byte-identical ------------------------------------------------------------
 
 def test_nested_submodules_are_checked_out_level_by_level(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

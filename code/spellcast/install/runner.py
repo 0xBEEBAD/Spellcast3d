@@ -196,6 +196,11 @@ class Ctx:
                 raise InstallError(certs.refused_words())
             raise InstallError(fail)
 
+    def said(self, *marks: str) -> str:
+        """The first of the last command's closing lines that begins with one of `marks` ("" when none does): a
+        program's own word for why it failed, which the lines after it only repeat."""
+        return next((line.strip() for line in self._tail if line.lstrip().startswith(marks)), "")
+
     def probe(self, argv: list[str], *, cwd: Path, env: dict[str, str]) -> bool:
         """True when the command exits 0. Output goes to the log only. Always False in dry-run."""
         if self.dry_run:

@@ -305,6 +305,35 @@ def _root_rel(path: Path) -> str:
         return str(path)
 
 
+# How often a download with git is tried before its failure is said, and the pauses between (seconds): git cannot
+# resume what it was receiving, so one dropped connection would otherwise cost the artist a start of their own.
+GIT_ATTEMPTS = 3
+GIT_PAUSES = (5, 20)
+GIT_SAID_MAX = 220
+
+
+def _git_failed(what: str, said: str = "") -> str:
+    why = f" ({said[:GIT_SAID_MAX]})" if said else ""
+    return f"Downloading {what} with git failed{why}. Check your internet connection and start again."
+
+
+def git_download(ctx: Ctx, argv: list[str], cwd: Path, what: str) -> None:
+    """Run a git command that downloads `what`, again after a failure (what it finished stays); the failure names
+    git's own word for it. A full disk or a refused certificate is said at once: trying again changes neither."""
+    fail = _git_failed(what)
+    for attempt in range(1, GIT_ATTEMPTS + 1):
+        try:
+            ctx.run(argv, cwd=cwd, env=ctx.env(None), fail=fail)
+            return
+        except InstallError as e:
+            if e.reason != fail:
+                raise
+            if attempt == GIT_ATTEMPTS:
+                raise InstallError(_git_failed(what, ctx.said("fatal:", "error:"))) from e
+            ctx.out.line(f"Downloading {what} did not get through; trying again ({attempt + 1} of {GIT_ATTEMPTS}) ...")
+            time.sleep(GIT_PAUSES[attempt - 1])
+
+
 def checkout_submodule(ctx: Ctx, submodule: Path, marker: str, title: str, git_config: tuple[str, ...] = ()) -> None:
     """Check out the git submodule `submodule` when `marker` is not in it (git_config: `git -c` settings for it)."""
     if (submodule / marker).exists():
@@ -320,10 +349,8 @@ def checkout_submodule(ctx: Ctx, submodule: Path, marker: str, title: str, git_c
     # Never --recursive: instant-meshes' nested nanogui/Eigen is not needed and breaks builds.
     # --depth 1: only the pinned commit, not the tool's whole history (60+ MB for Forge).
     config = [arg for setting in git_config for arg in ("-c", setting)]
-    ctx.run([git, *config, "-C", str(paths.ROOT), "submodule", "update", "--init", "--depth", "1", "--",
-             rel.as_posix()],
-            cwd=paths.ROOT, env=ctx.env(None),
-            fail=f"Downloading {rel} with git failed. Check your internet connection and start again.")
+    git_download(ctx, [git, *config, "-C", str(paths.ROOT), "submodule", "update", "--init", "--depth", "1", "--",
+                       rel.as_posix()], paths.ROOT, str(rel))
     if not ctx.dry_run and not (submodule / marker).exists():
         raise InstallError(incomplete)
 
@@ -1916,9 +1943,7 @@ class Triflow(_RetopoTool):
         if git is not None and (self.submodule / ".git").exists():
             ctx.step(f"Downloading the source of {self.title}'s parts", until=0.0)
             submodules.init_triflow(
-                git, lambda argv, cwd: ctx.run(argv, cwd=cwd, env=ctx.env(None),
-                                               fail=f"Downloading the source of {self.title} with git failed. Check "
-                                                    f"your internet connection and start again."),
+                git, lambda argv, cwd: git_download(ctx, argv, cwd, f"the source of {self.title}"),
                 everything=ctx.dry_run)
             if not ctx.dry_run:
                 self._check_untouched(ctx, git)
