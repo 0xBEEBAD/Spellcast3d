@@ -25,6 +25,7 @@ test('the words, and the times the artist asked for: 12 s on screen, the buttons
   assert.deepEqual(HINT_TEXT.split('\n'), [
     'Does image contain multiple views/figures?',
     'If yes, slice it into separate views, above viewport.',
+    '',
     'Verify front is front, left is left, and no duplicates.',
   ]);
   assert.equal(HINT_MS, 12000);

@@ -12,6 +12,7 @@ import { toast } from '../ui.js';
 const PREF_KEY = 'spellcast3d.sliceHint';
 export const HINT_TEXT = 'Does image contain multiple views/figures?\n'
   + 'If yes, slice it into separate views, above viewport.\n'
+  + '\n'                                                  // the check stands apart from the question
   + 'Verify front is front, left is left, and no duplicates.';
 export const HINT_MS = 12000;        // how long it stays
 export const ATTENTION_MS = 2000;    // after it shows: the slicer's buttons ask for attention
