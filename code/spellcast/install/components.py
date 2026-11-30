@@ -773,6 +773,11 @@ def pixal3d_calibration_file() -> Path:
     return paths.PIXAL3D_DIR / "calibration.json"
 
 
+def _kind(card: gpu.GpuInfo) -> tuple[str, float, int]:
+    """What two cards of one model share."""
+    return card.name, card.compute_cap, card.vram_total_mb
+
+
 def _uuid_key(text: object) -> str:
     """A card's UUID as a comparable key: nvidia-smi says GPU-xxxxxxxx-..., torch may say it without the prefix."""
     key = str(text or "").strip().lower()
@@ -799,16 +804,15 @@ def pixal3d_calibration_work(gpu_info: gpu.GpuInfo | None = None,
         return "it is calibrated once for this PC's graphics card"
     if not isinstance(record, dict) or record.get("version") != PIXAL3D_CALIBRATION:
         return "it is calibrated once more for this PC's graphics card (a new version of the calibration)"
-    # (a card with a UUID is the very card the tools are shown, gpu.tools_env: another card of this PC does not
-    # stand in for it; without one, any of the PC's cards may be the record's)
-    here = cards if cards is not None else ((info,) if info.uuid else (_cards() or (info,)))
-    uuids = {_uuid_key(c.uuid) for c in here if getattr(c, "uuid", "")}
-    names = {c.name for c in here}
+    here = cards if cards is not None else (_cards() or (info,))
     recorded = _uuid_key(record.get("card_uuid"))
-    if recorded and uuids:
-        changed = recorded not in uuids
+    if recorded and any(getattr(c, "uuid", "") for c in here):
+        # The record stands for the tools' card when it was made on that card, or on its twin in this PC (the same
+        # model measures the same); a card of another kind beside it does not stand in for it.
+        made_on = next((c for c in here if _uuid_key(getattr(c, "uuid", "")) == recorded), None)
+        changed = made_on is None or _kind(made_on) != _kind(info)
     else:
-        changed = record.get("card") not in names
+        changed = record.get("card") not in {c.name for c in here}
     if changed:
         return f"the graphics card changed ({record.get('card')} -> {info.name}): it is calibrated for the new one"
     pinned = pixal3d_sage_wheel_version()
@@ -1111,7 +1115,10 @@ class Pixal3D(Component):
 
     def missing_files(self) -> list[str]:
         """The AI models Pixal3D's install.py downloads and the app loads at start (offline)."""
-        m = PIXAL3D_MODELS
+        return self._missing_in(PIXAL3D_MODELS)
+
+    @staticmethod
+    def _missing_in(m: Path) -> list[str]:
         missing = [name for name, path in (
             ("DINOv3", m / "dinov3" / "model.safetensors"),
             ("RMBG-2.0", m / "RMBG-2.0" / "model.safetensors"),
@@ -1128,13 +1135,15 @@ class Pixal3D(Component):
         return models.pixal3d_link_work() or super().repair_work() or hi3d_work() or pixal3d_calibration_work()
 
     def download_hosts(self) -> set[str]:
-        """What install.py downloads from, while something of it is still to come: huggingface.co for the models of
-        _hf_repos; github.com for the rest (DINOv3, RMBG-2.0, NAF) and, for a venv that is not there yet, the big
-        wheels that are not kept in git."""
-        missing = set(self.missing_files())
+        """What install.py cannot do without, while something of it is still to come: huggingface.co for the models
+        of _hf_repos; github.com for NAF and, for a venv that is not there yet, the big wheels that are not kept in
+        git (DINOv3 and RMBG-2.0 have a second address elsewhere). The models are looked for where they will be
+        once the link to models/pixal3d is made: a link that is merely missing is no download."""
+        folder = PIXAL3D_MODELS if PIXAL3D_MODELS.is_dir() else paths.MODELS_PIXAL3D
+        missing = set(self._missing_in(folder))
         from_hf = {name for name, _repo, _files in _hf_repos()}
         fresh = not paths.venv_python(self.id).exists()
-        return ({"huggingface.co"} if missing & from_hf else set()) | ({"github.com"} if fresh or missing - from_hf
+        return ({"huggingface.co"} if missing & from_hf else set()) | ({"github.com"} if fresh or "NAF" in missing
                                                                       else set())
 
     def models_present_gb(self) -> float:
@@ -1701,8 +1710,7 @@ class _RetopoTool(_PinnedModels):
         missing = [_root_rel(p) for p in lacking]
         if missing and not ctx.dry_run:
             are = "is" if len(missing) == 1 else "are"
-            if all(p.parent == PIXAL3D_WHL for p in lacking) and (paths.PIXAL3D_DIR / "install.py").is_file():
-                # the checkout is there, so these are the big wheels Pixal3D's own installation downloads into it
+            if set(lacking) <= {prebuilt.file(project) for project in prebuilt.PIXAL3D_DOWNLOADS}:
                 raise InstallError(f"{', '.join(missing)} {are} missing: Pixal3D's installation downloads "
                                    f"{'it' if len(missing) == 1 else 'them'}, and it has not finished. {self.title} "
                                    f"is installed at the start after Pixal3D's.")

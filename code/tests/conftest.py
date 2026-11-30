@@ -69,3 +69,12 @@ def _no_downloads(monkeypatch: pytest.MonkeyPatch) -> None:
         real(url, *args, **kwargs)      # type: ignore[arg-type]
 
     monkeypatch.setattr(models, "download_file", local_only)
+
+
+@pytest.fixture(autouse=True)
+def _own_card_choice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Which of the PC's cards the tools use is decided once a process (gpu._decided): each test decides for the
+    cards of its own."""
+    from spellcast import gpu
+
+    monkeypatch.setattr(gpu, "_decided", None)

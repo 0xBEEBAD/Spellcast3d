@@ -130,14 +130,12 @@ class Ctx:
     # --verbose, SPELLCAST_VERBOSE_INSTALL=1); without it those are logged, counted and said as one transient line.
     verbose: bool = False
     _satisfied: int = field(default=0, init=False, repr=False)
-    # The last lines of the running command's output (to tell a full disk from a network failure).
+    # The last lines of the running command's output (to tell a full disk, or a refused certificate, from a
+    # network failure: what a command ends on is why it failed, a line far above may be long overcome).
     _tail: collections.deque[str] = field(default_factory=lambda: collections.deque(maxlen=50), init=False,
                                           repr=False)
     # Output texts a note is printed after (see run()), and whether the running command printed them.
     _seen: dict[str, bool] = field(default_factory=dict, init=False, repr=False)
-    # Whether the running command told of a refused certificate (anywhere in its output: a tool's installer tries
-    # its other download addresses for a long while after the line).
-    _refused: bool = field(default=False, init=False, repr=False)
     # run(on_line=...): told every complete line of the running command (the calibration's progress lines).
     _on_line: Callable[[str], None] | None = field(default=None, init=False, repr=False)
 
@@ -176,7 +174,6 @@ class Ctx:
         self.out.line(f"> {cmdline}")
         self.out.log_only(f"  (working folder: {cwd})")
         self._tail.clear()
-        self._refused = False
         self._seen = {text: False for text, _note in notes}
         self._on_line = on_line
         self._satisfied = 0
@@ -194,8 +191,9 @@ class Ctx:
             self.out.line(f"The command above failed with exit code {code}.")
             if any(_DISK_FULL.search(line) for line in self._tail):
                 raise InstallError(disk_full_reason())
-            if self._refused:       # not "a download was interrupted, start again": starting again changes nothing
-                raise InstallError(certs.REFUSED_WORDS)
+            if any(certs.refused(line) for line in self._tail):
+                # not "a download was interrupted, start again": starting again changes nothing
+                raise InstallError(certs.refused_words())
             raise InstallError(fail)
 
     def probe(self, argv: list[str], *, cwd: Path, env: dict[str, str]) -> bool:
@@ -281,7 +279,6 @@ class Ctx:
         if m is None:
             self.out.line(text.rstrip())
             self._tail.append(text)
-            self._refused = self._refused or certs.refused(text)
             self.progress.note(text)
             for wanted in self._seen:
                 self._seen[wanted] = self._seen[wanted] or wanted in text

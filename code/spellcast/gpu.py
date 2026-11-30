@@ -22,7 +22,6 @@ Facts this module encodes (verified while designing Spellcast3D):
 
 from __future__ import annotations
 
-import functools
 import os
 import shutil
 import subprocess
@@ -34,6 +33,11 @@ LATO2_MIN_CC = 6.1
 TRIFLOW_MIN_CC = 6.1
 QWEN_MIN_CC = 6.1
 MIN_DRIVER = 570.0
+MIN_CC = min(PIXAL3D_MIN_CC, LATO2_MIN_CC, TRIFLOW_MIN_CC, QWEN_MIN_CC)     # below it no tool runs
+# What an "8 GB" card reports: Spellcast3D is made for that much video memory and more.
+MADE_FOR_VRAM_MB = 7900
+# Below this compute capability (GTX 10xx) every stage computes in fp32, several times slower than on any RTX.
+RTX_FROM_CC = 7.0
 
 
 @dataclass
@@ -110,46 +114,78 @@ def query_gpus(timeout: float = 10.0) -> list[GpuInfo]:
 AUTO = "auto"
 
 
+def own_devices() -> str:
+    """The artist's own CUDA_VISIBLE_DEVICES ("" without one): it decides, and the tools get it as it is."""
+    return os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+
+
 def wanted_card() -> str:
-    """Which of a PC's cards the artist asks for: the one a CUDA_VISIBLE_DEVICES of their own names (an nvidia-smi
-    number or a card's UUID; the tools get that variable as it is), else spellcast3d-config.ini's graphics_card
-    (AUTO or a number)."""
-    own = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
-    if own and "," not in own:
-        return own
+    """Which of a PC's cards the artist asks for: the first their own CUDA_VISIBLE_DEVICES names (the tools'
+    cuda:0; an nvidia-smi number or a card's UUID), else spellcast3d-config.ini's graphics_card (AUTO or a number)."""
+    own = own_devices()
+    if own:
+        return own.split(",")[0].strip()
     from . import config    # (it imports the installer's model lists: only when a card is asked for)
 
     return config.graphics_card()
 
 
+def _rank(card: GpuInfo) -> tuple[bool, bool, bool, int, float]:
+    """AUTO's order among a PC's cards, the best last: one the tools support at all; one with the video memory
+    Spellcast3D is made for; an RTX before a GTX 10xx; then the most video memory, then the newer card."""
+    return (card.compute_cap >= MIN_CC, card.vram_total_mb >= MADE_FOR_VRAM_MB, card.compute_cap >= RTX_FROM_CC,
+            card.vram_total_mb, card.compute_cap)
+
+
 def pick(gpus: list[GpuInfo], wanted: str = AUTO) -> GpuInfo | None:
-    """The card the tools use among a PC's: the one `wanted` names (nvidia-smi's number, or a UUID) when it is
-    there, else the one with the most video memory - the first of equals, so a PC with one card, or with twins,
-    keeps card 0."""
+    """The card the tools use among a PC's: the one `wanted` names (nvidia-smi's number, or a UUID as CUDA takes
+    it: any case, or its beginning) when it is there, else the best by _rank - the first of equals, so a PC with one
+    card, or with twins, keeps card 0."""
+    asked = wanted.strip().lower()
     for card in gpus:
-        if wanted in (str(card.index), card.uuid):
+        if asked == str(card.index) or (asked.startswith("gpu-") and card.uuid.lower().startswith(asked)):
             return card
-    return max(gpus, key=lambda card: card.vram_total_mb, default=None)
+    return max(gpus, key=_rank, default=None)
+
+
+# The card picked for this process, once nvidia-smi has answered: (what tells it among the PC's cards, whether the PC
+# has several). Decided ONCE and kept: the card a tool was started on, the page's card, the adapters' and the
+# installer's memory rules must be one card, whatever the config file says later (the page then asks for a new
+# start: server.ConfigWatch).
+_decided: tuple[str, bool] | None = None
+
+
+def _identity(card: GpuInfo) -> str:
+    return card.uuid or f"#{card.index}"
+
+
+def _decide(gpus: list[GpuInfo]) -> tuple[str, bool] | None:
+    global _decided
+    if _decided is None and gpus:
+        card = pick(gpus, wanted_card())
+        assert card is not None
+        _decided = (_identity(card), len(gpus) > 1)
+    return _decided
 
 
 def primary_gpu() -> GpuInfo | None:
-    """The GPU the tools use (pick; tools_env shows them that card alone)."""
-    return pick(query_gpus(), wanted_card())
-
-
-@functools.cache
-def tools_env() -> dict[str, str]:
-    """What tells a tool's process which card to use, for its environment (asked once a process): nothing on a PC
-    with one card. With several, CUDA is shown the picked card alone, by its UUID - CUDA numbers cards by speed,
-    nvidia-smi by slot, so a number would not do. An artist's own CUDA_VISIBLE_DEVICES stands, read in nvidia-smi's
-    order."""
-    if os.environ.get("CUDA_VISIBLE_DEVICES", "").strip():
-        return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
+    """The GPU the tools use, as it is now (its free memory): the process's one picked card (tools_env shows the
+    tools that card alone). None: no card answers, or the picked one is gone."""
     gpus = query_gpus()
-    card = pick(gpus, wanted_card())
-    if len(gpus) < 2 or card is None or not card.uuid:
+    decided = _decide(gpus)
+    return next((card for card in gpus if decided is not None and _identity(card) == decided[0]), None)
+
+
+def tools_env() -> dict[str, str]:
+    """What tells a tool's process which card to use, for its environment: nothing on a PC with one card. With
+    several, CUDA is shown the picked card alone, by its UUID - CUDA numbers cards by speed, nvidia-smi by slot, so
+    a number would not do. An artist's own CUDA_VISIBLE_DEVICES stands, read in nvidia-smi's order."""
+    if own_devices():
+        return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
+    decided = _decided or _decide(query_gpus())
+    if decided is None or not decided[1] or decided[0].startswith("#"):
         return {}
-    return {"CUDA_VISIBLE_DEVICES": card.uuid}
+    return {"CUDA_VISIBLE_DEVICES": decided[0]}
 
 
 def pixal3d_supported(gpu: GpuInfo | None) -> tuple[bool, str]:

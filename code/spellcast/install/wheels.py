@@ -33,6 +33,9 @@ WINDOWS_FILES: dict[str, Path] = {
     "pyfqmr_triflow": paths.WHL / "pyfqmr_triflow-0.5.0+triflow-cp311-cp311-win_amd64.whl",
     "xatlas": paths.WHL / "xatlas-0.0.11+spellcast3d.2-cp311-cp311-win_amd64.whl",
 }
+# Of WINDOWS_FILES, what is not a file of the fork's checkout: too big for git, Pixal3D's own installer downloads
+# it into code/pixal3d/whl, so it is there once Pixal3D is installed.
+PIXAL3D_DOWNLOADS: tuple[str, ...] = ("flash_attn",)
 # Linux: the release the wheels are assets of, where they are kept once downloaded, and their pins
 # ({project: {"file", "bytes", "sha256"}}).
 LINUX_RELEASE = Release("IgorAherne/Pixal3D", "wheels")

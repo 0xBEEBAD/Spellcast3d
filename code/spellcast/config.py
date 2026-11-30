@@ -13,8 +13,8 @@
                              the configured one when it is in the models folder, else the biggest bigger one there,
                              else the configured one is downloaded.
     [graphics card]
-    graphics_card = auto     which NVIDIA card the tools use on a PC with several (gpu.pick): auto, the one with the
-                             most video memory, or the number nvidia-smi gives a card. A mistake means auto.
+    graphics_card = auto     which NVIDIA card the tools use on a PC with several (gpu.pick): auto, the best one for
+                             Spellcast3D, or the number nvidia-smi gives a card. A mistake means auto.
     [profiling]              for developers (PROFILING_KEYS, profiling()): on | off switches that measure Qwen-Image
     use_python_profiler      2.1's picture requests (spellcast/profiling/; reports in code\\logs\\profiling). One on
     use_torch_profiler       when Qwen-Image STARTS makes adapters/qwen.py start it through profiling/qwen_profiled.py
@@ -351,16 +351,16 @@ def parse(text: str, name: str = CONFIG_FILE.name, stamp: tuple[int, int] | None
                             f"used.")
     graphics_card = GRAPHICS_CARD_AUTO
     if len(where.get("graphics_card", [])) > 1:
-        problems.append(f"{at('graphics_card')}: more than one graphics_card line is switched on, so the card with "
-                        f"the most video memory is used. Keep one, and put a ; in front of the others.")
+        problems.append(f"{at('graphics_card')}: more than one graphics_card line is switched on, so the card is "
+                        f"picked automatically. Keep one, and put a ; in front of the others.")
     elif "graphics_card" in values:
         given = _plain(values["graphics_card"]).lower()
         if given == GRAPHICS_CARD_AUTO or given.isdigit():
             graphics_card = given
         else:
             problems.append(f'{at("graphics_card")}: "{_plain(values["graphics_card"])}" is neither auto nor a '
-                            f"card's number (0, 1, ... as the command nvidia-smi lists them), so the card with the "
-                            f"most video memory is used.")
+                            f"card's number (0, 1, ... as the command nvidia-smi lists them), so the card is "
+                            f"picked automatically.")
     # The developers' switches: a mistake leaves that profiler off and is said, never fatal (no picture waits on it).
     profiling: list[str] = []
     for key in PROFILING_KEYS:
