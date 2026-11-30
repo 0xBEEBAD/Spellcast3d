@@ -334,3 +334,36 @@ def test_the_zip_keeps_what_is_hidden_hidden(tmp_path: Path) -> None:
     assert attributes[".git/refs/tags/"] == pr.ZIP_FOLDER and attributes["models/checkpoints/"] == pr.ZIP_FOLDER
     assert not attributes[".git/HEAD"] & pr.ZIP_HIDDEN and not attributes["code/a.py"] & pr.ZIP_HIDDEN
     assert "code/" not in attributes and "HOW TO USE - INSTRUCTIONS.txt" in attributes
+
+
+def test_a_linux_zip_carries_unix_modes_and_no_hidden_flag(tmp_path: Path) -> None:
+    """unzip restores a file's mode from the entry only when the entry says a Unix system made it: the start script
+    must come out as a program, whatever system built the zip."""
+    pr = _prepare_release()
+    src = tmp_path / "src"
+    _write(src, {".git/HEAD": "ref: refs/heads/main\n", "run-browser/run-spellcast3d.sh": "#!/usr/bin/env bash\n",
+                 "tools/environment.sh": "# sourced\n", "code/forge/webui.sh": "#!/bin/bash\n", "code/a.py": "a\n"})
+    (src / ".git/refs/tags").mkdir(parents=True)
+    layout.hide(src / ".git")
+    pr.make_zip(src, tmp_path / "linux.zip", programs={"run-browser/run-spellcast3d.sh", "code/forge/webui.sh"})
+    with zipfile.ZipFile(tmp_path / "linux.zip") as z:
+        entries = {info.filename.removeprefix("spellcast3d/"): info for info in z.infolist()}
+    assert all(info.create_system == 3 for info in entries.values())
+    modes = {name: info.external_attr >> 16 for name, info in entries.items()}
+    assert modes["run-browser/run-spellcast3d.sh"] == 0o100755 and modes["code/forge/webui.sh"] == 0o100755
+    assert modes["tools/environment.sh"] == 0o100644 and modes["code/a.py"] == 0o100644 == modes[".git/HEAD"]
+    assert modes[".git/refs/tags/"] == 0o040755
+    assert not any(info.external_attr & pr.ZIP_HIDDEN for info in entries.values())
+
+
+def test_each_systems_release_must_have_its_own_scripts() -> None:
+    pr = _prepare_release()
+    assert set(pr.SYSTEM_MUST_HAVE) == set(layout.SYSTEMS) == set(pr.AUTOCRLF)
+    for system in layout.SYSTEMS:
+        needed = (*pr.RELEASE_MUST_HAVE, *pr.SYSTEM_MUST_HAVE[system])
+        assert not any(pr.left_out(path, system) for path in needed), system
+        assert set(layout.SCRIPTS[system]) <= set(needed)
+    assert "tools/python/python.exe" in pr.SYSTEM_MUST_HAVE["windows"]
+    assert not any(path.startswith(("tools/python", "tools/git")) for path in pr.SYSTEM_MUST_HAVE["linux"])
+    assert pr.staging_of("windows") == pr.STAGING and pr.staging_of("linux").name == "spellcast3d-linux"
+    assert pr.staging_of("linux", Path("x/out")) == Path("x/out-linux")

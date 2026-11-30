@@ -100,11 +100,12 @@
 	-  NVIDIA's own driver, 570 or newer (the command  nvidia-smi  must work)
 	-  git, curl and a C compiler         (Ubuntu / Debian:  sudo apt install git curl build-essential)
 
-	There is no zip for Linux. Get the folder with git, into a place without spaces in its path:
+	Unzip the Linux zip (spellcast3d-<version>-linux.zip) into a short place, for example your
+	home folder: it holds one folder, spellcast3d. Open a terminal in that folder and start it:
 
-		git clone https://github.com/IgorAherne/Spellcast3d.git spellcast3d
-		cd spellcast3d
 		./run-browser/run-spellcast3d.sh
+
+	(If the terminal answers "Permission denied":   bash run-browser/run-spellcast3d.sh )
 
 	The first start downloads Spellcast3D's own Python (31 MB) into the folder, then goes on as
 	described above: the calibration notice, the page at http://127.0.0.1:7770, the AI tools

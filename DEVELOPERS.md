@@ -51,8 +51,8 @@ as a pinned zip (`code/spellcast/install/sdcpp.py`) and called in-process by
 
 ## Linux
 
-Artists on Linux use a git clone instead of a zip (see [README.md](README.md)). The code is the same; what
-differs:
+Artists on Linux unpack `spellcast3d-<version>-linux.zip` (see [README.md](README.md)); a plain git clone
+runs the same way. The code is the same; what differs:
 
 - **Start**: `run-browser/run-spellcast3d.sh` and `tools/update.sh`. `tools/environment.sh` downloads a
   pinned standalone Python 3.11 into `tools/python`; git is the system's. There is no `fetch-tools` step,
@@ -154,8 +154,13 @@ identical, or look the same where a change is allowed to alter rounding.
    `release\staging\spellcast3d\` (keeping `.git`, so users can update with `tools\update.bat`), fetches
    the tools at their pinned commits, adds `tools\python` and `tools\git`, and writes
    `release\spellcast3d-<version>-windows.zip`, which holds everything in one folder, `spellcast3d`.
-4. Test the zip: unzip it into `C:\` on a clean machine (it becomes `C:\spellcast3d`) and run it.
-5. On GitHub: draft a release, upload the zip as an asset. Never commit the zip.
+   Then the same for Linux: `release\staging\spellcast3d-linux\` and `spellcast3d-<version>-linux.zip`,
+   with LF text files, the scripts marked as programs, and no `tools\python` or `tools\git` (its first start
+   downloads its Python; git is the system's). `--system windows` or `--system linux` builds one of the two.
+   Each zip shows only its own system's scripts (`layout.SCRIPTS`).
+4. Test the zips: unzip Windows' into `C:\` on a clean machine (it becomes `C:\spellcast3d`) and run it;
+   unzip Linux' on a Linux machine and run `./run-browser/run-spellcast3d.sh`.
+5. On GitHub: draft a release, upload both zips as assets. Never commit a zip.
 
 Never amend or force-push a released commit: users update from it.
 

@@ -1,5 +1,7 @@
 # Spellcast3D
 
+**[Windows Installer (Zip)](https://github.com/IgorAherne/spellcast3d/releases/latest)** &nbsp;|&nbsp; **[Linux Installer (Zip)](https://github.com/IgorAherne/spellcast3d/releases/latest)**
+
 A free, open-source app specifically designed to <b>efficiently</b> make many game-ready 3D assets.</br>
 Runs **on your own PC**, in a browser. You need 8GB vram NVIDIA gpu and 16GB ram.
 
@@ -54,13 +56,11 @@ The AI tools then install in the background (30 to 90 minutes, mostly downloads)
 The same cards and the same stages. You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04,
 Debian 12, Fedora 36, or later), NVIDIA's own driver 570 or newer, `git`, `curl` and a C compiler
 (Ubuntu / Debian: `sudo apt install git curl build-essential`).</br>
-There is no zip: get the folder with git, into a place without spaces in its path, and start it.
 
-```bash
-git clone https://github.com/IgorAherne/spellcast3d.git
-cd spellcast3d
-./run-browser/run-spellcast3d.sh
-```
+1. Download `spellcast3d-<version>-linux.zip` from the
+   [Releases page](https://github.com/IgorAherne/spellcast3d/releases)
+2. Unzip it into a short place, for example your home folder: the zip holds one folder, `spellcast3d`.
+3. In a terminal, in that folder: `./run-browser/run-spellcast3d.sh`
 
 The first start downloads Spellcast3D's own Python into the folder and then goes on as on Windows.</br>
 Nothing else is installed into your system. Update with `tools/update.sh`.

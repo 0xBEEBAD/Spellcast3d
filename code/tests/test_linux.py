@@ -462,11 +462,28 @@ def test_the_linux_scripts_are_unix_text_and_git_marks_those_to_run_as_programs(
     assert modes == {name: "100644" if name == "tools/environment.sh" else "100755" for name in SCRIPTS}
 
 
-def test_a_windows_release_folder_leaves_the_linux_scripts_out() -> None:
+def test_a_release_folder_shows_its_own_systems_scripts_alone() -> None:
     from spellcast.install import layout
 
-    assert set(SCRIPTS) <= set(layout.LEAVES_OUT) and all(layout.left_out(name) for name in SCRIPTS)
-    assert not layout.left_out("tools/update.bat") and not layout.left_out("run-browser/run-spellcast3d.bat")
+    linux = [name for name in SCRIPTS if name.startswith(("run-browser/", "tools/"))]
+    windows = [name[:-3] + ".bat" for name in linux]
+    assert sorted(layout.SCRIPTS["linux"]) == sorted(linux) and sorted(layout.SCRIPTS["windows"]) == sorted(windows)
+    for name in linux:
+        assert layout.left_out(name, "windows") and not layout.left_out(name, "linux")
+    for name in windows:
+        assert layout.left_out(name, "linux") and not layout.left_out(name, "windows")
+        assert (ROOT / name).is_file(), f"{name}: each of Linux' scripts is the twin of one of Windows'"
+    for system in layout.SYSTEMS:
+        assert layout.left_out("code/tests/test_core.py", system) and layout.left_out("README.md", system)
+        assert layout.sparse_patterns_for(system)[0] == "/*"
+    # this system's, which tidy() keeps a release copy at
+    assert layout.LEAVES_OUT == layout.leaves_out(layout.HERE) and layout.HERE == ("windows" if os.name == "nt" else "linux")
+    # Windows' patterns exactly as every installed copy has them: a change would re-set each copy's sparse checkout
+    assert layout.sparse_patterns_for("windows") == (
+        "/*", "!/code/tests/", "!/.gitattributes", "!/.gitignore", "!/.gitmodules", "!/DEVELOPERS.md", "!/LICENSE",
+        "!/README.md", "!/prepare_release.py", "!/spellcast_yt_video_demo_banner.jpg",
+        "!/spellcast3d-stage-by-stage.gif", "!/run-browser/run-spellcast3d.sh", "!/tools/environment.sh",
+        "!/tools/spellcast-internal.sh", "!/tools/update.sh")
 
 
 def test_the_environment_script_pins_the_python_it_downloads_and_puts_it_where_the_hub_looks() -> None:
