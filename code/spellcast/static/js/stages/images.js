@@ -40,6 +40,7 @@ import { toastSaved } from './preview.js';
 import { libraryPanel, promptBar } from './promptlib.js';
 import { groupPropFiles, severalProps } from './propfiles.js';
 import { viewsSignature, warmAsk } from './rules.js';
+import { createSliceHint, renderWatch } from './slicehint.js';
 import { VIEWS, createSlicer, importSides, viewChip } from './slicer.js';
 import { createTileRow } from './tilerow.js';
 
@@ -775,7 +776,10 @@ function buildBench(prop) {
     const [width, height] = sizeAt(`${now.width || 1024}x${now.height || 1024}`, factor);
     return { width, height, tileable: tilingOn() };
   }
-  const slicer = createSlicer(id, { toolbar: slicerTools, onSave: saveShown });
+  const slicer = createSlicer(id, { toolbar: slicerTools, onSave: saveShown, onSlice: () => sliceHint.hide() });
+  // After each render: "several views? slice them", pointing at the slicer's buttons (slicehint.js).
+  const sliceHint = createSliceHint({ attention: () => slicer.attention() });
+  const rendered = renderWatch();
 
   /** "Save": the picture the viewport shows, with the marks painted on it, into the prop's export folder. */
   async function saveShown() {
@@ -1487,13 +1491,14 @@ function buildBench(prop) {
       chip.classList.toggle('on', !terms.hidden);
     });
     const size = quality ? `. Model size ${quality} (spellcast3d-config.ini; a bigger size already in the models folder is used instead)` : '';
-    toolRow.replaceChildren(h('span', { class: 'field-label' }, 'Model'),
+    // (a model without a licence chip: nothing in its place - a browser writes a null child as the word "null")
+    toolRow.replaceChildren(...[h('span', { class: 'field-label' }, 'Model'),
       h('span', {
         class: 'sv-tool-name',
         title: licensed === 'flux3' ? `Black Forest Labs’ model, drawn by Spellcast3D’s built-in engine${size}.`
           : `Built into Spellcast3D${size}.`,
       }, licensed === 'flux3' ? 'FLUX.3 Image Klein' : toolName(backend)),
-      chip);
+      chip].filter(Boolean));
   }
 
   // More
@@ -1864,7 +1869,10 @@ function buildBench(prop) {
       renderExample(p);
       busy.sync(p);
       renderLive();
-      slicer.update({ busy: !!jobFor('images', id) });
+      const rendering = !!jobFor('images', id);
+      slicer.update({ busy: rendering });
+      if (rendering) sliceHint.hide();   // (the next render's picture brings it again)
+      if (rendered(rendering, p.images) && !slicer.slicing()) sliceHint.rendered();
       syncFoot();
       renderModels();
     },
@@ -1891,6 +1899,7 @@ function buildBench(prop) {
       library.destroy();
       importPanel.destroy();
       slicer.destroy();
+      sliceHint.hide();
     },
   };
   setMode(mode);

@@ -610,6 +610,7 @@ test('FLUX.3 Image Klein, the third model: disabled until the engine draws it, t
   turbo.click();
   assert.equal(tool().byClass('sv-tool-name')[0].textContent, 'Qwen-Image 2.1');
   assert.equal(tool().byClass('chip').length, 0, 'no licence chip beside Qwen-Image');
+  assert.ok(tool().children.every((c) => c instanceof FakeEl), 'nor an empty place for one: a browser writes it as the word "null"');
   assert.deepEqual(switches(), ['Faster image generation', 'Transparent background', 'Tileable']);
   IMAGES.unmount();
   await new Promise((resolve) => realTimeout(resolve, 600));     // the settings' own save (0.5 s) goes out
@@ -1078,6 +1079,66 @@ test('a tile of the row takes the click as a whole - the picture and the margin 
   IMAGES.update(ctx);
   assert.equal(host.byClass('sv-cand').length, 1);
   IMAGES.unmount();
+});
+
+test('after a render of the prop on screen the hint asks about several views, once a render, until "Got it"', async () => {
+  const ctx = { selectedId: 'p_1', select() {}, goto() {} };
+  const pic = (n) => `images/000${n}.png`;
+  const prop = (n) => ({
+    id: 'p_1', name: 'Barrel', thumbs: {},
+    images: { chosen: pic(n), candidates: Array.from({ length: n }, (_, i) => pic(i + 1)), views: [], settings: { prompt: 'a barrel' } },
+  });
+  const drawing = hubJob({
+    id: 'j1', stage: 'images', tool: 'qwen', status: 'running', prop_ids: ['p_1'], current_prop: 'p_1',
+    progress: { done: 0, total: 1, fraction: 0.4, message: 'Drawing' },
+  });
+  const { HINT_TEXT } = await load('stages/slicehint.js');
+  const kept = new Map();
+  globalThis.localStorage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k) };
+  const { setTimeout: realTimeout } = globalThis;
+  await withWindows(async ({ toasts }) => {
+    FakeEl.prototype.remove = function remove() { toasts.children = toasts.children.filter((c) => c !== this); };
+    reset(status('qwen'));
+    store.project.props = [prop(1)];
+    const host = new FakeEl('div');
+    IMAGES.mount(host, ctx);
+    const hints = () => toasts.children.filter((t) => t.textContent.includes('multiple views') && !t.classList.contains('leaving'));
+    const render = (n) => {
+      store.jobs = [drawing];
+      IMAGES.update(ctx);
+      const while_ = hints().length;
+      store.jobs = [];
+      store.project.props = [prop(n)];     // the project read again after the job
+      IMAGES.update(ctx);
+      return while_;
+    };
+    assert.equal(hints().length, 0);
+    store.project.props = [prop(2)];
+    IMAGES.update(ctx);
+    assert.equal(hints().length, 0, 'a picture that was imported: no render');
+    render(3);
+    assert.deepEqual(hints().map((t) => t.textContent), [`${HINT_TEXT}Got it`]);
+    assert.ok(hints()[0].classList.contains('warn'));
+    assert.equal(render(4), 0, 'the next render begins: the hint goes');
+    assert.equal(hints().length, 1, '... and its picture brings it again');
+    // slicing: taken up while it shows, it goes; a render while slicing brings none
+    const [toggle] = host.byClass('sl-toggle');
+    toggle.click();
+    assert.equal(hints().length, 0, '"Slice into views" pressed: the artist is doing it');
+    render(5);
+    assert.equal(hints().length, 0, 'a render while slicing');
+    toggle.click();
+    render(6);
+    hints()[0].byClass('toast-action')[0].click();
+    assert.equal(hints().length, 0);
+    assert.equal(kept.get('spellcast3d.sliceHint'), 'off', 'kept in this browser: for every project and prop');
+    render(7);
+    assert.equal(hints().length, 0, 'gone for good');
+    IMAGES.unmount();
+    await new Promise((resolve) => realTimeout(resolve, 300));    // the messages that left are taken out (0.2 s)
+    delete FakeEl.prototype.remove;
+  });
+  delete globalThis.localStorage;
 });
 
 /**
