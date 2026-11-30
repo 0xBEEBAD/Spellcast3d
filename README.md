@@ -22,6 +22,8 @@ So - the more 3D assets you create at once, the more time you save.
 
 ![4 assets made one at a time load a neural net 12 times; stage by stage, only 3 times](spellcast3d-stage-by-stage.gif)
 
+<br>
+
 | Stage | What it does | Tool |
 |---|---|---|
 | Images | render or import images or character sheets</br>create tileable textures | Qwen-Image 2.1 Turbo (built in)</br>FLUX.3 Klein / Forge Neo (optional) |
