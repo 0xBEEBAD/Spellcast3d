@@ -1763,6 +1763,10 @@ def stage_committed(staging: Path, allow_unpushed: bool, system: str = "windows"
         what="Leaving the tests and the developers' files out (git sparse-checkout)")
     if system == "windows":
         layout.hide(staging / ".git")   # as Git for Windows does itself, unless the developer's own config says no
+    else:
+        # A clone made on Windows notes that file names ignore case there; on the release's own system they do not.
+        for repo in ("", *pinned, *(p for p in TRIFLOW_REPOS[1:] if (staging / p / ".git").exists())):
+            run([git_exe(), "-C", staging / repo, "config", "core.ignorecase", "false"])
     for path, sha in pinned.items():
         got = git(staging / path, "rev-parse", "HEAD").strip()
         if got != sha:

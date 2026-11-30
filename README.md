@@ -54,8 +54,8 @@ The AI tools then install in the background (30 to 90 minutes, mostly downloads)
 ### Linux
 
 The same cards and the same stages. You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04,
-Debian 12, Fedora 36, or later), NVIDIA's own driver 570 or newer, `git`, `curl` and a C compiler
-(Ubuntu / Debian: `sudo apt install git curl build-essential`).</br>
+Debian 12, Fedora 36, or later), NVIDIA's own driver 570 or newer, `git`, `curl`, `unzip` and a C compiler
+(Ubuntu / Debian: `sudo apt install git curl unzip build-essential`).</br>
 
 1. Download `spellcast3d-<version>-linux.zip` from the
    [Releases page](https://github.com/IgorAherne/spellcast3d/releases)

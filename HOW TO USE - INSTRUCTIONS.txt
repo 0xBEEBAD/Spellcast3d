@@ -98,7 +98,7 @@
 
 	-  a 64-bit Linux with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, or later
 	-  NVIDIA's own driver, 570 or newer (the command  nvidia-smi  must work)
-	-  git, curl and a C compiler         (Ubuntu / Debian:  sudo apt install git curl build-essential)
+	-  git, curl, unzip, a C compiler     (Ubuntu / Debian:  sudo apt install git curl unzip build-essential)
 
 	Unzip the Linux zip (spellcast3d-<version>-linux.zip) into a short place, for example your
 	home folder: it holds one folder, spellcast3d. Open a terminal in that folder and start it:
