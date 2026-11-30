@@ -1,5 +1,5 @@
-// The hint after a render, in the Images workbench: "Does your image contain multiple views/figures? If yes,
-// slice it into separate views." with a "Got it" button. A sheet of several views made into 3D as ONE picture
+// The hint after a render, in the Images workbench: "Does image contain multiple views/figures?" - slice it
+// above the viewport, and check each view's side - with a "Got it" button. A sheet of several views made into 3D as ONE picture
 // gives a poor model, and the buttons that cut it (slicer.js, above the picture) are easy to miss.
 //
 // It shows where the page's messages do (ui.js toast: the workbench's bottom-left corner) for HINT_MS after every
@@ -10,8 +10,10 @@
 import { toast } from '../ui.js';
 
 const PREF_KEY = 'spellcast3d.sliceHint';
-export const HINT_TEXT = 'Does your image contain multiple views/figures? If yes, slice it into separate views.';
-export const HINT_MS = 10000;        // how long it stays
+export const HINT_TEXT = 'Does image contain multiple views/figures?\n'
+  + 'If yes, slice it into separate views, above viewport.\n'
+  + 'Verify front is front, left is left, and no duplicates.';
+export const HINT_MS = 12000;        // how long it stays
 export const ATTENTION_MS = 2000;    // after it shows: the slicer's buttons ask for attention
 const GRACE_MS = 4000;               // a render's picture may reach the page a moment after its job ended
 

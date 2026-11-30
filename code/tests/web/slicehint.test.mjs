@@ -21,9 +21,13 @@ const {
 const pic = (n) => `images/000${n}.png`;
 const images = (n, chosen = n) => ({ chosen: pic(chosen), candidates: Array.from({ length: n }, (_, i) => pic(i + 1)) });
 
-test('the words, and the times the artist asked for: 8 s or more on screen, the buttons 2 s after it shows', () => {
-  assert.equal(HINT_TEXT, 'Does your image contain multiple views/figures? If yes, slice it into separate views.');
-  assert.ok(HINT_MS >= 8000);
+test('the words, and the times the artist asked for: 12 s on screen, the buttons 2 s after it shows', () => {
+  assert.deepEqual(HINT_TEXT.split('\n'), [
+    'Does image contain multiple views/figures?',
+    'If yes, slice it into separate views, above viewport.',
+    'Verify front is front, left is left, and no duplicates.',
+  ]);
+  assert.equal(HINT_MS, 12000);
   assert.equal(ATTENTION_MS, 2000);
 });
 
