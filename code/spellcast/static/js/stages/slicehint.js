@@ -14,7 +14,8 @@ const PREF_KEY = 'spellcast3d.sliceHint';
 // Its words, the ones in [brackets] bold. A blank line sets the check apart from the question.
 export const HINT_WORDS = [
   'Does image contain multiple views/figures?\nIf yes, slice it into separate views, above viewport.\n\n'
-  + 'Confirm that ', ['front'], ' is front, ', ['left'], ' is left, and ', ['no duplicates'], '.',
+  + 'Confirm that ', ['front'], ' is front, ', ['left'], ' is left, and ', ['no duplicates'], '.\n'
+  + 'Usually front + left works well. More views is better.',
 ];
 export const HINT_TEXT = HINT_WORDS.flat().join('');
 const hintMessage = () => HINT_WORDS.map((part) => (Array.isArray(part) ? h('b', null, part[0]) : part));
