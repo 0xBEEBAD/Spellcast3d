@@ -52,7 +52,7 @@ from typing import IO, TYPE_CHECKING, Any, AsyncIterator, Collection, Mapping
 
 import httpx
 
-from . import paths
+from . import lifeline, paths
 from .adapters.base import StageError, ToolAdapter
 from .install import progress as install_progress
 from .install import state as install_state
@@ -185,16 +185,6 @@ class _KillOnCloseJob:
 _job: _KillOnCloseJob | None = None
 _job_lock = threading.Lock()
 
-_PR_SET_PDEATHSIG = 1
-_libc = ctypes.CDLL(None, use_errno=True) if sys.platform.startswith("linux") else None
-
-
-def _die_with_the_hub() -> None:
-    """Runs in the new process before its program starts: the kernel kills it when the hub's process ends, whatever
-    ends it. Nothing else belongs here - the child of a process with threads may call next to nothing."""
-    _libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
-
-
 def spawn_flags(console: bool) -> int:
     """A tool's creationflags (the module doc): a process group of its own, and no window of its own under a hub
     without a console. Windows' alone: elsewhere spawn_in_job gives the process a session of its own."""
@@ -213,12 +203,8 @@ def spawn_in_job(argv: list[str], cwd: Path, env: dict[str, str], creationflags:
     """
     global _job
     if os.name != "nt":
-        # The kernel sends the death signal when the THREAD that started the process ends: only the main thread,
-        # which lives as long as the hub, may ask for it.
-        tied = _libc is not None and threading.current_thread() is threading.main_thread()
         return subprocess.Popen(argv, cwd=cwd, env=env, stdin=stdin, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, start_new_session=True,
-                                preexec_fn=_die_with_the_hub if tied else None)
+                                stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=lifeline.tie())
     with _job_lock:
         if _job is None:
             _job = _KillOnCloseJob()
@@ -454,6 +440,11 @@ _EXIT_CODE_MEANINGS = {
 def _exit_code_text(code: int) -> str:
     if 0 <= code <= 255:
         return str(code)
+    if code < 0 and os.name != "nt":        # ended by a signal (Popen's -N): -9 is the kernel's out-of-memory kill
+        try:
+            return f"{code}: ended by {signal.Signals(-code).name}"
+        except ValueError:
+            return str(code)
     text = f"{code & 0xFFFFFFFF:#010x}"
     meaning = _EXIT_CODE_MEANINGS.get(code & 0xFFFFFFFF)
     return f"{text}: {meaning}" if meaning else text

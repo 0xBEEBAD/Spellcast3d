@@ -39,14 +39,21 @@ fi
 _spellcast_fetch_python() {
     local tmp="$ROOT/code/tmp" archive="$ROOT/code/tmp/$PYTHON_FILE"
     mkdir -p "$tmp" "$ROOT/tools" || return 1
-    echo "Downloading Spellcast3D's own Python (31 MB) ..."
-    if command -v curl > /dev/null; then
-        curl --fail --location --retry 3 --continue-at - --output "$archive.part" "$PYTHON_URL" || return 1
-    elif command -v wget > /dev/null; then
-        wget --tries=3 --continue --output-document="$archive.part" "$PYTHON_URL" || return 1
-    else
-        echo "ERROR: neither curl nor wget is installed (Ubuntu / Debian: sudo apt install curl)."
-        return 1
+    # A download that is whole already (its unpacking failed: a full disk, Ctrl+C) is not asked for again - a
+    # server answers the resume of a complete file with an error. One that fails is thrown away, so that the next
+    # start begins anew instead of resuming a file that cannot be resumed.
+    if ! echo "$PYTHON_SHA256  $archive.part" | sha256sum --check --status 2> /dev/null; then
+        echo "Downloading Spellcast3D's own Python (31 MB) ..."
+        if command -v curl > /dev/null; then
+            curl --fail --location --retry 3 --continue-at - --output "$archive.part" "$PYTHON_URL" ||
+                { rm -f "$archive.part"; return 1; }
+        elif command -v wget > /dev/null; then
+            wget --tries=3 --continue --output-document="$archive.part" "$PYTHON_URL" ||
+                { rm -f "$archive.part"; return 1; }
+        else
+            echo "ERROR: neither curl nor wget is installed (Ubuntu / Debian: sudo apt install curl)."
+            return 1
+        fi
     fi
     if ! echo "$PYTHON_SHA256  $archive.part" | sha256sum --check --status; then
         rm -f "$archive.part"

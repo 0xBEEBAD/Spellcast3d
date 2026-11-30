@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, TextIO
 
-from .. import paths
+from .. import lifeline, paths
 from .progress import Measure, Progress
 
 LOG_ROTATE_BYTES = 20_000_000
@@ -213,8 +213,9 @@ class Ctx:
                  cwd=paths.venv_dir(venv_id), env=self.env(venv_id), fail=fail)
 
     def _stream(self, argv: list[str], cwd: Path, env: dict[str, str]) -> int:
+        # tied to the installer (Linux): pip or git must not work on in a venv after the installer was killed
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=lifeline.tie())
         assert proc.stdout is not None
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         pending = ""

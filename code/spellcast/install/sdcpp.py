@@ -3,8 +3,8 @@ Linux, pinned and unpacked into code/venvs/qwen/sdcpp, with NVIDIA's CUDA runtim
 
 Linux: the engine's zip of the same release, built from the same commits on Ubuntu 22.04 (SDCPP_LINUX: its
 libraries find each other and what lies beside them by their own folder), and NVIDIA's CUDA runtime from its pip
-packages (requirements-qwen.txt installs them into Qwen-Image's venv; CUDA_PACKAGES), linked into the folder like
-Windows' DLLs - there is no CUDA zip there.
+packages (CUDA_PACKAGES, which Qwen-Image's install puts into its venv), linked into the folder like Windows' DLLs -
+there is no CUDA zip there.
 
 Windows: two zips, each from its own GitHub release (Release, Archive):
 - the engine (SDCPP, 0.34 GB) from the author's fork, github.com/IgorAherne/stable-diffusion.cpp, release ENGINE:
@@ -215,8 +215,8 @@ CUDA_DLLS: models.Manifest = {
     "libcublas.so.12": (116_388_640, "031ce6c2cbfbb9468f040527cab5c599069ce5609e73e28f87503881063eac21"),
     "libcublasLt.so.12": (751_771_728, "10b5e6631cf8115c661eb895ed1533826308b58f7956466f53d236a40c9b622c"),
 }
-# Linux: the pip packages those libraries come in (requirements-qwen.txt pins the same versions), and the folder of
-# a venv's nvidia package each one lies in.
+# Linux: the pip packages those libraries come in (the versions a PyTorch venv's last pip step also gets:
+# components.cuda_over), and the folder of a venv's nvidia package each one lies in.
 CUDA_PACKAGES = ("nvidia-cuda-runtime-cu12==12.8.90", "nvidia-cublas-cu12==12.8.4.1")
 _NVIDIA_FOLDER = {"libcudart.so.12": "cuda_runtime", "libcublas.so.12": "cublas", "libcublasLt.so.12": "cublas"}
 # What pins the CUDA runtime, for the install's fingerprint.

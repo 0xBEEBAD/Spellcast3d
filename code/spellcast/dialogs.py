@@ -37,6 +37,19 @@ if ($ok -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write([Sys
 TIMEOUT = 900.0         # the artist may take a while
 
 
+def unavailable() -> Optional[str]:
+    """Why no folder dialog can open on this computer, for the artist (None: one can, or dialogs are switched off
+    for a test). Windows always has one; elsewhere it takes a desktop session and zenity or kdialog."""
+    if os.name == "nt" or not exports.explorer_allowed():
+        return None
+    if not exports.desktop_here():
+        return ("A folder dialog needs a desktop, and Spellcast3D runs without one here (started over SSH?). "
+                "Start it from a terminal of the desktop session.")
+    if not (shutil.which("zenity") or shutil.which("kdialog")):
+        return "No folder dialog program was found. Install zenity (Ubuntu / Debian: sudo apt install zenity)."
+    return None
+
+
 def pick_folder(title: str = "Choose the folder with the props' images, then press Open") -> Optional[str]:
     """The folder the artist picks (its path), or None (cancelled, no dialog possible, SPELLCAST_NO_EXPLORER=1)."""
     if not exports.explorer_allowed() or not exports.desktop_here():

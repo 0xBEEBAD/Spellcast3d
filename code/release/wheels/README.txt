@@ -119,7 +119,9 @@ distribution's libstdc++ at most. <project>.linux.json beside a script is the re
 (source, patches, compilers, architectures, size, SHA-256).
 
 These wheels are not kept in git. They are assets of the Pixal3D fork's release "wheels" on GitHub, and an
-install downloads the ones pinned in code/spellcast/install/linux-wheels.json. After a rebuild: upload the wheel,
-put its file name, size and SHA-256 into that file, replace the .linux.json; `python prepare_release.py check`
-compares the pins with the release. The engine's twin is ../engine/build_engine_linux.sh, pinned in
+install downloads the ones pinned in code/spellcast/install/linux-wheels.json. After a rebuild: upload the wheel
+under a NEW file name (a higher version, or a build tag after the version: name-0.0.1-2-cp311-...; an asset is
+never replaced or deleted, because copies that have not updated yet still download it), put its file name, size
+and SHA-256 into that file, replace the .linux.json; `python prepare_release.py check` compares the pins with the
+release. The engine's twin is ../engine/build_engine_linux.sh, pinned in
 code/spellcast/install/sdcpp.py.

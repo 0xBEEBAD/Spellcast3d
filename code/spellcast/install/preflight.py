@@ -38,20 +38,23 @@ DRIVER_URL = "https://www.nvidia.com/drivers"
 GLIBC_MIN = (2, 35)
 # Linux: shared libraries a tool loads from the system - the library, the Debian / Ubuntu package that brings it,
 # the tools that cannot work without it. Only what a tool's own binaries name as needed (Qwen-Image's engine: GCC's
-# OpenMP runtime) or what a tool was SEEN to fail for on a minimal system (TriFlow: the open3d that TRELLIS imports
-# loads X11 and OpenGL, the pyglet under its renderer loads GLU) belongs here: a library named on a guess keeps a
-# tool from installing for nothing.
+# OpenMP runtime; Forge Neo: its OpenCV's desktop libraries) or what a tool was SEEN to fail for on a minimal system
+# (TriFlow: the open3d that TRELLIS imports loads X11 and OpenGL, the pyglet under its renderer loads GLU) belongs
+# here: a library named on a guess keeps a tool from installing for nothing.
 SYSTEM_LIBRARIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("libgomp.so.1", "libgomp1", (paths.QWEN,)),
-    ("libX11.so.6", "libx11-6", (paths.TRIFLOW,)),
-    ("libGL.so.1", "libgl1", (paths.TRIFLOW,)),
+    ("libX11.so.6", "libx11-6", (paths.TRIFLOW, paths.FORGE)),
+    ("libGL.so.1", "libgl1", (paths.TRIFLOW, paths.FORGE)),
     ("libGLU.so.1", "libglu1-mesa", (paths.TRIFLOW,)),
+    ("libglib-2.0.so.0", "libglib2.0-0", (paths.FORGE,)),
 )
 # Linux: the tools whose GPU kernels are Triton's (PyTorch's own dependency there). Triton builds a small launcher in
-# C for each kernel at its first use, with the system's compiler, so these tools cannot work without one - and the
-# Debian / Ubuntu package that brings a compiler with the C library's headers.
-TRITON_TOOLS = (paths.PIXAL3D, paths.LATO2, paths.TRIFLOW)
+# C for each kernel at its first use, with the system's compiler, and links it to the NVIDIA driver's library, so
+# these tools cannot work without a compiler - and the Debian / Ubuntu package that brings one with the C library's
+# headers. (LATO.2 has Triton in its venv and never calls it.)
+TRITON_TOOLS = (paths.PIXAL3D, paths.TRIFLOW)
 C_COMPILER_PACKAGE = "build-essential"
+DRIVER_LIBRARY = "libcuda.so.1"
 
 
 @dataclass
@@ -176,8 +179,9 @@ def _check_vc_runtime(r: Report) -> None:
                        f"PyTorch needs it. Install it from {VC_REDIST_URL} and start again.")
 
 
-def system_libraries() -> set[str] | None:
-    """The shared libraries the system's loader knows by name (ldconfig's cache); None when it cannot be asked."""
+def system_libraries() -> dict[str, str] | None:
+    """The shared libraries the system's loader knows (ldconfig's cache): {name: its file, the first listed}; None
+    when it cannot be asked."""
     try:
         listed = subprocess.run(["ldconfig", "-p"], capture_output=True, text=True, timeout=30,
                                 env={**os.environ, "PATH": os.environ.get("PATH", "") + os.pathsep + "/sbin:/usr/sbin"})
@@ -185,28 +189,42 @@ def system_libraries() -> set[str] | None:
         return None
     if listed.returncode != 0:
         return None
-    return {line.split()[0] for line in listed.stdout.splitlines()[1:] if line.split()}
+    known: dict[str, str] = {}
+    for line in listed.stdout.splitlines()[1:]:
+        words = line.split()
+        if words:
+            known.setdefault(words[0], words[-1])
+    return known
 
 
-def c_compiler_problem() -> str | None:
-    """Linux: why Triton could not build its launchers here (None: it can). The compiler is found in Triton's own
-    order - $CC, gcc, clang - and tried on what Triton builds: a shared object from C that includes Python's
-    header."""
+def c_compiler_problem(driver_library: str | None = None) -> str | None:
+    """Linux: why Triton could not build its launchers here, with what to do about it (None: it can). The compiler
+    is found in Triton's own order - $CC, gcc, clang - and tried on what Triton builds: a shared object from C that
+    includes Python's header and is linked to the NVIDIA driver's library by its plain name (driver_library: that
+    library's file as the loader knows it; None: no driver is found, which the card's check reports)."""
     compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
+    install = f"Install one (Ubuntu / Debian: sudo apt install {C_COMPILER_PACKAGE})"
     if not compiler:
-        return "no C compiler (gcc or clang) was found"
+        return f"no C compiler (gcc or clang) was found. {install}"
     with tempfile.TemporaryDirectory(prefix="spellcast-cc-") as folder:
         source = Path(folder) / "probe.c"
         source.write_text("#include <Python.h>\nint probe(void) { return 0; }\n", encoding="utf-8")
         argv = [compiler, str(source), "-O3", "-shared", "-fPIC", "-o", str(Path(folder) / "probe.so"),
                 f"-I{sysconfig.get_paths()['include']}"]
+        folders = Path(driver_library).parent if driver_library else None
         try:
             built = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+            linked = (subprocess.run([*argv, "-lcuda", f"-L{folders}"], capture_output=True, text=True, timeout=120)
+                      if built.returncode == 0 and folders is not None else built)
         except (OSError, subprocess.SubprocessError) as e:
-            return f"the C compiler {compiler} could not be run ({e})"
+            return f"the C compiler {compiler} could not be run ({e}). {install}"
     if built.returncode != 0:
         said = (built.stderr.strip().splitlines() or ["no message"])[0]
-        return f"the C compiler {compiler} could not build a small test ({said[:200]})"
+        return f"the C compiler {compiler} could not build a small test ({said[:200]}). {install}"
+    if linked.returncode != 0:
+        plain = Path(driver_library).with_name("libcuda.so")       # type: ignore[arg-type]
+        return (f"the linker does not find the NVIDIA driver's library by its plain name ({plain} is missing beside "
+                f"{Path(driver_library).name}). Add that name (sudo ln -s {Path(driver_library).name} {plain})")   # type: ignore[arg-type]
     return None
 
 
@@ -226,22 +244,21 @@ def _check_system(r: Report, todo: list[Component]) -> None:
                        f"22.04, Debian 12, Fedora 36 or later), but this system has {name or 'another C library'} "
                        f"{version}.".rstrip(" ."))
         return
-    compiling = [c for c in todo if c.id in TRITON_TOOLS]
-    problem = c_compiler_problem() if compiling else None
-    if problem:
-        r.block(compiling, f"This tool prepares its GPU programs with a C compiler at their first use, and {problem}. "
-                           f"Install one (Ubuntu / Debian: sudo apt install {C_COMPILER_PACKAGE}) and start "
-                           f"Spellcast3D again.")
     known = system_libraries()
-    if known is None:
-        return
-    for c in todo:
+    compiling = [c.id for c in todo if c.id in TRITON_TOOLS]
+    problem = c_compiler_problem((known or {}).get(DRIVER_LIBRARY)) if compiling else None
+    for c in todo:      # a tool is told everything it lacks at once
+        needs = []
+        if problem and c.id in compiling:
+            needs.append(f"This tool prepares its GPU programs with a C compiler at their first use, and {problem}.")
         lacking = [(library, package) for library, package, tools in SYSTEM_LIBRARIES
-                   if c.id in tools and library not in known]
+                   if known is not None and c.id in tools and library not in known]
         if lacking:
             libraries, packages = (" ".join(names) for names in zip(*lacking))
-            r.block([c], f"Missing on this system: {libraries}. Install (Ubuntu / Debian: sudo apt install "
-                         f"{packages}) and start Spellcast3D again.")
+            needs.append(f"Missing on this system: {libraries}. Install (Ubuntu / Debian: sudo apt install "
+                         f"{packages}).")
+        if needs:
+            r.block([c], " ".join(needs) + " Then start Spellcast3D again.")
 
 
 def _check_gpu(r: Report, todo: list[Component], gpu_info: gpu.GpuInfo | None) -> None:

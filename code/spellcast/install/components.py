@@ -68,7 +68,12 @@ def torch_build() -> TorchBuild:
     if os.name == "nt":
         return CU128
     card = _card()
-    return linux_torch_build(card.compute_cap if card is not None else None)
+    if card is None:
+        # No card answers (a driver update before its reboot): the build the tools already have, so that their
+        # fingerprints stand and nothing is installed anew for a card that is still the same.
+        installed = {venvs.torch_dist(paths.venv_dir(venv_id)) for venv_id in paths.ALL_VENV_IDS}
+        return CU126 if CU126.dist in installed else CU128
+    return linux_torch_build(card.compute_cap)
 
 
 def cuda_over(ctx: Ctx, venv_id: str, title: str) -> None:
@@ -108,7 +113,9 @@ def requirements_elsewhere(lines: list[str]) -> list[str]:
             kept.append(line)
         elif not _windows_only(line):
             kept.append(ELSEWHERE_PINS.get(_requirement_key(line), line))
-    return kept + [pin for asks, pin in ELSEWHERE_ALSO.items() if any(line.startswith(asks) for line in kept)]
+    named = {_requirement_key(line) for line in kept if not line.lstrip().startswith("#")}
+    return kept + [pin for asks, pin in ELSEWHERE_ALSO.items()
+                   if _requirement_key(pin) not in named and any(line.strip().startswith(asks) for line in kept)]
 
 
 def requirements_here(ctx: Ctx, file: Path) -> Path:
@@ -417,6 +424,8 @@ class Component(abc.ABC):
             "pip": venvs.PIP_VERSION,
             # only when set, so that adding the key did not change any existing install's fingerprint
             **({"recipe": self.recipe} if self.recipe else {}),
+            # off Windows, what requirements_elsewhere makes of every requirements file there
+            **({} if os.name == "nt" else {"elsewhere": [sorted(WINDOWS_ONLY), ELSEWHERE_ALSO, ELSEWHERE_PINS]}),
             **self.inputs(),
         })
 

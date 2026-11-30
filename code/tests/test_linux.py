@@ -172,8 +172,9 @@ def _system(monkeypatch: pytest.MonkeyPatch, machine: str, libc: tuple[str, str]
             compiler_problem: str | None = None) -> None:
     monkeypatch.setattr(preflight.platform, "machine", lambda: machine)
     monkeypatch.setattr(preflight.platform, "libc_ver", lambda: libc)
-    monkeypatch.setattr(preflight, "system_libraries", lambda: libraries)
-    monkeypatch.setattr(preflight, "c_compiler_problem", lambda: compiler_problem)
+    known = None if libraries is None else {name: f"/usr/lib/x86_64-linux-gnu/{name}" for name in libraries}
+    monkeypatch.setattr(preflight, "system_libraries", lambda: known)
+    monkeypatch.setattr(preflight, "c_compiler_problem", lambda driver_library=None: compiler_problem)
 
 
 SAMPLE_LIBRARIES = (("libGL.so.1", "libgl1", (paths.PIXAL3D, paths.TRIFLOW)),
@@ -210,7 +211,7 @@ def test_a_missing_system_library_blocks_only_the_tools_that_load_it(monkeypatch
     preflight._check_system(report, todo)       # type: ignore[arg-type]
     assert set(report.blocked) == {paths.PIXAL3D, paths.TRIFLOW}
     assert "libGL.so.1 libGLU.so.1" in report.blocked[paths.TRIFLOW]
-    assert "sudo apt install libgl1 libglu1-mesa)" in report.blocked[paths.TRIFLOW]
+    assert "sudo apt install libgl1 libglu1-mesa). Then start" in report.blocked[paths.TRIFLOW]
     _system(monkeypatch, "x86_64", ("glibc", "2.39"), None)             # the loader cannot be asked: nothing is said
     report = preflight.Report()
     preflight._check_system(report, todo)       # type: ignore[arg-type]
@@ -220,27 +221,52 @@ def test_a_missing_system_library_blocks_only_the_tools_that_load_it(monkeypatch
 def test_without_a_c_compiler_only_the_tools_that_run_tritons_kernels_are_blocked(
         monkeypatch: pytest.MonkeyPatch) -> None:
     todo = [_Tool(tool) for tool in paths.ALL_VENV_IDS]
-    _system(monkeypatch, "x86_64", ("glibc", "2.39"), None, compiler_problem="no C compiler (gcc or clang) was found")
+    problem = "no C compiler (gcc or clang) was found. Install one (Ubuntu / Debian: sudo apt install build-essential)"
+    _system(monkeypatch, "x86_64", ("glibc", "2.39"), None, compiler_problem=problem)
     report = preflight.Report()
     preflight._check_system(report, todo)       # type: ignore[arg-type]
-    assert not report.fatal and set(report.blocked) == {paths.PIXAL3D, paths.LATO2, paths.TRIFLOW}
+    assert not report.fatal and set(report.blocked) == {paths.PIXAL3D, paths.TRIFLOW}, "LATO.2 never calls Triton"
     assert "no C compiler" in report.blocked[paths.PIXAL3D] and "sudo apt install build-essential" in report.blocked[
-        paths.PIXAL3D]
+        paths.PIXAL3D] and report.blocked[paths.PIXAL3D].endswith("Then start Spellcast3D again.")
+    # a tool that lacks a compiler AND libraries is told both at once
+    monkeypatch.setattr(preflight, "SYSTEM_LIBRARIES", SAMPLE_LIBRARIES)
+    _system(monkeypatch, "x86_64", ("glibc", "2.39"), set(), compiler_problem=problem)
+    report = preflight.Report()
+    preflight._check_system(report, todo)       # type: ignore[arg-type]
+    assert "no C compiler" in report.blocked[paths.TRIFLOW] and "libGL.so.1 libGLU.so.1" in report.blocked[paths.TRIFLOW]
     asked: list[int] = []
-    monkeypatch.setattr(preflight, "c_compiler_problem", lambda: asked.append(1))
-    preflight._check_system(preflight.Report(), [_Tool(paths.HUB), _Tool(paths.QWEN), _Tool(paths.IMESH)])  # type: ignore[list-item]
+    monkeypatch.setattr(preflight, "c_compiler_problem", lambda driver_library=None: asked.append(1))
+    preflight._check_system(preflight.Report(), [_Tool(paths.HUB), _Tool(paths.QWEN), _Tool(paths.IMESH),
+                                                 _Tool(paths.LATO2)])  # type: ignore[list-item]
     assert not asked, "nothing is compiled for the tools that need no compiler"
 
 
+def test_the_compiler_probe_is_given_the_drivers_library_the_loader_knows(monkeypatch: pytest.MonkeyPatch) -> None:
+    _system(monkeypatch, "x86_64", ("glibc", "2.39"), {preflight.DRIVER_LIBRARY})
+    given: list[object] = []
+    monkeypatch.setattr(preflight, "c_compiler_problem", lambda driver_library=None: given.append(driver_library))
+    preflight._check_system(preflight.Report(), [_Tool(paths.PIXAL3D)])      # type: ignore[list-item]
+    assert given == ["/usr/lib/x86_64-linux-gnu/libcuda.so.1"]
+
+
 @posix_only
-def test_the_c_compiler_is_tried_on_what_triton_builds(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_c_compiler_is_tried_on_what_triton_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     here = preflight.c_compiler_problem()
     assert here is None or "C compiler" in here
+    if here is None:
+        # the driver's library by its plain name: Triton links -lcuda, which a folder with libcuda.so.1 alone fails
+        alone = tmp_path / "libcuda.so.1"
+        subprocess.run([shutil.which("gcc") or "clang", "-shared", "-fPIC", "-x", "c", "/dev/null", "-o", str(alone)],
+                       check=True)
+        said = preflight.c_compiler_problem(str(alone)) or ""
+        assert "plain name" in said and f"sudo ln -s libcuda.so.1 {tmp_path / 'libcuda.so'}" in said
+        (tmp_path / "libcuda.so").symlink_to("libcuda.so.1")
+        assert preflight.c_compiler_problem(str(alone)) is None
     monkeypatch.setenv("CC", "/no/such/compiler")
     assert "could not be run" in (preflight.c_compiler_problem() or "")
     monkeypatch.delenv("CC")
     monkeypatch.setattr(preflight.shutil, "which", lambda name: None)
-    assert preflight.c_compiler_problem() == "no C compiler (gcc or clang) was found"
+    assert (preflight.c_compiler_problem() or "").startswith("no C compiler (gcc or clang) was found. Install one")
 
 
 def test_the_real_table_of_system_libraries_never_blocks_the_hub() -> None:
@@ -469,3 +495,73 @@ def test_a_tools_messages_name_the_start_script_as_the_hub_does() -> None:
         source = (paths.LAUNCHERS / launcher).read_text(encoding="utf-8")
         assert 'START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcast3d.bat")' in source
         assert source.count("run-spellcast3d.bat") == 1, f"{launcher} names the Windows script in a message"
+
+
+# ---- what the review of the port found --------------------------------------------------------------------------
+
+def test_without_a_card_the_tools_keep_the_pytorch_build_they_have(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No answer from nvidia-smi (a driver update before its reboot) must not change the fingerprints of a GTX 10xx's
+    tools, which would install them anew."""
+    if os.name == "nt":
+        pytest.skip("Windows has one PyTorch build")
+    monkeypatch.setattr(components, "_card", lambda: None)
+    for installed, build in (({components.CU126.dist, None}, components.CU126), ({components.CU128.dist}, components.CU128),
+                             ({None}, components.CU128)):
+        dists = iter(list(installed) * len(paths.ALL_VENV_IDS))
+        monkeypatch.setattr(venvs, "torch_dist", lambda venv, dists=dists: next(dists))
+        components.torch_build.cache_clear()
+        assert components.torch_build() is build
+    components.torch_build.cache_clear()
+
+
+def test_a_requirement_file_that_pins_the_linux_extra_itself_is_not_given_it_twice() -> None:
+    assert components.requirements_elsewhere(["  uvicorn[standard]==0.53.0"])[-1] == "uvloop==0.23.0"
+    assert components.requirements_elsewhere(["uvicorn[standard]==0.53.0", "uvloop==0.22.1"]) == [
+        "uvicorn[standard]==0.53.0", "uvloop==0.22.1"]
+
+
+def test_the_linux_pins_are_part_of_every_fingerprint_there() -> None:
+    """A moved Linux pin (as kornia_rs' was) must reach the venvs that are already installed."""
+    source = (Path(components.__file__)).read_text(encoding="utf-8")
+    assert '{"elsewhere": [sorted(WINDOWS_ONLY), ELSEWHERE_ALSO, ELSEWHERE_PINS]}' in source
+    if os.name != "nt":
+        before = components.Hub().fingerprint()
+        components.ELSEWHERE_PINS["kornia-rs"], kept = "kornia_rs==9.9.9", components.ELSEWHERE_PINS["kornia-rs"]
+        try:
+            assert components.Hub().fingerprint() != before
+        finally:
+            components.ELSEWHERE_PINS["kornia-rs"] = kept
+
+
+def test_a_tool_ended_by_a_signal_says_which() -> None:
+    assert procman._exit_code_text(3) == "3"
+    if os.name != "nt":
+        assert procman._exit_code_text(-9) == "-9: ended by SIGKILL" and procman._exit_code_text(-11).endswith("SIGSEGV")
+
+
+def test_a_child_is_tied_to_its_parent_only_from_the_main_thread() -> None:
+    import threading
+
+    from spellcast import lifeline
+    here = lifeline.tie()
+    assert (here is None) == (not sys.platform.startswith("linux"))
+    seen: list[object] = []
+    worker = threading.Thread(target=lambda: seen.append(lifeline.tie()))
+    worker.start()
+    worker.join()
+    assert seen == [None]
+
+
+def test_the_folder_dialog_says_why_it_cannot_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    from spellcast import dialogs
+    monkeypatch.setattr(exports, "explorer_allowed", lambda: True)
+    if os.name == "nt":
+        assert dialogs.unavailable() is None
+        return
+    monkeypatch.setattr(exports, "desktop_here", lambda: False)
+    assert "desktop" in (dialogs.unavailable() or "")
+    monkeypatch.setattr(exports, "desktop_here", lambda: True)
+    monkeypatch.setattr(dialogs.shutil, "which", lambda name: None)
+    assert "sudo apt install zenity" in (dialogs.unavailable() or "")
+    monkeypatch.setattr(dialogs.shutil, "which", lambda name: "/usr/bin/" + name)
+    assert dialogs.unavailable() is None

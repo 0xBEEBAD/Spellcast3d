@@ -35,7 +35,7 @@
   "toolchain": {"os": "Ubuntu 22.04.5", "glibc": "2.35", "gcc": "11.4.0", "binutils": "2.38", "nvcc": "12.8.93", "cmake": "3.22.1", "ninja": "1.10.1"},
   "build_command": "JOBS=14 build_engine_linux.sh <out> <work>",
   "build_seconds": 7752,
-  "build_seconds_note": "on a pod limited to 7.68 CPU cores, shared with other CUDA builds",
+  "build_seconds_note": "on a machine limited to 7.68 CPU cores, shared with other CUDA builds",
   "patches": [],
   "architectures": {
     "cmake_cuda_architectures": "61;70;75;80;86;89;90;100;120",
@@ -58,7 +58,7 @@
   },
   "load_test": {
     "how": "the zip unpacked with unzip, libcudart.so.12 / libcublas.so.12 / libcublasLt.so.12 symlinked from a fresh venv's nvidia-cuda-runtime-cu12==12.8.90 and nvidia-cublas-cu12==12.8.4.1, LD_LIBRARY_PATH unset",
-    "ldd": "nothing 'not found' in any of the 22 binaries; the folder's CUDA links are taken although the pod's library cache also lists a CUDA toolkit",
+    "ldd": "nothing 'not found' in any of the 22 binaries; the folder's CUDA links are taken although the build machine's library cache also lists a CUDA toolkit",
     "python_cwd_in_folder": "sd_commit() = 25d4127; sd_list_devices: CUDA0 NVIDIA GeForce RTX 4060 Ti, CPU; CUDA backend and libggml-cpu-haswell.so loaded",
     "python_other_cwd": "the library loads and answers its commit, but lists no device: ggml looks for its backends in the executable's folder and the current folder, so the launcher's chdir into the folder is required (it does that)",
     "sd_cli": "--help exit 0 from the folder and from /; sd-server --help exit 0"

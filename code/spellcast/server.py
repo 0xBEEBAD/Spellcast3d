@@ -969,6 +969,9 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         cancelled, or no dialog can be shown here)."""
         if request.client is None or request.client.host not in LOCAL_CLIENTS:
             raise HTTPException(403, "A folder can only be picked on the computer Spellcast3D runs on.")
+        why_not = dialogs.unavailable()
+        if why_not:
+            raise ProjectError(why_not)
         folder = await asyncio.to_thread(dialogs.pick_folder)
         return {"folder": folder}
 

@@ -35,7 +35,14 @@ update() {
             return 1
         fi
         # reset --keep moves to what was just downloaded, even when the published history was rewritten, and it
-        # still refuses to overwrite a file edited here.
+        # still refuses to overwrite a file edited here. It needs a branch that follows the download's.
+        if ! git -C "$ROOT" rev-parse --quiet --verify '@{u}' > /dev/null 2>&1; then
+            echo
+            echo "ERROR: The update was downloaded, but this Spellcast3D folder is not on a branch that follows it"
+            echo "(git status says where it is), so nothing was changed. Switch back to the branch it was cloned"
+            echo "with - for example: git -C \"$ROOT\" switch main - and run update.sh again."
+            return 1
+        fi
         if ! git -C "$ROOT" reset --keep '@{u}'; then
             echo
             echo "ERROR: The update was downloaded, but a file it changes was edited in this Spellcast3D folder"

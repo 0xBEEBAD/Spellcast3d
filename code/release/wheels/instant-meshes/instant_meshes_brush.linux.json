@@ -31,7 +31,7 @@
       "import": "instant_meshes_brush 0.1.0",
       "suite": "the repository's tests without tests/test_server.py, as prepare_release.py runs them",
       "quiet_machine": "329 passed, 52 skipped, 0 failed (17.2 s)",
-      "busy_machine": "while three CUDA builds held the pod's CPU share: 325 passed, 4 failed, all four on timing - test_brush's two polling loops spin 40 / 60 times without a pause and stop the solve before the solver thread ran (13 / 13 passed three times with a 5 ms pause in the loops, still under load), test_core's thread count, test_texroles' 0.5 s limit"
+      "busy_machine": "while three CUDA builds held the build machine's CPU share: 325 passed, 4 failed, all four on timing - test_brush's two polling loops spin 40 / 60 times without a pause and stop the solve before the solver thread ran (13 / 13 passed three times with a 5 ms pause in the loops, still under load), test_core's thread count, test_texroles' 0.5 s limit"
     }
   }
 }

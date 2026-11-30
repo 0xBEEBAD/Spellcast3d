@@ -65,7 +65,9 @@ differs:
   (`install/wheels.py`). Each is built by `code/release/wheels/<name>/build_<name>_linux.sh` from the source
   of its Windows twin, on Ubuntu 22.04 (glibc 2.35) with the CUDA 12.8 toolkit: one build for every card,
   GTX 10xx to RTX 50xx. After a rebuild, upload the wheel to that release and put its name, size and SHA-256
-  into `linux-wheels.json`.
+  into `linux-wheels.json`. **Never replace or delete an asset**: copies that have not updated yet still download
+  it. A rebuilt wheel gets a new file name - a higher version, or a build tag after the version
+  (`flex_gemm-0.0.1-2-cp311-cp311-linux_x86_64.whl`).
 - **Qwen-Image's engine**: `code/release/engine/build_engine_linux.sh` makes
   `sd-spellcast-perf-<short commit>-bin-linux-cuda12-x64.zip`, an asset of the release that holds the Windows
   zip, pinned in `sdcpp.py` (`SDCPP_LINUX`). NVIDIA's libraries come from pip packages and are linked beside

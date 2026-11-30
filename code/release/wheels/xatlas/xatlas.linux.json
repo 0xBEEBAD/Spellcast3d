@@ -27,7 +27,7 @@
     "tests": {
       "venv": "fresh, code/spellcast/install/requirements-imesh.txt + pytest 9.1.1 + scipy 1.15.3, then this wheel and instant_meshes_brush with --no-deps",
       "repo_tests": "xatlas-python/tests: 4 passed",
-      "unwrap": "tests/data/00190663.obj (18,654 vertices, 32,668 faces) with xatlas.parametrize: 19,304 vertices out, 70 charts, atlas 1057 x 1057, every check passed; 1.01 s on the quiet pod (two runs; 10.2 s while three CUDA builds held the pod's CPU share)",
+      "unwrap": "tests/data/00190663.obj (18,654 vertices, 32,668 faces) with xatlas.parametrize: 19,304 vertices out, 70 charts, atlas 1057 x 1057, every check passed; 1.01 s on the quiet machine (two runs; 10.2 s while three CUDA builds held the build machine's CPU share)",
       "against_the_windows_wheel": "the same mesh with 0.0.11+spellcast3d.2 win_amd64 on the PC: vmapping and indices equal bit for bit, the same 70 charts, atlas size and UV area (0.710733 / 0.710734); the UV coordinates differ at 4,194 of 19,304 vertices (some charts are packed at other places): the two builds do not give byte-identical atlases"
     }
   }

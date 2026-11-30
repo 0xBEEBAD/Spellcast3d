@@ -9,9 +9,12 @@
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$TOOLS/environment.sh" || exit 1
 
-# A fast no-op when the hub is installed and unchanged; installing it takes about a minute.
+# A fast no-op when the hub is installed and unchanged; installing it takes about a minute. Ctrl+C during it ends
+# this script too (install.py itself answers an interrupt with an ordinary error code, and the hub would start).
+trap 'echo; echo "Stopped."; exit 130' INT
 "$PY" "$ROOT/code/install.py" --only hub --if-needed
 code=$?
+trap - INT
 if [ "$code" -ge 3 ]; then      # another Spellcast3D or installer is at work: install.py said so
     exit 1
 elif [ "$code" -ne 0 ]; then

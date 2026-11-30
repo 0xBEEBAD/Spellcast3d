@@ -28,7 +28,7 @@
     "LDFLAGS": "-Wl,--strip-debug (setup.py compiles with -g; without it the library carries its debug information)"
   },
   "build_seconds": 6028,
-  "build_seconds_note": "on a pod limited to 7.68 CPU cores that two other CUDA builds shared; the Windows build takes 510 s",
+  "build_seconds_note": "on a machine limited to 7.68 CPU cores that two other CUDA builds shared; the Windows build takes 510 s",
   "patches": [
     {"file": "setup.py", "hunk": "`    version=version,` -> `    version=version + \"+cu128torch2.8\",`",
      "why": "the wheel's version label, as on Windows (patch_torchsparse_win.py P5); torchsparse.__version__ stays 2.1.0"}
