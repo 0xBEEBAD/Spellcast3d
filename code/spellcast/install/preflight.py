@@ -1,4 +1,5 @@
-"""Checks before installing: Python, GPU + driver, disk, install path, VC++ runtime, internet. STDLIB ONLY.
+"""Checks before installing: Python, GPU + driver, disk, install path, the system's runtime libraries (Windows: the
+VC++ runtime; Linux: its C library and the shared libraries the tools load), internet. STDLIB ONLY.
 
 A problem either stops everything (fatal) or blocks only the components it concerns
 (blocked, e.g. no NVIDIA GPU blocks the image generator and Pixal3D but not the hub), so the hub can
@@ -12,7 +13,9 @@ import math
 import os
 import platform
 import shutil
+import subprocess
 import sys
+import sysconfig
 import tempfile
 import urllib.error
 import urllib.request
@@ -21,15 +24,37 @@ from pathlib import Path
 
 from .. import gpu, paths
 from . import submodules, venvs
-from .components import PROBE_URLS, TORCH_DIST, Component, git_exe
-from .runner import pip_cache_dir
+from .components import PROBE_URLS, Component, git_exe, torch_build
+from .runner import disk_of, pip_cache_dir
 
 # Deepest installed files sit ~170 characters below the root; Windows' limit is 260.
 MAX_ROOT_LEN = 60
 DISK_MARGIN_GB = 1.0
+SIMPLE_PATH = "C:\\spellcast3d" if os.name == "nt" else "~/spellcast3d"      # (what the messages suggest)
 CACHE_MIN_GB = 5.0  # pip keeps the 3.5 GB PyTorch download in its cache (%LOCALAPPDATA%\pip\cache)
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 DRIVER_URL = "https://www.nvidia.com/drivers"
+# Linux: the prebuilt programs and wheels are built on Ubuntu 22.04, whose C library this is.
+GLIBC_MIN = (2, 35)
+# Linux: shared libraries a tool loads from the system - the library, the Debian / Ubuntu package that brings it,
+# the tools that cannot work without it. Only what a tool's own binaries name as needed (Qwen-Image's engine: GCC's
+# OpenMP runtime; Forge Neo: its OpenCV's desktop libraries) or what a tool was SEEN to fail for on a minimal system
+# (TriFlow: the open3d that TRELLIS imports loads X11 and OpenGL, the pyglet under its renderer loads GLU) belongs
+# here: a library named on a guess keeps a tool from installing for nothing.
+SYSTEM_LIBRARIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("libgomp.so.1", "libgomp1", (paths.QWEN,)),
+    ("libX11.so.6", "libx11-6", (paths.TRIFLOW, paths.FORGE)),
+    ("libGL.so.1", "libgl1", (paths.TRIFLOW, paths.FORGE)),
+    ("libGLU.so.1", "libglu1-mesa", (paths.TRIFLOW,)),
+    ("libglib-2.0.so.0", "libglib2.0-0", (paths.FORGE,)),
+)
+# Linux: the tools whose GPU kernels are Triton's (PyTorch's own dependency there). Triton builds a small launcher in
+# C for each kernel at its first use, with the system's compiler, and links it to the NVIDIA driver's library, so
+# these tools cannot work without a compiler - and the Debian / Ubuntu package that brings one with the C library's
+# headers. (LATO.2 has Triton in its venv and never calls it.)
+TRITON_TOOLS = (paths.PIXAL3D, paths.TRIFLOW)
+C_COMPILER_PACKAGE = "build-essential"
+DRIVER_LIBRARY = "libcuda.so.1"
 
 
 @dataclass
@@ -51,7 +76,10 @@ def run(todo: list[Component], gpu_info: gpu.GpuInfo | None, *, network: bool,
     r = Report()
     _check_python(r)
     _check_folder(r, todo)
-    _check_vc_runtime(r)
+    if os.name == "nt":
+        _check_vc_runtime(r)
+    else:
+        _check_system(r, todo)
     _check_gpu(r, todo, gpu_info)
     _check_disk(r, todo, reinstall)
     if network and todo:
@@ -63,7 +91,8 @@ def _check_python(r: Report) -> None:
     r.info.append(f"Python {platform.python_version()} ({sys.executable})")
     if sys.version_info[:2] != (3, 11) or sys.maxsize <= 2**32:
         r.fatal.append(f"Spellcast3D needs 64-bit Python 3.11, but this is Python {platform.python_version()} "
-                       f"({platform.architecture()[0]}). Use tools\\python\\python.exe from the Spellcast3D download.")
+                       f"({platform.architecture()[0]}). Start Spellcast3D with {paths.LAUNCHER}: it uses the "
+                       f"Python in {paths.shown(paths.PORTABLE_PYTHON_DIR)}.")
 
 
 def _long_paths_enabled() -> bool:
@@ -98,7 +127,7 @@ def _check_folder(r: Report, todo: list[Component]) -> None:
     if not ansi_safe(root):
         problem = (f"The install folder path ({root}) contains letters that Windows' 'language for non-Unicode "
                    f"programs' cannot represent. Pixal3D cannot build its GPU code there, so making 3D models "
-                   f"would fail. Move the Spellcast3D folder to a simple path such as C:\\spellcast3d and start "
+                   f"would fail. Move the Spellcast3D folder to a simple path such as {SIMPLE_PATH} and start "
                    f"again.")
         # Fatal before anything is downloaded: the venvs cannot simply be moved afterwards (they record
         # their absolute path), so everything would have to be installed again.
@@ -106,24 +135,24 @@ def _check_folder(r: Report, todo: list[Component]) -> None:
             r.fatal.append(problem)
         else:
             r.warnings.append(problem)
-    odd = sorted({ch for ch in root if ch in "&%!^"})
+    odd = sorted({ch for ch in root if ch in ("&%!^" if os.name == "nt" else "\"'`$\\")})
     if odd:
         r.warnings.append(f"The install folder path contains special characters ({' '.join(odd)}). Some of the "
                           f"tools cannot handle them, even when the installation itself works, and Spellcast3D "
                           f"may not start by double-click. Move the Spellcast3D folder to a simple path such as "
-                          f"C:\\spellcast3d and start again.")
-    if len(root) > MAX_ROOT_LEN and not _long_paths_enabled():
+                          f"{SIMPLE_PATH} and start again.")
+    if os.name == "nt" and len(root) > MAX_ROOT_LEN and not _long_paths_enabled():
         r.fatal.append(f"The install folder path is too long ({len(root)} characters; at most {MAX_ROOT_LEN} "
                        f"work). Some files are installed about 170 characters deeper, and Windows cannot handle "
                        f"paths longer than 260 characters. Move the Spellcast3D folder to a short path such as "
-                       f"C:\\spellcast3d and start again.")
+                       f"{SIMPLE_PATH} and start again.")
     _check_triflow_path(r, todo)
     try:
         with tempfile.TemporaryFile(dir=paths.CODE):
             pass
     except OSError:
         r.fatal.append(f"Spellcast3D cannot write into its own folder ({paths.CODE}). Do not put it inside "
-                       f"'Program Files' or another protected folder; move it to e.g. C:\\spellcast3d.")
+                       f"'Program Files' or another protected folder; move it to e.g. {SIMPLE_PATH}.")
 
 
 def _check_triflow_path(r: Report, todo: list[Component]) -> None:
@@ -131,7 +160,8 @@ def _check_triflow_path(r: Report, todo: list[Component]) -> None:
     copy with a longer root path than TRIFLOW_MAX_ROOT_LEN that download fails, so TriFlow alone is blocked."""
     triflow = [c for c in todo if c.id == paths.TRIFLOW]
     root = str(paths.ROOT)
-    if (not triflow or len(root) <= submodules.TRIFLOW_MAX_ROOT_LEN or not (paths.ROOT / ".git").exists()
+    if (os.name != "nt" or not triflow or len(root) <= submodules.TRIFLOW_MAX_ROOT_LEN
+            or not (paths.ROOT / ".git").exists()
             or not submodules.triflow_checkout_work(git_exe())):
         return
     r.block(triflow, f"TriFlow cannot be downloaded into this folder because its path is too long ({len(root)} "
@@ -147,6 +177,88 @@ def _check_vc_runtime(r: Report) -> None:
     if not any((folder / "msvcp140.dll").exists() for folder in folders):
         r.fatal.append(f"The Microsoft Visual C++ Redistributable is not installed (msvcp140.dll is missing); "
                        f"PyTorch needs it. Install it from {VC_REDIST_URL} and start again.")
+
+
+def system_libraries() -> dict[str, str] | None:
+    """The shared libraries the system's loader knows (ldconfig's cache): {name: its file, the first listed}; None
+    when it cannot be asked."""
+    try:
+        listed = subprocess.run(["ldconfig", "-p"], capture_output=True, text=True, timeout=30,
+                                env={**os.environ, "PATH": os.environ.get("PATH", "") + os.pathsep + "/sbin:/usr/sbin"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode != 0:
+        return None
+    known: dict[str, str] = {}
+    for line in listed.stdout.splitlines()[1:]:
+        words = line.split()
+        if words:
+            known.setdefault(words[0], words[-1])
+    return known
+
+
+def c_compiler_problem(driver_library: str | None = None) -> str | None:
+    """Linux: why Triton could not build its launchers here, with what to do about it (None: it can). The compiler
+    is found in Triton's own order - $CC, gcc, clang - and tried on what Triton builds: a shared object from C that
+    includes Python's header and is linked to the NVIDIA driver's library by its plain name (driver_library: that
+    library's file as the loader knows it; None: no driver is found, which the card's check reports)."""
+    compiler = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang")
+    install = f"Install one (Ubuntu / Debian: sudo apt install {C_COMPILER_PACKAGE})"
+    if not compiler:
+        return f"no C compiler (gcc or clang) was found. {install}"
+    with tempfile.TemporaryDirectory(prefix="spellcast-cc-") as folder:
+        source = Path(folder) / "probe.c"
+        source.write_text("#include <Python.h>\nint probe(void) { return 0; }\n", encoding="utf-8")
+        argv = [compiler, str(source), "-O3", "-shared", "-fPIC", "-o", str(Path(folder) / "probe.so"),
+                f"-I{sysconfig.get_paths()['include']}"]
+        folders = Path(driver_library).parent if driver_library else None
+        try:
+            built = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+            linked = (subprocess.run([*argv, "-lcuda", f"-L{folders}"], capture_output=True, text=True, timeout=120)
+                      if built.returncode == 0 and folders is not None else built)
+        except (OSError, subprocess.SubprocessError) as e:
+            return f"the C compiler {compiler} could not be run ({e}). {install}"
+    if built.returncode != 0:
+        said = (built.stderr.strip().splitlines() or ["no message"])[0]
+        return f"the C compiler {compiler} could not build a small test ({said[:200]}). {install}"
+    if linked.returncode != 0:
+        plain = Path(driver_library).with_name("libcuda.so")       # type: ignore[arg-type]
+        return (f"the linker does not find the NVIDIA driver's library by its plain name ({plain} is missing beside "
+                f"{Path(driver_library).name}). Add that name (sudo ln -s {Path(driver_library).name} {plain})")   # type: ignore[arg-type]
+    return None
+
+
+def _check_system(r: Report, todo: list[Component]) -> None:
+    """Linux: a 64-bit Intel / AMD processor, a C library as new as the prebuilt files need, a C compiler for the
+    tools that run Triton's kernels, and the shared libraries the tools load. A missing compiler or library blocks
+    only the tools that need it."""
+    machine = platform.machine().lower()
+    if machine not in ("x86_64", "amd64"):
+        r.fatal.append(f"Spellcast3D's tools are built for 64-bit Intel / AMD processors (x86_64), but this computer "
+                       f"has a {machine or 'different'} one.")
+    name, version = platform.libc_ver()
+    numbers = tuple(int(part) for part in version.split(".")[:2] if part.isdigit())
+    r.info.append(f"System: {platform.system()} {platform.release()}, {name or 'C library'} {version or 'unknown'}")
+    if name != "glibc" or len(numbers) < 2 or numbers < GLIBC_MIN:
+        r.fatal.append(f"Spellcast3D's tools need a Linux with glibc {GLIBC_MIN[0]}.{GLIBC_MIN[1]} or newer (Ubuntu "
+                       f"22.04, Debian 12, Fedora 36 or later), but this system has {name or 'another C library'} "
+                       f"{version}.".rstrip(" ."))
+        return
+    known = system_libraries()
+    compiling = [c.id for c in todo if c.id in TRITON_TOOLS]
+    problem = c_compiler_problem((known or {}).get(DRIVER_LIBRARY)) if compiling else None
+    for c in todo:      # a tool is told everything it lacks at once
+        needs = []
+        if problem and c.id in compiling:
+            needs.append(f"This tool prepares its GPU programs with a C compiler at their first use, and {problem}.")
+        lacking = [(library, package) for library, package, tools in SYSTEM_LIBRARIES
+                   if known is not None and c.id in tools and library not in known]
+        if lacking:
+            libraries, packages = (" ".join(names) for names in zip(*lacking))
+            needs.append(f"Missing on this system: {libraries}. Install (Ubuntu / Debian: sudo apt install "
+                         f"{packages}).")
+        if needs:
+            r.block([c], " ".join(needs) + " Then start Spellcast3D again.")
 
 
 def _check_gpu(r: Report, todo: list[Component], gpu_info: gpu.GpuInfo | None) -> None:
@@ -172,11 +284,11 @@ def _check_gpu(r: Report, todo: list[Component], gpu_info: gpu.GpuInfo | None) -
 def _check_disk(r: Report, todo: list[Component], reinstall: tuple[str, ...] = ()) -> None:
     usage = shutil.disk_usage(paths.ROOT)
     free = usage.free / 1e9
-    drive = paths.ROOT.drive or str(paths.ROOT.anchor)
+    disk = disk_of(paths.ROOT)
     total_need = 0.0
     # A new venv shares its identical files (the same torch) with a venv that has them by hard links: it keeps
     # less disk than it needs while installing. That venv may also be one installed earlier in this run.
-    torch_twin = any(venvs.torch_dist(paths.venv_dir(v)) == TORCH_DIST for v in paths.ALL_VENV_IDS)
+    torch_twin = any(venvs.torch_dist(paths.venv_dir(v)) == torch_build().dist for v in paths.ALL_VENV_IDS)
     for c in todo:
         if c.id in r.blocked:
             continue
@@ -186,7 +298,7 @@ def _check_disk(r: Report, todo: list[Component], reinstall: tuple[str, ...] = (
         if need + DISK_MARGIN_GB > free:
             # Rounded apart (need up, free down; the margin included): never "needs about 10 GB, but only 10 GB".
             r.block([c], f"Not enough free disk space: {c.title} needs about {math.ceil(need + DISK_MARGIN_GB)} GB, "
-                         f"but only {math.floor(max(0.0, free))} GB is free on drive {drive}. Free up space (or move "
+                         f"but only {math.floor(max(0.0, free))} GB is free on {disk}. Free up space (or move "
                          f"the Spellcast3D folder to a bigger drive) and start again.")
         else:
             kept = c.disk_kept_gb(torch_twin, fresh)
@@ -195,19 +307,35 @@ def _check_disk(r: Report, todo: list[Component], reinstall: tuple[str, ...] = (
             torch_twin = torch_twin or c.needs_torch
     need_text = (f" (this install needs about {total_need:.0f} GB)" if total_need >= 1
                  else " (this install needs less than 1 GB)" if total_need > 0 else "")
-    r.info.append(f"Free disk space on drive {drive} {usage.free / 1e9:.0f} GB{need_text}")
+    r.info.append(f"Free disk space on {disk} {usage.free / 1e9:.0f} GB{need_text}")
     # Temporary files go to code\tmp on this drive (runner.Ctx.env). pip's download cache is elsewhere:
     cache = pip_cache_dir()
-    if any(c.needs_torch and c.id not in r.blocked for c in todo) and cache.drive.lower() != paths.ROOT.drive.lower():
+    if any(c.needs_torch and c.id not in r.blocked for c in todo) and not _same_disk(cache, paths.ROOT):
         try:
-            cache_free = shutil.disk_usage(cache.anchor or cache).free / 1e9
+            cache_free = shutil.disk_usage(_existing(cache)).free / 1e9
         except OSError:
             return
         if cache_free < CACHE_MIN_GB:
-            r.warnings.append(f"Only {cache_free:.1f} GB is free on drive {cache.drive}, where pip keeps its "
+            r.warnings.append(f"Only {cache_free:.1f} GB is free on {disk_of(cache)}, where pip keeps its "
                               f"downloads ({cache}). PyTorch (3.5 GB) cannot be kept there, so it is downloaded "
                               f"once for each tool that needs it, and a partial file may stay there. Free up "
-                              f"about {CACHE_MIN_GB:.0f} GB on {cache.drive} to download it only once.")
+                              f"about {CACHE_MIN_GB:.0f} GB there to download it only once.")
+
+
+def _existing(path: Path) -> Path:
+    """The folder itself, or the nearest one above it that exists."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+def _same_disk(a: Path, b: Path) -> bool:
+    if os.name == "nt":
+        return a.drive.lower() == b.drive.lower()
+    try:
+        return os.stat(_existing(a)).st_dev == os.stat(_existing(b)).st_dev
+    except OSError:
+        return True
 
 
 def _reachable(url: str) -> str | None:

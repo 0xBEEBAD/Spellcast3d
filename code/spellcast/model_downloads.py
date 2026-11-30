@@ -62,7 +62,7 @@ from . import paths
 from .install import models
 from .installer_bg import INSTALL_LOCK, BackgroundInstall, lock_held
 from .multiview import pump_output
-from .procman import ToolError, hub_has_console, kill_tree, spawn_in_job
+from .procman import ToolError, hub_has_console, kill_tree, spawn_flags, spawn_in_job
 
 log = logging.getLogger(__name__)
 
@@ -247,7 +247,7 @@ class BackgroundDownload:
         argv = [str(self.python), str(self.script), "--model", self.model, "--models", str(self.folder),
                 "--quality", self.quality]
         env = paths.clean_env(None, models.hf_caches_env())    # the artist's HF caches, which clean_env scrubs
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | (0 if hub_has_console() else subprocess.CREATE_NO_WINDOW)
+        flags = spawn_flags(hub_has_console())
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -337,7 +337,7 @@ async def hi3d_calibration(log_file: Path) -> None:
     if argv is None:
         return
     env = paths.clean_env(paths.PIXAL3D, components.pixal3d_calibration_env())
-    flags = subprocess.CREATE_NEW_PROCESS_GROUP | (0 if hub_has_console() else subprocess.CREATE_NO_WINDOW)
+    flags = spawn_flags(hub_has_console())
     try:
         proc = spawn_in_job(argv, paths.PIXAL3D_DIR, env, flags)
     except OSError as e:

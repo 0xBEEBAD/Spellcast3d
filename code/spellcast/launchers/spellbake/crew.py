@@ -27,7 +27,7 @@ import sys
 import threading
 import traceback
 from collections.abc import Callable
-from multiprocessing import shared_memory
+from multiprocessing import resource_tracker, shared_memory
 from pathlib import Path
 from typing import Any
 
@@ -62,9 +62,19 @@ def share(thing: Any) -> tuple[shared_memory.SharedMemory, dict[str, Any]]:
     return block, {"name": block.name, "pickle": base64.b64encode(data).decode("ascii"), "spans": spans}
 
 
+def _opened(name: str) -> shared_memory.SharedMemory:
+    """Another process's block, opened by its name. Off Windows, Python 3.11 also signs an opened block up with the
+    opening process's resource tracker, which then removes the block's name when that process ends - under the
+    owner and the other workers - and warns of a leak in the log: the block is its maker's to remove (release)."""
+    block = shared_memory.SharedMemory(name=name)
+    if os.name != "nt":
+        resource_tracker.unregister(block._name, "shared_memory")      # type: ignore[attr-defined]
+    return block
+
+
 def load(shared: dict[str, Any]) -> tuple[shared_memory.SharedMemory, Any]:
     """What ``share`` laid out, read in place: its arrays are views of the block, and cannot be written."""
-    block = shared_memory.SharedMemory(name=shared["name"])
+    block = _opened(shared["name"])
     buffers = [block.buf[start:start + size].toreadonly() for start, size in shared["spans"]]
     return block, pickle.loads(base64.b64decode(shared["pickle"]), buffers=buffers)
 
@@ -74,7 +84,7 @@ def arrays_block(layout: list[tuple[tuple[int, ...], str]], name: str | None = N
     """Arrays of the given (shape, dtype)s in one block of shared memory: a new one, all zeros, or the block
     ``name`` another process made with the same layout."""
     sizes = [int(np.prod(shape)) * np.dtype(dtype).itemsize for shape, dtype in layout]
-    block = (shared_memory.SharedMemory(name=name) if name is not None
+    block = (_opened(name) if name is not None
              else shared_memory.SharedMemory(create=True, size=max(sum(sizes), 1)))
     arrays, start = [], 0
     for (shape, dtype), size in zip(layout, sizes):

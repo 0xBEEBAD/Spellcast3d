@@ -480,7 +480,7 @@ def test_a_failed_move_puts_everything_back(layout: Path, monkeypatch: pytest.Mo
     def no_junction(link: Path, target: Path) -> None:
         raise OSError("mklink: not supported here")
 
-    monkeypatch.setattr(models, "_make_junction", no_junction)
+    monkeypatch.setattr(models, "_make_link", no_junction)
     lines: list[str] = []
     assert not models.link_pixal3d_models(lines.append)
     assert not models.is_junction(link) and _tree(link) == before_old and _tree(target) == before_new
@@ -496,7 +496,7 @@ def test_links_to_models_pixal3d_are_made_and_mended(layout: Path) -> None:
     os.rmdir(link)
     gone = layout / "gone"
     gone.mkdir()
-    models._make_junction(link, gone)
+    models._make_link(link, gone)
     gone.rmdir()                                                             # a link that points nowhere
     assert models.pixal3d_link_work() is not None
     assert models.link_pixal3d_models(lambda line: None)
@@ -504,7 +504,7 @@ def test_links_to_models_pixal3d_are_made_and_mended(layout: Path) -> None:
     os.rmdir(link)
     own = layout / "my weights"
     own.mkdir()
-    models._make_junction(link, own)                                         # the artist's own link: left alone
+    models._make_link(link, own)                                         # the artist's own link: left alone
     assert models.pixal3d_link_work() is None
 
 

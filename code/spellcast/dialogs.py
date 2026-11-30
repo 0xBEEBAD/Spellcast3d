@@ -1,12 +1,14 @@
-"""Native Windows dialogs the hub opens for the page (the page runs on this PC: server.LOCAL_CLIENTS): the folder
+"""Native dialogs the hub opens for the page (the page runs on this PC: server.LOCAL_CLIENTS): the folder
 picker of "Import folder" (the browser's own folder upload dialog would carry Edge's "Upload from mobile" button and
-read every file through the page; the hub reads the folder itself). A PowerShell child shows the dialog (Windows
-PowerShell is on every Windows PC); with SPELLCAST_NO_EXPLORER=1 (tests) nothing opens and None comes back.
+read every file through the page; the hub reads the folder itself). On Windows a PowerShell child shows the dialog
+(Windows PowerShell is on every Windows PC); on a Linux desktop zenity or kdialog does, whichever is installed.
+With SPELLCAST_NO_EXPLORER=1 (tests) nothing opens and None comes back.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from typing import Optional
 
@@ -35,14 +37,35 @@ if ($ok -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write([Sys
 TIMEOUT = 900.0         # the artist may take a while
 
 
+def unavailable() -> Optional[str]:
+    """Why no folder dialog can open on this computer, for the artist (None: one can, or dialogs are switched off
+    for a test). Windows always has one; elsewhere it takes a desktop session and zenity or kdialog."""
+    if os.name == "nt" or not exports.explorer_allowed():
+        return None
+    if not exports.desktop_here():
+        return ("A folder dialog needs a desktop, and Spellcast3D runs without one here (started over SSH?). "
+                "Start it from a terminal of the desktop session.")
+    if not (shutil.which("zenity") or shutil.which("kdialog")):
+        return "No folder dialog program was found. Install zenity (Ubuntu / Debian: sudo apt install zenity)."
+    return None
+
+
 def pick_folder(title: str = "Choose the folder with the props' images, then press Open") -> Optional[str]:
     """The folder the artist picks (its path), or None (cancelled, no dialog possible, SPELLCAST_NO_EXPLORER=1)."""
-    if not exports.explorer_allowed() or os.name != "nt":
+    if not exports.explorer_allowed() or not exports.desktop_here():
         return None
     env = {**os.environ, "SPELLCAST_DIALOG_TITLE": title}
+    if os.name == "nt":
+        argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass",
+                "-Command", _SCRIPT]
+    elif shutil.which("zenity"):
+        argv = ["zenity", "--file-selection", "--directory", f"--title={title}"]
+    elif shutil.which("kdialog"):
+        argv = ["kdialog", "--title", title, "--getexistingdirectory", os.path.expanduser("~")]
+    else:
+        return None
     try:
-        run = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass",
-                              "-Command", _SCRIPT], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        run = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
                              env=env, timeout=TIMEOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None

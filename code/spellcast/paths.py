@@ -3,17 +3,18 @@
 STDLIB ONLY. The installer imports this module with the bare portable Python,
 before any venv or third-party package exists.
 
-Layout (release zip == git repo root):
+Layout (release zip == git repo root; on Linux a git clone, started by the .sh twins of the .bat files):
 
     spellcast3d/
-      run-browser/run-spellcast3d.bat     user double-clicks this
+      run-browser/run-spellcast3d.bat     user double-clicks this (Linux: run-spellcast3d.sh)
       spellcast3d-config.ini              the artist's choices that decide what is installed (gitignored; made
                                           from code/spellcast/config-template.ini, see spellcast/config.py)
       prompt-library.json                 the artist's prompt library, shared by every project (gitignored;
                                           spellcast/promptlib.py)
-      tools/python/                       portable CPython 3.11.9 (NuGet full layout, gitignored)
-      tools/git/                          portable MinGit (gitignored)
-      tools/*.bat                         environment / launcher / update scripts
+      tools/python/                       portable CPython 3.11 (gitignored; Windows: NuGet's full layout in the
+                                          zip; Linux: a standalone build its start script downloads)
+      tools/git/                          portable MinGit (gitignored; Linux uses the system's git)
+      tools/*.bat, tools/*.sh             environment / launcher / update scripts
       code/spellcast/                     the hub (this package)
       code/forge/                         git submodule: Forge Neo (the image generator the config can pick instead
                                           of Qwen-Image 2.1)
@@ -44,6 +45,7 @@ models/ holds a tracked README.txt and a .gitkeep per folder; everything else in
 
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
@@ -55,7 +57,11 @@ TOOLS: Path = ROOT / "tools"
 PACKAGE: Path = CODE / "spellcast"
 
 PORTABLE_PYTHON_DIR: Path = TOOLS / "python"
-PORTABLE_PYTHON: Path = PORTABLE_PYTHON_DIR / "python.exe"
+PORTABLE_PYTHON: Path = PORTABLE_PYTHON_DIR / "python.exe" if os.name == "nt" else PORTABLE_PYTHON_DIR / "bin" / "python3"
+# The scripts an artist starts, as messages name them, and how one is started.
+LAUNCHER = "run-spellcast3d.bat" if os.name == "nt" else "run-spellcast3d.sh"
+UPDATER = "update.bat" if os.name == "nt" else "update.sh"
+START_AGAIN = f"double-click {LAUNCHER}" if os.name == "nt" else f"run {LAUNCHER}"
 PORTABLE_GIT_DIR: Path = TOOLS / "git"
 PORTABLE_GIT: Path = PORTABLE_GIT_DIR / "cmd" / "git.exe"
 
@@ -198,8 +204,17 @@ def venv_dir(venv_id: str) -> Path:
 
 
 def venv_python(venv_id: str) -> Path:
-    # Windows' venv layout; elsewhere (a Linux test pod: code/devtools/pod) the POSIX one
+    # Windows' venv layout, elsewhere the POSIX one
     return venv_dir(venv_id) / "Scripts" / "python.exe" if os.name == "nt" else venv_dir(venv_id) / "bin" / "python"
+
+
+def shown(path: Path | str) -> str:
+    """A file or folder as a message names it: from the Spellcast3D folder when it lies in it, in this system's
+    notation (a text written with backslashes reads with slashes off Windows)."""
+    text = str(path)
+    with contextlib.suppress(ValueError):
+        text = str(Path(path).relative_to(ROOT)) if Path(path).is_absolute() else text
+    return text if os.name == "nt" else text.replace("\\", "/")
 
 
 def log_file(name: str) -> Path:
@@ -256,19 +271,19 @@ def clean_env(venv_id: str | None = None, extra: dict[str, str] | None = None) -
     """Environment for a child process (installer step or tool server).
 
     - scrubs variables that would redirect caches or inject arguments
-    - puts the venv's Scripts dir (if any), portable git and portable python first on PATH
+    - puts the venv's programs (Scripts, or bin off Windows), portable git and portable python first on PATH
     - sets the Python hygiene flags every tool expects
     """
     env = {k: v for k, v in os.environ.items()
            if k.upper() not in _SCRUB_EXACT and not k.upper().startswith(_SCRUB_PREFIXES)}
 
     path_parts: list[str] = []
-    if venv_id is not None:   # the venv's programs (ninja, ...): Scripts on Windows, bin on a Linux test pod
+    if venv_id is not None:   # the venv's programs (ninja, ...)
         path_parts.append(str(venv_dir(venv_id) / ("Scripts" if os.name == "nt" else "bin")))
     if PORTABLE_GIT.exists():
         path_parts.append(str(PORTABLE_GIT.parent))
     if PORTABLE_PYTHON.exists():
-        path_parts.append(str(PORTABLE_PYTHON_DIR))
+        path_parts.append(str(PORTABLE_PYTHON.parent))
     old_path = env.get("PATH") or env.get("Path") or ""
     for k in [k for k in env if k.upper() == "PATH"]:
         del env[k]
@@ -284,6 +299,7 @@ def clean_env(venv_id: str | None = None, extra: dict[str, str] | None = None) -
         "GRADIO_ANALYTICS_ENABLED": "False",
         "HF_HUB_DISABLE_TELEMETRY": "1",
         "DO_NOT_TRACK": "1",
+        "SPELLCAST_START_AGAIN": START_AGAIN,     # the tools' messages name this system's start script with it
         # gradio probes its own local URL at startup; a system proxy must not intercept it
         "NO_PROXY": "127.0.0.1,localhost",
         "no_proxy": "127.0.0.1,localhost",

@@ -3431,7 +3431,7 @@ def startup_hint(exc: BaseException) -> str:
         return ("Qwen-Image ran out of memory while loading (it needs about 11 GB of RAM and video memory together). "
                 "Close other programs, then start Qwen-Image again.")
     return ("Qwen-Image could not start (the error is above). Start it again; if it keeps failing, close Spellcast3D "
-            "and double-click run-spellcast3d.bat again to repair it.")
+            f"and {sdcpp.START_AGAIN} again to repair it.")
 
 
 def main() -> int:
@@ -3443,8 +3443,8 @@ def main() -> int:
         print(f"[spellcast] Unknown quality {args.quality!r}: using {DEFAULT_QUALITY}.", flush=True)
     missing_runtime = sdcpp.missing_files(sdcpp_dir)
     if missing_runtime:
-        print(f"[spellcast] Missing in {sdcpp_dir}: {', '.join(missing_runtime)}. Close Spellcast3D and double-click "
-              "run-spellcast3d.bat again to repair Qwen-Image.", flush=True)
+        print(f"[spellcast] Missing in {sdcpp_dir}: {', '.join(missing_runtime)}. Close Spellcast3D and "
+              f"{sdcpp.START_AGAIN} again to repair Qwen-Image.", flush=True)
         return 2
     # The engine's libraries (1.1 GB with the CUDA runtime) are read ahead like the weights: from a cold cache
     # Windows pages them in piece by piece as the first context is made (14 s where the drive answered slowly).

@@ -86,6 +86,10 @@ from pydantic import BaseModel, Field
 import spconv_shim                                        # launchers/ (this script's folder)
 from _loopback_guard import LoopbackGuard, is_loopback
 
+# How the artist starts Spellcast3D again, as the hub names it on this system (paths.START_AGAIN, handed down in the
+# environment); Windows' words when the tool is started by hand.
+START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcast3d.bat")
+
 # The triangles the hub can ask for: two per vertex of 0.25 to 99 thousand (it asks a smaller size for the least).
 # Keep in sync with adapters/triflow.py.
 MIN_FACES = 500
@@ -810,15 +814,15 @@ def build_app(engine: Any, gpu: GpuWorker, progress: Progress, projects_root: Pa
 def startup_hint(exc: BaseException) -> str:
     low = str(exc).lower()
     if isinstance(exc, ImportError):
-        return ("TriFlow's Python environment is incomplete (" + str(exc) + "). Close Spellcast3D and double-click "
-                "run-spellcast3d.bat again to repair it.")
+        return ("TriFlow's Python environment is incomplete (" + str(exc) + "). Close Spellcast3D and "
+                f"{START_AGAIN} again to repair it.")
     if isinstance(exc, MemoryError) or "not enough memory" in low or "paging file" in low:
         return ("TriFlow ran out of system memory (RAM) while loading its models (about 1.3 GB). Close other "
                 "programs, then start TriFlow again.")
     if isinstance(exc, FileNotFoundError):
         return MODELS_MISSING
     return ("TriFlow could not start (the error is above). Start it again; if it keeps failing, close Spellcast3D "
-            "and double-click run-spellcast3d.bat again to repair it.")
+            f"and {START_AGAIN} again to repair it.")
 
 
 def missing_parts(repo: Path) -> list[str]:
@@ -837,8 +841,8 @@ def main() -> int:
     if missing:
         weights_only = all(part.startswith("checkpoints/") for part in missing)
         print(f"[spellcast] Missing in {repo}: {', '.join(missing)}. " + (
-            MODELS_MISSING if weights_only else "Close Spellcast3D and double-click run-spellcast3d.bat again: "
-                                                "it repairs TriFlow's files."), flush=True)
+            MODELS_MISSING if weights_only else f"Close Spellcast3D and {START_AGAIN} again: it repairs TriFlow's "
+                                                "files."), flush=True)
         return 2
     configure_env(repo)
     gpu = GpuWorker()

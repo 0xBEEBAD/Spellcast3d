@@ -298,7 +298,7 @@ class Worker:
                                              getattr(subprocess, "CREATE_NO_WINDOW", 0), stdin=subprocess.PIPE)
         except OSError as e:
             raise StageError(f"Spellcast3D could not start the program that {self.does} ({e}). Run "
-                             "tools/update.bat, or download Spellcast3D again.") from e
+                             f"tools/{paths.UPDATER}, or download Spellcast3D again.") from e
         self._one = threading.Lock()            # a command and its answer: never two threads' at once
 
     def call(self, request: dict[str, Any]) -> dict[str, Any]:

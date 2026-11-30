@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import ctypes
 import logging
 import logging.handlers
@@ -16,7 +17,7 @@ from typing import IO
 import httpx
 import uvicorn
 
-from . import __version__, paths
+from . import __version__, exports, locks, paths
 from .installer_bg import BackgroundInstall, console_echo, console_touched, installer_argv
 from .procman import ToolError, find_free_port, hub_has_console, port_is_free
 from .server import LOOPBACK_NAMES, create_app
@@ -73,21 +74,16 @@ class _AlreadyRunning(Exception):
 
 
 def _hold_hub_lock() -> IO[bytes] | None:
-    """Lock code/venvs/.hub.lock for as long as this hub runs (Windows releases it when the process
-    dies). tools/update.bat and the installer check it: they must not replace files the hub and its
+    """Lock code/venvs/.hub.lock for as long as this hub runs (the system releases it when the process
+    dies). The update script and the installer check it: they must not replace files the hub and its
     tools are using. Returns the open file (keep it), or None when it cannot be created (the hub then
     runs without it). Raises _AlreadyRunning when another hub holds it."""
-    import msvcrt
-
     try:
         paths.VENVS.mkdir(parents=True, exist_ok=True)
         f = open(paths.VENVS / ".hub.lock", "a+b")
     except OSError:
         return None
-    f.seek(0)
-    try:
-        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-    except OSError:
+    if not locks.take(f):
         f.close()
         raise _AlreadyRunning() from None
     return f
@@ -140,9 +136,10 @@ def main(argv: list[str] | None = None) -> int:
     _setup_logging()
     settings = SettingsStore()
     merged = settings.get()
-    # SPELLCAST_NO_BROWSER=1: never open a browser tab (tests and automation restart the hub often).
+    # SPELLCAST_NO_BROWSER=1: never open a browser tab (tests and automation restart the hub often). Without a
+    # desktop none is opened either: Python would start a text browser in this very terminal.
     open_browser = (args.open_browser and bool(merged.get("open_browser", True))
-                    and os.environ.get("SPELLCAST_NO_BROWSER") != "1")
+                    and os.environ.get("SPELLCAST_NO_BROWSER") != "1" and exports.desktop_here())
     wanted = args.port or int(merged["ports"]["hub"])
     port = wanted
     if not port_is_free(wanted):
@@ -190,6 +187,10 @@ def main(argv: list[str] | None = None) -> int:
     # signal; make that a KeyboardInterrupt instead of an abrupt exit code 3.
     if hasattr(signal, "SIGBREAK"):
         signal.signal(signal.SIGBREAK, signal.default_int_handler)
+    if hasattr(signal, "SIGHUP"):
+        # A closed terminal or a dropped SSH session hangs up: stop the tools like Ctrl+C does (uvicorn itself
+        # only takes SIGINT and SIGTERM, and an unhandled hang-up would end the hub with its tools left to be killed).
+        signal.signal(signal.SIGHUP, lambda *_: setattr(server, "should_exit", True))
     try:
         asyncio.run(run())
     except KeyboardInterrupt:
@@ -197,7 +198,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if lock is not None:
             lock.close()   # the tools have stopped: update.bat may run now
-    print("\nSpellcast3D has stopped. You can close this window.", flush=True)
+    with contextlib.suppress(OSError):      # the terminal may be gone
+        print("\nSpellcast3D has stopped. You can close this window.", flush=True)
     return 0
 
 

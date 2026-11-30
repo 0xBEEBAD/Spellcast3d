@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, TextIO
 
-from .. import paths
+from .. import lifeline, paths
 from .progress import Measure, Progress
 
 LOG_ROTATE_BYTES = 20_000_000
@@ -31,14 +31,21 @@ def pip_cache_dir() -> Path:
     """Where pip keeps its downloads for every venv (PIP_CACHE_DIR if the user set one)."""
     if os.environ.get("PIP_CACHE_DIR"):
         return Path(os.environ["PIP_CACHE_DIR"])
+    if os.name != "nt":         # (a child's XDG_CACHE_HOME is taken away: paths.clean_env)
+        return Path.home() / ".cache" / "pip"
     local = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(local) / "pip" / "cache"
 
 
+def disk_of(path: Path) -> str:
+    """The disk a folder is on, as a message names it: its drive on Windows, elsewhere the folder itself."""
+    return f"drive {path.drive.upper()}" if path.drive else f"the disk of {path}"
+
+
 def disk_full_reason() -> str:
-    drives = sorted({p.drive.upper() or str(p) for p in (paths.ROOT, pip_cache_dir())})
-    return (f"A disk is full (drive {' or '.join(drives)}). Free up some space, then start Spellcast3D again "
-            f"(finished downloads are kept). Details are in code\\logs\\install.log.")
+    disks = sorted({disk_of(p) for p in (paths.ROOT, pip_cache_dir())})
+    return (f"A disk is full ({' or '.join(disks)}). Free up some space, then start Spellcast3D again "
+            f"(finished downloads are kept). Details are in {paths.shown(paths.log_file('install'))}.")
 
 
 class InstallError(Exception):
@@ -206,8 +213,9 @@ class Ctx:
                  cwd=paths.venv_dir(venv_id), env=self.env(venv_id), fail=fail)
 
     def _stream(self, argv: list[str], cwd: Path, env: dict[str, str]) -> int:
+        # tied to the installer (Linux): pip or git must not work on in a venv after the installer was killed
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, preexec_fn=lifeline.tie())
         assert proc.stdout is not None
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         pending = ""

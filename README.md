@@ -1,5 +1,7 @@
 # Spellcast3D
 
+**[Windows Installer (Zip)](https://github.com/IgorAherne/spellcast3d/releases/latest)** &nbsp;|&nbsp; **[Linux Installer (Zip)](https://github.com/IgorAherne/spellcast3d/releases/latest)**
+
 A free, open-source app specifically designed to <b>efficiently</b> make many game-ready 3D assets.</br>
 Runs **on your own PC**, in a browser. You need 8GB vram NVIDIA gpu and 16GB ram.
 
@@ -20,6 +22,8 @@ So - the more 3D assets you create at once, the more time you save.
 
 ![4 assets made one at a time load a neural net 12 times; stage by stage, only 3 times](spellcast3d-stage-by-stage.gif)
 
+<br>
+
 | Stage | What it does | Tool |
 |---|---|---|
 | Images | render or import images or character sheets</br>create tileable textures | Qwen-Image 2.1 Turbo (built in)</br>FLUX.3 Klein / Forge Neo (optional) |
@@ -30,7 +34,7 @@ So - the more 3D assets you create at once, the more time you save.
 
 ## Requirements
 
-- Windows 10 or 11, 64-bit
+- Windows 10 or 11, 64-bit, or Linux (see [Linux](#linux) below)
 - NVIDIA graphics card with 8 GB of video memory or more, GTX 10xx series or newer</br>(RTX 30xx and newer are
   the fastest)
 - 16 GB of RAM
@@ -48,6 +52,20 @@ Don't worry about Python, git or CUDA: they are inside the zip.
 
 Initial startup takes a few minutes and opens your browser.</br>
 The AI tools then install in the background (30 to 90 minutes, mostly downloads).
+
+### Linux
+
+The same cards and the same stages. You need a 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04,
+Debian 12, Fedora 36, or later), NVIDIA's own driver 570 or newer, `git`, `curl`, `unzip` and a C compiler
+(Ubuntu / Debian: `sudo apt install git curl unzip build-essential`).</br>
+
+1. Download `spellcast3d-<version>-linux.zip` from the
+   [Releases page](https://github.com/IgorAherne/spellcast3d/releases)
+2. Unzip it into a short place, for example your home folder: the zip holds one folder, `spellcast3d`.
+3. In a terminal, in that folder: `./run-browser/run-spellcast3d.sh`
+
+The first start downloads Spellcast3D's own Python into the folder and then goes on as on Windows.</br>
+Nothing else is installed into your system. Update with `tools/update.sh`.
 
 ## Image generators
 

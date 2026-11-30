@@ -36,7 +36,7 @@ from typing import IO, Any, Callable
 from . import gpu, paths
 from .install import models
 from .installer_bg import INSTALL_LOCK, BackgroundInstall, lock_held
-from .procman import ToolError, hub_has_console, kill_tree, spawn_in_job
+from .procman import ToolError, hub_has_console, kill_tree, spawn_flags, spawn_in_job
 
 log = logging.getLogger(__name__)
 
@@ -222,7 +222,7 @@ class BackgroundDownload:
         env = paths.clean_env(paths.PIXAL3D, {"HF_HOME": str(hf_cache(self.models_root).parent),
                                               "HF_HUB_OFFLINE": "1", "CUDA_VISIBLE_DEVICES": "-1",
                                               **gpu.pixal3d_card_env(card)})
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | (0 if hub_has_console() else subprocess.CREATE_NO_WINDOW)
+        flags = spawn_flags(hub_has_console())
         try:
             self.copier = spawn_in_job(argv, self.repo, env, flags)
         except OSError as e:
@@ -261,7 +261,7 @@ class BackgroundDownload:
         env.pop("HF_HUB_OFFLINE", None)
         if _partial_bytes(models.hf_repo_folder(cache, REPO)) >= RESUME_OVER_HTTPS_BYTES:
             env["HF_HUB_DISABLE_XET"] = "1"     # continued where it stopped (Xet would start the file again)
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | (0 if hub_has_console() else subprocess.CREATE_NO_WINDOW)
+        flags = spawn_flags(hub_has_console())
         try:
             cache.mkdir(parents=True, exist_ok=True)
             self.log_file.parent.mkdir(parents=True, exist_ok=True)

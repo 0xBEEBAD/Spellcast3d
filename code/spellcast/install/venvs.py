@@ -15,11 +15,15 @@ PIP_VERSION = "26.2.1"
 # Packages whose big files are the same bytes in every venv that has the same torch (they come from the same
 # wheels): share_identical_files() makes a new venv's copies hard links to an existing venv's. A top-level name
 # matches the package folder, its ".libs" folder and its top-level extension (flash_attn_2_cuda.cp311-win_amd64.pyd).
+# "nvidia" and "cusparselt" are the CUDA libraries a Linux torch brings as packages of their own (Windows' are
+# inside torch).
 SHARED_PACKAGES: tuple[str, ...] = (
     "torch", "torchvision", "torchaudio", "triton", "xformers", "flash_attn", "flash_attn_2_cuda", "numpy", "scipy",
-    "spconv", "cumm", "cv2", "open3d", "llvmlite", "nvdiffrast", "o_voxel",
+    "spconv", "cumm", "cv2", "open3d", "llvmlite", "nvdiffrast", "o_voxel", "nvidia", "cusparselt",
 )
 SHARE_MIN_BYTES = 1_000_000     # smaller files are not worth a link
+# The base Python's program in the folder a venv's pyvenv.cfg calls "home".
+BASE_PYTHON_NAME = "python.exe" if os.name == "nt" else "python3"
 
 
 def _read_cfg(venv_id: str) -> dict[str, str] | None:
@@ -35,22 +39,26 @@ def _read_cfg(venv_id: str) -> dict[str, str] | None:
     return values
 
 
+def _base_there(cfg: dict[str, str]) -> bool:
+    return (Path(cfg.get("home", "")) / BASE_PYTHON_NAME).exists()
+
+
 def usable(venv_id: str) -> bool:
-    """The venv's python.exe exists and the base Python it points to exists too."""
+    """The venv's Python exists (off Windows it is a link: the Python it leads to) and the base Python it points to
+    exists too."""
     cfg = _read_cfg(venv_id)
-    return (paths.venv_python(venv_id).exists() and cfg is not None
-            and (Path(cfg.get("home", "")) / "python.exe").exists())
+    return paths.venv_python(venv_id).exists() and cfg is not None and _base_there(cfg)
 
 
 def repair_if_moved(venv_id: str, base_python: Path) -> bool:
     """Point the venv at base_python again after the Spellcast3D folder was moved or renamed.
 
     A venv made by `python -m venv` only records the base Python's absolute folder
-    (pyvenv.cfg "home"); nothing we run depends on any other absolute path in it.
-    Returns True when the file was rewritten.
+    (pyvenv.cfg "home") and, off Windows, links its own python to the base Python's absolute path; nothing we run
+    depends on any other absolute path in it. Returns True when the file was rewritten.
     """
     cfg = _read_cfg(venv_id)
-    if cfg is None or (Path(cfg.get("home", "")) / "python.exe").exists():
+    if cfg is None or _base_there(cfg):
         return False
     if cfg.get("version", "").split(".")[:2] != [str(v) for v in sys.version_info[:2]]:
         return False  # made by another Python version: must be recreated, not repointed
@@ -64,6 +72,11 @@ def repair_if_moved(venv_id: str, base_python: Path) -> bool:
             line = f"executable = {base_python}"
         lines.append(line)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        for link in paths.venv_python(venv_id).parent.glob("python*"):
+            if link.is_symlink() and os.path.isabs(os.readlink(link)):
+                link.unlink()
+                link.symlink_to(base_python)
     return True
 
 
@@ -75,7 +88,7 @@ def _make_writable_and_retry(func, path, _exc_info):
 def pip_intact(venv_id: str) -> bool:
     """pip is completely installed in the venv. pip writes pip-*.dist-info/RECORD last, so a pip whose
     install was cut off (window closed, power cut) has no RECORD - even when `pip --version` still works."""
-    sp = paths.venv_dir(venv_id) / "Lib" / "site-packages"
+    sp = site_packages(paths.venv_dir(venv_id))
     return (sp / "pip" / "__init__.py").exists() and any(sp.glob("pip-*.dist-info/RECORD"))
 
 
@@ -118,7 +131,7 @@ def ensure(ctx: Ctx, venv_id: str, title: str, fresh: bool) -> None:
         # offline, and nothing else installed so far is lost. (ensurepip does nothing while a
         # pip-*.dist-info is present.)
         ctx.out.line(f"The Python environment of {title} was not finished last time; finishing it.")
-        sp = target / "Lib" / "site-packages"
+        sp = site_packages(target)
         try:
             for leftover in [sp / "pip", *sp.glob("pip-*.dist-info"), *sp.glob("~ip*")]:
                 if leftover.exists():
@@ -131,13 +144,17 @@ def ensure(ctx: Ctx, venv_id: str, title: str, fresh: bool) -> None:
     ctx.run([str(paths.venv_python(venv_id)), "-m", "pip", "install", f"pip=={PIP_VERSION}"],
             cwd=target, env=ctx.env(venv_id),
             fail=f"Could not set up pip for {title}. Check your internet connection and start again. If it "
-                 f"keeps failing, close Spellcast3D, delete the folder code\\venvs\\{venv_id} and start again.")
+                 f"keeps failing, close Spellcast3D, delete the folder {paths.shown(paths.venv_dir(venv_id))} and "
+                 f"start again.")
 
 
 # ---- identical files shared between venvs ------------------------------------------------------------------
 
 def site_packages(venv: Path) -> Path:
-    return venv / "Lib" / "site-packages"
+    """Where a venv of this Python keeps its packages."""
+    if os.name == "nt":
+        return venv / "Lib" / "site-packages"
+    return venv / "lib" / f"python{sys.version_info[0]}.{sys.version_info[1]}" / "site-packages"
 
 
 def torch_dist(venv: Path) -> str | None:

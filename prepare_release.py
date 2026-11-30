@@ -14,9 +14,12 @@
         Would these binaries run on a CPU without AVX2? PATH: a .pyd / .dll / .exe, a wheel, or a folder of them
         (another project's release folder, a wheel just built). `check` asks the same of everything Spellcast3D
         ships and installs. Exits non-zero when one needs AVX2.
-    python prepare_release.py build        [--from-worktree] [--allow-unpushed] [--out DIR] [--no-zip]
-        Assemble release/staging/spellcast3d/ and zip it to release/spellcast3d-<version>-windows.zip. The folder
-        shows an artist what they use and nothing else (code/spellcast/install/layout.py).
+    python prepare_release.py build        [--system windows|linux|all] [--from-worktree] [--allow-unpushed]
+                                           [--out DIR] [--no-zip]
+        Assemble release/staging/spellcast3d/ and zip it to release/spellcast3d-<version>-windows.zip, and the same
+        for Linux (release/staging/spellcast3d-linux/, spellcast3d-<version>-linux.zip: no tools/python or
+        tools/git in it - its first start downloads its Python, git is the system's). Each folder shows an artist
+        what they use on their system and nothing else (code/spellcast/install/layout.py).
     python prepare_release.py clean        [--yes] [--venvs] [--tools] [--submodules]
         Remove __pycache__, logs and staging from the dev tree. Dry-run unless --yes.
 
@@ -56,10 +59,18 @@ from spellcast.install import layout  # noqa: E402  (stdlib only)
 from spellcast.install import models as tool_models  # noqa: E402  (stdlib only)
 from spellcast.install import sdcpp  # noqa: E402  (stdlib only)
 from spellcast.install import submodules as nested  # noqa: E402  (stdlib only)
+from spellcast.install import wheels as prebuilt  # noqa: E402  (stdlib only)
 
 RELEASE = ROOT / "release"
 CACHE = RELEASE / "cache"
 STAGING = RELEASE / "staging" / "spellcast3d"
+
+
+def staging_of(system: str, out: Path | None = None) -> Path:
+    """Where a system's release folder is assembled: Windows' in the staging folder itself (--out: there), another
+    system's beside it under that name with the system's."""
+    base = out or STAGING
+    return base if system == "windows" else base.with_name(f"{base.name}-{system}")
 MANIFEST = paths.CODE / "release" / "manifest.json"
 WHEEL_SIDECAR = paths.WHL / "instant_meshes_brush.json"
 WHEEL_GLOB = "instant_meshes_brush-*.whl"
@@ -144,16 +155,21 @@ LICENSE_MUST_NAME = (*LICENSE_TOOL_NAMES.values(), "ADPNCL", "MeshLib", "TRELLIS
 CONFIG_NAME = paths.CONFIG_FILE.name
 CONFIG_TEMPLATE = paths.CONFIG_TEMPLATE.relative_to(ROOT).as_posix()
 
-# Files a release must contain (besides the submodules and tools/).
+# Files a release must contain (besides the submodules), whatever its system ...
 RELEASE_MUST_HAVE = (
-    "run-browser/run-spellcast3d.bat", "run-browser/support & donations.txt",
-    "tools/environment.bat", "tools/spellcast-internal.bat", "tools/update.bat",
+    "run-browser/support & donations.txt",
     "HOW TO USE - INSTRUCTIONS.txt", "README - LICENSE.txt", LICENSE_COPY,
     "code/install.py", "code/requirements-hub.txt", "code/spellcast/__init__.py",
     "code/spellcast/defaults.json", "code/spellcast/static/index.html",
-    "tools/python/python.exe", "tools/git/cmd/git.exe",
     CONFIG_NAME, CONFIG_TEMPLATE, "code/spellcast/install/requirements-qwen.txt",
 )
+# ... and its system's own: its scripts, and for Windows the portable tools (a Linux release downloads its Python at
+# the first start and uses the system's git).
+SYSTEM_MUST_HAVE = {"windows": (*layout.SCRIPTS["windows"], "tools/python/python.exe", "tools/git/cmd/git.exe"),
+                    "linux": layout.SCRIPTS["linux"]}
+# A release's text files: Windows' are checked out with CRLF, Linux' as committed (LF); each keeps that setting in
+# its own .git config, so that git sees no file as edited whatever the user's own Git config says.
+AUTOCRLF = {"windows": "true", "linux": "false"}
 # Hi3D's code (code/hi3d) is a submodule once .gitmodules names it: then a release must have it too (verify_staging).
 HI3D_SUBMODULE = ("code/hi3d", tool_models.HI3D_CODE_LANDMARK)
 SUBMODULE_LANDMARKS = {"code/forge": "launch.py", "code/pixal3d": "app.py",
@@ -400,9 +416,9 @@ def submodules() -> list[tuple[str, str]]:
     return [(e["path"], e.get("url", "")) for e in entries.values() if "path" in e]
 
 
-def left_out(path: str) -> bool:
-    """Does the release leave this repo-relative path out of its files (RELEASE_LEAVES_OUT)."""
-    return layout.left_out(path)
+def left_out(path: str, system: str = layout.HERE) -> bool:
+    """Does the release (this system's, or `system`'s) leave this repo-relative path out of its files."""
+    return layout.left_out(path, system)
 
 
 def listed_files(repo: Path) -> list[str]:
@@ -1512,10 +1528,19 @@ def check_qwen_downloads(r: Report) -> None:
     before releasing). A release GitHub does not have (HTTP 404: the engine's not published yet, or one taken down) is
     an error: every install would fail on that download."""
     r.section("Qwen-Image 2.1's pinned downloads")
-    for archive in (sdcpp.SDCPP, sdcpp.CUDART):
+    answered: dict[str, dict[str, Any] | None] = {}     # a release's assets, asked once (None: it did not answer)
+    for archive in (sdcpp.SDCPP, sdcpp.CUDART, *sdcpp.OTHER_SYSTEMS):
+        if archive is None:
+            continue
         release = f"{archive.release.repo} {archive.release.tag}"
+        if archive.release.api in answered and answered[archive.release.api] is None:
+            continue                # said for its first zip
         try:
-            assets = {a["name"]: a for a in _get_json(archive.release.api).get("assets", [])}
+            if archive.release.api not in answered:
+                answered[archive.release.api] = None
+                answered[archive.release.api] = {a["name"]: a
+                                                 for a in _get_json(archive.release.api).get("assets", [])}
+            assets = answered[archive.release.api] or {}
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 r.fail(f"GitHub has no release {release}, where the installer downloads {archive.name}: publish it "
@@ -1561,6 +1586,43 @@ def check_qwen_downloads(r: Report) -> None:
             r.ok(f"{repo}@{revision[:7]}: {len(files)} file(s) as pinned")
 
 
+def check_linux_wheels(r: Report) -> None:
+    """Linux' prebuilt wheels (install/wheels.py: downloads, not files of the checkout) are assets of their release
+    exactly as pinned, every one a component installs among them. No network: a warning."""
+    r.section("Linux' prebuilt wheels (pinned downloads)")
+    from spellcast.install import components
+
+    wanted = {*prebuilt.PIXAL3D_LINUX, *components.Imesh.linux_wheels, *components.Lato2.wheel_projects,
+              *components.Triflow.wheel_projects}
+    unpinned = sorted(wanted - set(prebuilt.LINUX))
+    if unpinned:
+        r.fail(f"code/spellcast/install/{prebuilt.LINUX_PINS_FILE.name} pins no Linux wheel of "
+               f"{', '.join(unpinned)}: a Linux install fails there")
+    release = f"{prebuilt.LINUX_RELEASE.repo} {prebuilt.LINUX_RELEASE.tag}"
+    try:
+        assets = {a["name"]: a for a in _get_json(prebuilt.LINUX_RELEASE.api).get("assets", [])}
+    except urllib.error.HTTPError as e:
+        (r.fail if e.code == 404 else r.warn)(f"could not ask GitHub about {release} ({e})"
+                                              + ("" if e.code == 404 else "; check again online"))
+        return
+    except (urllib.error.URLError, OSError, ValueError, AttributeError) as e:
+        r.warn(f"could not ask GitHub about {release} ({e}); check again online")
+        return
+    bad = 0
+    for project, (name, size, sha256) in sorted(prebuilt.LINUX.items()):
+        asset = assets.get(name)
+        if asset is None:
+            bad += 1
+            r.fail(f"{release} has no {name}: upload it there (code/release/wheels has its build script)")
+        elif asset.get("size") != size or asset.get("digest", f"sha256:{sha256}") != f"sha256:{sha256}":
+            bad += 1
+            r.fail(f"{name} of {release} is not the pinned file (size {asset.get('size')}, {asset.get('digest')}): "
+                   f"check it and update code/spellcast/install/{prebuilt.LINUX_PINS_FILE.name}")
+    if not bad and not unpinned:
+        r.ok(f"{release}: {len(prebuilt.LINUX)} wheel(s) as pinned "
+             f"({mb(sum(size for _name, size, _sha in prebuilt.LINUX.values()))})")
+
+
 def check_hi3d_downloads(r: Report) -> None:
     """Hi3D's pinned files (install/models.py HI3D_FILES, installed with Pixal3D) are still on HuggingFace as pinned: the
     LFS files by size and SHA-256, the small ones (plain git files there, whose SHA-256 the API does not give) by size;
@@ -1598,6 +1660,7 @@ def cmd_check(_args: argparse.Namespace) -> int:
     check_triflow_wheels(r)
     check_old_cpus(r)
     check_qwen_downloads(r)
+    check_linux_wheels(r)
     check_hi3d_downloads(r)
     check_files(r)
     print(f"\n{r.errors} error(s), {r.warnings} warning(s).")
@@ -1646,7 +1709,7 @@ def prepare_staging_dir(staging: Path) -> None:
     staging.parent.mkdir(parents=True, exist_ok=True)
 
 
-def stage_committed(staging: Path, allow_unpushed: bool) -> None:
+def stage_committed(staging: Path, allow_unpushed: bool, system: str = "windows") -> None:
     status = git(ROOT, "status", "--porcelain").strip()
     if status:
         lines = status.splitlines()
@@ -1672,21 +1735,22 @@ def stage_committed(staging: Path, allow_unpushed: bool) -> None:
                            "code/instant-meshes, code/lato2, code/triflow). Commit .gitmodules and the submodule "
                            "pins first.")
 
-    # Line endings: the release is checked out with CRLF text files and keeps core.autocrlf=true in its
-    # own .git config (the root's and every submodule's). Otherwise a user whose Git config says
-    # autocrlf=false would see every file as edited, and update.bat could never update.
-    # Except TriFlow and its nested repos: byte-identical to their commits, with core.autocrlf=false (and so
+    # Line endings: a Windows release is checked out with CRLF text files, a Linux release as committed, and each
+    # keeps that core.autocrlf in its own .git config (the root's and every submodule's). Otherwise a user whose
+    # Git config says the other would see every file as edited, and the update script could never update.
+    # TriFlow and its nested repos are byte-identical to their commits in both, with core.autocrlf=false (and so
     # unedited under any user config too).
+    autocrlf = f"core.autocrlf={AUTOCRLF[system]}"
     print(f"Cloning the committed state of '{branch}' (depth 1) into {staging}")
-    run_live([git_exe(), "clone", "--depth", "1", "--config", "core.autocrlf=true", "--branch", branch,
+    run_live([git_exe(), "clone", "--depth", "1", "--config", autocrlf, "--branch", branch,
               ROOT.as_uri(), staging], what="git clone")
     print("Fetching the pinned submodule commits from their GitHub repos (depth 1)")
     others = [path for path in pinned if path != TRIFLOW]
     if others:      # (no paths after "--" would mean all of them)
-        run_live([git_exe(), "-c", "core.autocrlf=true", "-C", staging, "submodule", "update", "--init", "--depth",
+        run_live([git_exe(), "-c", autocrlf, "-C", staging, "submodule", "update", "--init", "--depth",
                   "1", "--", *others], what="git submodule update")
     for path in others:
-        run([git_exe(), "-C", staging / path, "config", "core.autocrlf", "true"])
+        run([git_exe(), "-C", staging / path, "config", "core.autocrlf", AUTOCRLF[system]])
     if TRIFLOW in pinned:
         print("Fetching TriFlow and its nested submodules level by level (core.autocrlf=false, depth 1)")
         run_live([git_exe(), "-c", "core.autocrlf=false", "-C", staging, "submodule", "update", "--init", "--depth",
@@ -1694,10 +1758,15 @@ def stage_committed(staging: Path, allow_unpushed: bool) -> None:
         nested.init_triflow(git_exe(), lambda argv, cwd: run_live(argv, what="git (TriFlow's nested submodules)"),
                             staging / TRIFLOW)
     run([git_exe(), "-C", staging, "remote", "set-url", "origin", origin])
-    print(f"Leaving {', '.join(RELEASE_LEAVES_OUT)} out of the working tree (sparse checkout; still in git)")
-    run([git_exe(), "-C", staging, "sparse-checkout", "set", "--no-cone", *SPARSE_PATTERNS],
+    print(f"Leaving {', '.join(layout.leaves_out(system))} out of the working tree (sparse checkout; still in git)")
+    run([git_exe(), "-C", staging, "sparse-checkout", "set", "--no-cone", *layout.sparse_patterns_for(system)],
         what="Leaving the tests and the developers' files out (git sparse-checkout)")
-    layout.hide(staging / ".git")       # as Git for Windows does itself, unless the developer's own config says no
+    if system == "windows":
+        layout.hide(staging / ".git")   # as Git for Windows does itself, unless the developer's own config says no
+    else:
+        # A clone made on Windows notes that file names ignore case there; on the release's own system they do not.
+        for repo in ("", *pinned, *(p for p in TRIFLOW_REPOS[1:] if (staging / p / ".git").exists())):
+            run([git_exe(), "-C", staging / repo, "config", "core.ignorecase", "false"])
     for path, sha in pinned.items():
         got = git(staging / path, "rev-parse", "HEAD").strip()
         if got != sha:
@@ -1705,10 +1774,10 @@ def stage_committed(staging: Path, allow_unpushed: bool) -> None:
     print(f"  origin -> {origin}; submodules at their pinned commits")
 
 
-def stage_worktree(staging: Path) -> None:
+def stage_worktree(staging: Path, system: str = "windows") -> None:
     print(f"Copying the working tree (tracked + untracked, not ignored; no .git) into {staging}")
     total = 0
-    jobs: list[tuple[Path, str]] = [(ROOT, p) for p in listed_files(ROOT) if not left_out(p)]
+    jobs: list[tuple[Path, str]] = [(ROOT, p) for p in listed_files(ROOT) if not left_out(p, system)]
     for sub_path in gitlinks(ROOT):
         sub = ROOT / sub_path
         if not (sub / ".git").exists():
@@ -1752,9 +1821,9 @@ def stage_config(staging: Path) -> None:
         shutil.copyfile(template, staging / CONFIG_NAME)
 
 
-def git_problems_in_release(staging: Path) -> list[str]:
-    """A committed staging folder must look unedited to git on any PC: local core.autocrlf=true in every
-    repo, and `git status` clean even under a user Git config that says autocrlf=false."""
+def git_problems_in_release(staging: Path, system: str = "windows") -> list[str]:
+    """A committed staging folder must look unedited to git on any PC: its system's core.autocrlf (AUTOCRLF) set
+    locally in every repo, and `git status` clean even under a user Git config that says autocrlf=false."""
     problems = []
     repos = [Path(".")] + [Path(p) for p in gitlinks(staging, "HEAD")]
     repos += [Path(p) for p in TRIFLOW_REPOS[1:] if (staging / p / ".git").exists()]
@@ -1765,7 +1834,7 @@ def git_problems_in_release(staging: Path) -> list[str]:
         for repo in repos:
             where = staging / repo
             name = "the root" if repo == Path(".") else repo.as_posix()
-            want = "false" if name in TRIFLOW_REPOS else "true"
+            want = "false" if name in TRIFLOW_REPOS else AUTOCRLF[system]
             setting = run([git_exe(), "-C", where, "config", "--local", "core.autocrlf"], check=False).stdout.strip()
             if setting != want:
                 problems.append(f"{name} has no local core.autocrlf={want} (it has {setting or 'none'})")
@@ -1776,8 +1845,8 @@ def git_problems_in_release(staging: Path) -> list[str]:
     return problems
 
 
-def verify_staging(staging: Path, strict: bool) -> None:
-    missing = [f for f in RELEASE_MUST_HAVE if not (staging / f).is_file()]
+def verify_staging(staging: Path, strict: bool, system: str = "windows") -> None:
+    missing = [f for f in (*RELEASE_MUST_HAVE, *SYSTEM_MUST_HAVE[system]) if not (staging / f).is_file()]
     landmarks = {**SUBMODULE_LANDMARKS, **dict([HI3D_SUBMODULE] if HI3D_SUBMODULE[0] in dict(submodules()) else [])}
     missing += [f"{sub}/{landmark}" for sub, landmark in landmarks.items()
                 if not (staging / sub / landmark).is_file()]
@@ -1787,7 +1856,7 @@ def verify_staging(staging: Path, strict: bool) -> None:
     elif not (staging / "code" / "whl" / json.loads(sidecar.read_text(encoding="utf-8"))["wheel"]).is_file():
         missing.append("code/whl/<the wheel named in the sidecar>")
     junk = [d for d in ("code/venvs", "code/logs", "code/tmp", "projects", "exports", "code/settings.json",
-                        *RELEASE_LEAVES_OUT, *DEVELOPERS_OWN) if (staging / d).exists()]
+                        *layout.leaves_out(system), *DEVELOPERS_OWN) if (staging / d).exists()]
     if (staging / ".git").is_dir():                 # ... nor in the commit it holds
         junk += [f"{name} (in the release's .git)" for name in DEVELOPERS_OWN
                  if git(staging, "ls-tree", "--name-only", "HEAD", "--", name).strip()]
@@ -1798,11 +1867,15 @@ def verify_staging(staging: Path, strict: bool) -> None:
     folder_bad = [f"{p.name} lies in the release's folder, which shows an artist only "
                   f"{', '.join(sorted(shown - {'.git'}))}. Name it in code/spellcast/install/layout.py."
                   for p in sorted(staging.iterdir()) if p.name not in shown and p.name not in junk]
-    if has_git and os.name == "nt" and not layout.hidden(staging / ".git"):
+    if has_git and system == "windows" and os.name == "nt" and not layout.hidden(staging / ".git"):
         folder_bad.append(".git is not hidden (Windows' Hidden flag), so File Explorer would list it.")
-    # cmd.exe misreads .bat files with bare LF line endings (labels, blocks).
+    # cmd.exe misreads .bat files with bare LF line endings (labels, blocks) ...
     lf_bats = [p.relative_to(staging).as_posix() for d in ("run-browser", "tools") for p in (staging / d).glob("*.bat")
                if re.search(rb"(?<!\r)\n", p.read_bytes())]
+    # ... and bash a script with CRLF ones (its first line names "bash\r").
+    folder_bad += [f"{p.relative_to(staging).as_posix()} has CRLF line endings; bash needs LF "
+                   f"('*.sh text eol=lf' in .gitattributes)."
+                   for d in ("run-browser", "tools") for p in (staging / d).glob("*.sh") if b"\r" in p.read_bytes()]
     for f in missing:
         print(f"  [{'FAIL' if strict else 'WARN'}] missing from the release: {f}")
     for j in junk:
@@ -1812,7 +1885,7 @@ def verify_staging(staging: Path, strict: bool) -> None:
     for b in lf_bats:
         print(f"  [FAIL] {b} has LF line endings; cmd.exe needs CRLF. Add '*.bat text eol=crlf' to a "
               ".gitattributes (or set git config core.autocrlf true), then build again.")
-    git_bad = git_problems_in_release(staging) if (staging / ".git").is_dir() else []
+    git_bad = git_problems_in_release(staging, system) if (staging / ".git").is_dir() else []
     if (staging / TRIFLOW / ".git").exists():
         git_bad += [f"TriFlow is not byte-identical to its commits: {p}"
                     for p in nested.byte_identity_problems(git_exe(), staging / TRIFLOW, prefix=TRIFLOW + "/")][:15]
@@ -1841,10 +1914,36 @@ def print_sizes(staging: Path) -> None:
     print(f"  {'everything else':<22} {mb(total - counted):>12}")
 
 
-def make_zip(src: Path, zip_path: Path, root: str = ZIP_ROOT) -> None:
+def executables(staging: Path) -> set[str]:
+    """The files of a release folder that git marks as programs to run (mode 100755), relative to it, from the
+    index of each of its repos - or of the repository's own, for a folder staged without .git."""
+    source = staging if (staging / ".git").exists() else ROOT
+    repos = [""] + list(gitlinks(source, "HEAD")) + [p for p in TRIFLOW_REPOS[1:]]
+    found = set()
+    for repo in repos:
+        if not (source / repo / ".git").exists():
+            continue
+        for line in git(source / repo, "ls-files", "--stage").splitlines():
+            mode, _, path = line.partition("\t")
+            if mode.startswith("100755 "):
+                found.add(f"{repo}/{path}".lstrip("/"))
+    return found
+
+
+def make_zip(src: Path, zip_path: Path, root: str = ZIP_ROOT, programs: set[str] | None = None) -> None:
     """Zip src's contents to zip_path, all of it inside the one folder `root`: unpacked anywhere ("Extract here" on a
     drive, say), it never spills its files among others. What is hidden in src (.git, and the .git file of
-    each tool's checkout) is marked hidden in the zip: File Explorer, 7-Zip and WinRAR unpack it hidden again."""
+    each tool's checkout) is marked hidden in the zip: File Explorer, 7-Zip and WinRAR unpack it hidden again.
+
+    programs (a Linux release: executables' answer): the entries are written as a Unix system's, each file with
+    its mode - those paths of src to run, the others to read - which unzip and the desktops' archive programs
+    restore; Windows' Hidden flag is not written (a name with a dot is hidden there)."""
+    unix = programs is not None
+
+    def as_unix(entry: zipfile.ZipInfo, mode: int) -> None:
+        entry.create_system = 3                                     # Unix: the high half of external_attr is st_mode
+        entry.external_attr = (mode << 16) | (ZIP_FOLDER if stat.S_ISDIR(mode) else 0)
+
     tmp = zip_path.with_name(zip_path.name + ".part")
     print(f"\nZipping into {zip_path}")
     done_bytes = done_files = 0
@@ -1856,18 +1955,23 @@ def make_zip(src: Path, zip_path: Path, root: str = ZIP_ROOT) -> None:
             here = Path(dirpath)
             inside = here != src
             arc_dir = (Path(root) / here.relative_to(src)).as_posix()
-            is_hidden = inside and layout.hidden(here)
+            is_hidden = inside and not unix and layout.hidden(here)
             # A folder has an entry of its own when it is empty (git needs some: refs/tags...) or hidden.
             if inside and (is_hidden or not dirnames and not filenames):
                 entry = zipfile.ZipInfo.from_file(here, arc_dir + "/", strict_timestamps=False)
                 entry.external_attr |= ZIP_FOLDER | (ZIP_HIDDEN if is_hidden else 0)
+                if unix:
+                    as_unix(entry, stat.S_IFDIR | 0o755)
                 z.writestr(entry, "")
             for name in sorted(filenames):
                 path = here / name
                 arc_name = f"{arc_dir}/{name}"
                 z.write(path, arc_name)
-                if layout.hidden(path):
-                    z.getinfo(arc_name).external_attr |= ZIP_HIDDEN     # (written when the zip is closed)
+                if unix:                                                # (written when the zip is closed)
+                    as_unix(z.getinfo(arc_name), stat.S_IFREG | (
+                        0o755 if path.relative_to(src).as_posix() in programs else 0o644))
+                elif layout.hidden(path):
+                    z.getinfo(arc_name).external_attr |= ZIP_HIDDEN
                 done_files += 1
                 done_bytes += path.stat().st_size
                 if time.monotonic() - last >= 1.0:
@@ -1878,38 +1982,53 @@ def make_zip(src: Path, zip_path: Path, root: str = ZIP_ROOT) -> None:
 
 
 def cmd_build(args: argparse.Namespace) -> int:
-    manifest = load_manifest()
-    problems = python_problems(manifest, full=False) + git_problems(manifest)
-    if problems:
-        raise ReleaseError("tools/ is not ready:\n  " + "\n  ".join(problems))
-    staging = Path(args.out).resolve() if args.out else STAGING
+    systems = layout.SYSTEMS if args.system == "all" else (args.system,)
+    if "windows" in systems:
+        manifest = load_manifest()
+        problems = python_problems(manifest, full=False) + git_problems(manifest)
+        if problems:
+            raise ReleaseError("tools/ is not ready:\n  " + "\n  ".join(problems))
+    out = Path(args.out).resolve() if args.out else None
+    made = [build_for(system, staging_of(system, out), args) for system in systems]
+    if args.no_zip:
+        print("\nDone (not zipped): " + ", ".join(str(folder) for folder in made))
+    else:
+        print("\nDone. Built from uncommitted files: for testing only." if args.from_worktree else
+              "\nDone. Built from an unpushed commit, so it may not be able to update itself: for testing only."
+              if args.allow_unpushed else
+              "\nDone. Upload each zip as an asset of a GitHub Release (never commit one):\n  "
+              + "\n  ".join(str(zip_path) for zip_path in made))
+    return 0
+
+
+def build_for(system: str, staging: Path, args: argparse.Namespace) -> Path:
+    """One system's release folder, and its zip unless --no-zip -> the zip (the folder with --no-zip)."""
+    print(f"\n=== The release for {system.capitalize()} ===")
     prepare_staging_dir(staging)
     if args.from_worktree:
-        stage_worktree(staging)
+        stage_worktree(staging, system)
     else:
-        stage_committed(staging, args.allow_unpushed)
-
-    print("Copying tools/python and tools/git (without __pycache__)")
-    for tool_dir in (paths.PORTABLE_PYTHON_DIR, paths.PORTABLE_GIT_DIR):
-        shutil.copytree(tool_dir, staging / tool_dir.relative_to(ROOT),
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        stage_committed(staging, args.allow_unpushed, system)
+    if system == "windows":
+        print("Copying tools/python and tools/git (without __pycache__)")
+        for tool_dir in (paths.PORTABLE_PYTHON_DIR, paths.PORTABLE_GIT_DIR):
+            shutil.copytree(tool_dir, staging / tool_dir.relative_to(ROOT),
+                            ignore=shutil.ignore_patterns("__pycache__"))
     stage_config(staging)
-    verify_staging(staging, strict=not args.from_worktree)
+    verify_staging(staging, strict=not args.from_worktree, system=system)
     version = read_version(staging)
     print_sizes(staging)
     print("An artist sees in the unpacked folder: "
-          + ", ".join(sorted((p.name for p in staging.iterdir() if not layout.hidden(p)), key=str.lower)))
+          + ", ".join(sorted((p.name for p in staging.iterdir()
+                              if not (layout.hidden(p) or system != "windows" and p.name.startswith("."))),
+                             key=str.lower)))
     if args.no_zip:
-        print(f"\nDone (not zipped): {staging}")
-        return 0
-    # "-windows": GitHub names a release's automatic "Source code (zip)" spellcast3d-<version>.zip.
+        return staging
+    # "-<system>": GitHub names a release's automatic "Source code (zip)" spellcast3d-<version>.zip.
     suffix = "-worktree" if args.from_worktree else "-unpushed" if args.allow_unpushed else ""
-    zip_path = (staging.parent if args.out else RELEASE) / f"spellcast3d-{version}-windows{suffix}.zip"
-    make_zip(staging, zip_path)
-    print("\nDone. This zip is built from uncommitted files: for testing only." if args.from_worktree else
-          "\nDone. This zip may not be able to update itself: for testing only." if args.allow_unpushed else
-          "\nDone. Upload the zip as an asset of a GitHub Release (never commit it).")
-    return 0
+    zip_path = (staging.parent if args.out else RELEASE) / f"spellcast3d-{version}-{system}{suffix}.zip"
+    make_zip(staging, zip_path, programs=None if system == "windows" else executables(staging))
+    return zip_path
 
 
 # ----------------------------------------------------------------------------- clean
@@ -1992,7 +2111,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("scan-cpu", help="would these binaries run on a CPU without AVX2? (non-zero exit if not)")
     p.add_argument("paths", nargs="+", metavar="PATH", help="a .pyd / .dll / .exe, a wheel, or a folder of them")
     p.add_argument("--all", action="store_true", help="list every binary, not only those built for AVX2")
-    p = sub.add_parser("build", help="assemble the release folder and zip")
+    p = sub.add_parser("build", help="assemble the release folders and zips")
+    p.add_argument("--system", choices=(*layout.SYSTEMS, "all"), default="all",
+                   help="which system's release to build (default: all)")
     p.add_argument("--from-worktree", action="store_true",
                    help="copy the working tree (incl. uncommitted files, no .git) instead of cloning the committed state")
     p.add_argument("--allow-unpushed", action="store_true",

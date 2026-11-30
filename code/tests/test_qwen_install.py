@@ -1288,7 +1288,9 @@ def test_the_release_check_compares_the_pinned_downloads(monkeypatch: pytest.Mon
     """Each zip is looked up in its own release: the engine's in Spellcast3D's (the author's fork), the CUDA runtime's
     in the official one. A release holds only its own zip here, so asking one repository for both would fail."""
     pr = _prepare_release()
-    real = {a.release.api: a for a in (sdcpp.SDCPP, sdcpp.CUDART)}
+    real: dict[str, list[Any]] = {}     # (the engine's release holds its zip of each system)
+    for archive in (sdcpp.SDCPP, sdcpp.CUDART, *sdcpp.OTHER_SYSTEMS):
+        real.setdefault(archive.release.api, []).append(archive)
     asked: list[str] = []
     answers: dict[str, Exception] = {}  # a release's API URL -> what happens instead of GitHub answering as pinned
 
@@ -1300,8 +1302,8 @@ def test_the_release_check_compares_the_pinned_downloads(monkeypatch: pytest.Mon
             asked.append(url)
             if url in answers:
                 raise answers[url]
-            a = real[url]
-            return {"assets": [{"name": a.name, "size": a.size, "digest": f"sha256:{a.sha256}"}]}   # as GitHub answers
+            return {"assets": [{"name": a.name, "size": a.size, "digest": f"sha256:{a.sha256}"}
+                               for a in real[url]]}                                         # as GitHub answers
         repo, _, rest = url.removeprefix("https://huggingface.co/api/models/").partition("/tree/")
         revision, _, folder = rest.partition("/")
         pins = {**models.QWEN_PINS, **models.FLUX3_PINS}     # FLUX.3 Image Klein's too (the third model)

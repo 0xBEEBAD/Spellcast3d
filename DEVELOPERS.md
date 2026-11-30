@@ -49,6 +49,39 @@ Qwen-Image 2.1 is not a submodule: it runs on this project's own build of
 as a pinned zip (`code/spellcast/install/sdcpp.py`) and called in-process by
 `code/spellcast/launchers/qwen_server.py`.
 
+## Linux
+
+Artists on Linux unpack `spellcast3d-<version>-linux.zip` (see [README.md](README.md)); a plain git clone
+runs the same way. The code is the same; what differs:
+
+- **Start**: `run-browser/run-spellcast3d.sh` and `tools/update.sh`. `tools/environment.sh` downloads a
+  pinned standalone Python 3.11 into `tools/python`; git is the system's. There is no `fetch-tools` step,
+  and the installer checks each tool's submodule out when it installs the tool.
+- **PyTorch by card** (`components.torch_build`): `+cu128` as on Windows, and `+cu126` for the GTX 10xx,
+  whose kernels the Linux `+cu128` build lacks, with CUDA 12.8's runtime and cuBLAS installed over it.
+- **Prebuilt wheels** are not in git. They are assets of the `wheels` release of the
+  [Pixal3D fork](https://github.com/IgorAherne/Pixal3D/releases/tag/wheels), pinned by size and SHA-256 in
+  `code/spellcast/install/linux-wheels.json` and downloaded into `code/venvs/downloads/wheels`
+  (`install/wheels.py`). Each is built by `code/release/wheels/<name>/build_<name>_linux.sh` from the source
+  of its Windows twin, on Ubuntu 22.04 (glibc 2.35) with the CUDA 12.8 toolkit: one build for every card,
+  GTX 10xx to RTX 50xx. After a rebuild, upload the wheel to that release and put its name, size and SHA-256
+  into `linux-wheels.json`. **Never replace or delete an asset**: copies that have not updated yet still download
+  it. A rebuilt wheel gets a new file name - a higher version, or a build tag after the version
+  (`flex_gemm-0.0.1-2-cp311-cp311-linux_x86_64.whl`).
+- **Qwen-Image's engine**: `code/release/engine/build_engine_linux.sh` makes
+  `sd-spellcast-perf-<short commit>-bin-linux-cuda12-x64.zip`, an asset of the release that holds the Windows
+  zip, pinned in `sdcpp.py` (`SDCPP_LINUX`). NVIDIA's libraries come from pip packages and are linked beside
+  the engine.
+- Requirements that exist only for Windows, and pins that differ on Linux, are named once in
+  `components.py` (`WINDOWS_ONLY`, `ELSEWHERE_ALSO`, `ELSEWHERE_PINS`).
+
+`python prepare_release.py check` compares both systems' pins with what the releases hold. The rules have
+tests that run on any system; on a Linux machine, with pytest installed into the hub's environment:
+
+```bash
+code/venvs/hub/bin/python -m pytest -q -p no:cacheprovider code/tests/test_linux.py
+```
+
 ## Tests
 
 ```bat
@@ -121,8 +154,13 @@ identical, or look the same where a change is allowed to alter rounding.
    `release\staging\spellcast3d\` (keeping `.git`, so users can update with `tools\update.bat`), fetches
    the tools at their pinned commits, adds `tools\python` and `tools\git`, and writes
    `release\spellcast3d-<version>-windows.zip`, which holds everything in one folder, `spellcast3d`.
-4. Test the zip: unzip it into `C:\` on a clean machine (it becomes `C:\spellcast3d`) and run it.
-5. On GitHub: draft a release, upload the zip as an asset. Never commit the zip.
+   Then the same for Linux: `release\staging\spellcast3d-linux\` and `spellcast3d-<version>-linux.zip`,
+   with LF text files, the scripts marked as programs, and no `tools\python` or `tools\git` (its first start
+   downloads its Python; git is the system's). `--system windows` or `--system linux` builds one of the two.
+   Each zip shows only its own system's scripts (`layout.SCRIPTS`).
+4. Test the zips: unzip Windows' into `C:\` on a clean machine (it becomes `C:\spellcast3d`) and run it;
+   unzip Linux' on a Linux machine and run `./run-browser/run-spellcast3d.sh`.
+5. On GitHub: draft a release, upload both zips as assets. Never commit a zip.
 
 Never amend or force-push a released commit: users update from it.
 

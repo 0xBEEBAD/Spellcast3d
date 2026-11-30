@@ -694,7 +694,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         page = static_dir / "index.html"
         if not page.is_file():
             return HTMLResponse("<h1>Spellcast3D</h1><p>The web page files are missing "
-                                "(code/spellcast/static/index.html). Run tools/update.bat, or download "
+                                f"(code/spellcast/static/index.html). Run tools/{paths.UPDATER}, or download "
                                 "Spellcast3D again.</p>", status_code=500)
         return FileResponse(page, media_type="text/html", headers={"Cache-Control": "no-store"})
 
@@ -824,7 +824,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         """Run the installer again (after a failed download, say): it installs only what is missing."""
         if hub.install is None:
             raise ToolError("Spellcast3D was started without its installer. Close it and start it with "
-                            "run-spellcast3d.bat to install what is missing.")
+                            f"{paths.LAUNCHER} to install what is missing.")
         hub.install.restart()
         return hub.install.snapshot()
 
@@ -835,7 +835,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         wait while it measures (procman.install_wait). 409 while the installer runs."""
         if hub.install is None:
             raise ToolError("Spellcast3D was started without its installer, which does the measuring. Close it and "
-                            "start it with run-spellcast3d.bat.")
+                            f"start it with {paths.LAUNCHER}.")
         from .install.components import drop_pixal3d_calibration
 
         hub.install.restart()       # (409 first, before the record goes, while an installer already runs)
@@ -969,6 +969,9 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         cancelled, or no dialog can be shown here)."""
         if request.client is None or request.client.host not in LOCAL_CLIENTS:
             raise HTTPException(403, "A folder can only be picked on the computer Spellcast3D runs on.")
+        why_not = dialogs.unavailable()
+        if why_not:
+            raise ProjectError(why_not)
         folder = await asyncio.to_thread(dialogs.pick_folder)
         return {"folder": folder}
 
@@ -1555,11 +1558,14 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                                      '"logs" or "config".')
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            if exports.explorer_allowed():
+            opened = exports.explorer_allowed()
+            if opened and os.name == "nt":
                 await asyncio.to_thread(os.startfile, folder)  # type: ignore[attr-defined]
+            elif opened:
+                opened = await asyncio.to_thread(exports.show_in_explorer, folder, False)
         except OSError as e:
             raise HTTPException(500, f"Could not open the folder {folder} ({e}). Open it yourself in "
                                      f"File Explorer.") from e
-        return {"ok": True, "opened": exports.explorer_allowed()}
+        return {"ok": True, "opened": opened}
 
     return app

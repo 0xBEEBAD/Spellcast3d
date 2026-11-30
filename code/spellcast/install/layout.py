@@ -2,10 +2,11 @@
 
 A release is a git clone (tools\\update.bat updates it with git), so every file the repository tracks would lie in
 the folder the artist opens. What only git, GitHub's pages or developers read is left out of the working tree by a
-sparse checkout instead: git then reads its own .gitignore, .gitattributes and .gitmodules from its index, and an
-update keeps them out. .git stays where git looks for it and carries Windows' Hidden flag, as in any clone made by
-Git for Windows. prepare_release.py builds a release this way; tidy() brings a copy unpacked from an earlier release
-to the same. A developer's clone has no sparse checkout, or one of its own, and is left alone.
+sparse checkout instead - and the other system's scripts: a Windows release shows no .sh file, a Linux release no
+.bat. Git then reads its own .gitignore, .gitattributes and .gitmodules from its index, and an update keeps them
+out. .git stays where git looks for it and carries Windows' Hidden flag, as in any clone made by Git for Windows
+(on Linux its name hides it). prepare_release.py builds a release this way; tidy() brings a copy unpacked from an
+earlier release to the same. A developer's clone has no sparse checkout, or one of its own, and is left alone.
 """
 
 from __future__ import annotations
@@ -20,18 +21,41 @@ from .. import paths
 # What the repository puts into the folder an artist opens (the tracked entries of its root that they use).
 SHOWN: tuple[str, ...] = ("code", "models", "run-browser", "tools",
                           "HOW TO USE - INSTRUCTIONS.txt", "README - LICENSE.txt")
-# What a release's working tree leaves out, repo-relative (a folder ends with "/"): the tests, git's own files, and
+# What every release's working tree leaves out, repo-relative (a folder ends with "/"): the tests, git's own files,
 # what is written for GitHub's pages and for developers (the licence's text is in code/LICENSE too). Still in git,
 # so an update never trips on them. Every tracked entry of the root is named here or in SHOWN.
-LEAVES_OUT: tuple[str, ...] = ("code/tests/", ".gitattributes", ".gitignore", ".gitmodules",
-                               "DEVELOPERS.md", "LICENSE", "README.md", "prepare_release.py",
-                               "spellcast_yt_video_demo_banner.jpg", "spellcast3d-stage-by-stage.gif")
-SPARSE_PATTERNS: tuple[str, ...] = ("/*", *(f"!/{entry}" for entry in LEAVES_OUT))      # git sparse-checkout --no-cone
+_ALWAYS_OUT: tuple[str, ...] = ("code/tests/", ".gitattributes", ".gitignore", ".gitmodules",
+                                "DEVELOPERS.md", "LICENSE", "README.md", "prepare_release.py",
+                                "spellcast_yt_video_demo_banner.jpg", "spellcast3d-stage-by-stage.gif")
+# The scripts an artist starts and updates with, by the system they are for: a release has its own system's alone.
+SCRIPTS: dict[str, tuple[str, ...]] = {
+    "windows": ("run-browser/run-spellcast3d.bat", "tools/environment.bat",
+                "tools/spellcast-internal.bat", "tools/update.bat"),
+    "linux": ("run-browser/run-spellcast3d.sh", "tools/environment.sh",
+              "tools/spellcast-internal.sh", "tools/update.sh"),
+}
+SYSTEMS: tuple[str, ...] = tuple(SCRIPTS)
+HERE = "windows" if os.name == "nt" else "linux"
 
 
-def left_out(path: str) -> bool:
-    """Does a release's working tree leave this repo-relative path out (LEAVES_OUT)."""
-    return any(path.startswith(entry) if entry.endswith("/") else path == entry for entry in LEAVES_OUT)
+def leaves_out(system: str = HERE) -> tuple[str, ...]:
+    """What a release for `system` leaves out of its working tree."""
+    return (*_ALWAYS_OUT, *(script for other in SYSTEMS if other != system for script in SCRIPTS[other]))
+
+
+def sparse_patterns_for(system: str = HERE) -> tuple[str, ...]:
+    """Its `git sparse-checkout set --no-cone` patterns."""
+    return ("/*", *(f"!/{entry}" for entry in leaves_out(system)))
+
+
+# This system's: what tidy() keeps a release copy at.
+LEAVES_OUT: tuple[str, ...] = leaves_out()
+SPARSE_PATTERNS: tuple[str, ...] = sparse_patterns_for()
+
+
+def left_out(path: str, system: str = HERE) -> bool:
+    """Does a release's working tree (this system's, or `system`'s) leave this repo-relative path out."""
+    return any(path.startswith(entry) if entry.endswith("/") else path == entry for entry in leaves_out(system))
 
 
 def hidden(path: Path) -> bool:

@@ -24,9 +24,9 @@ import time
 from pathlib import Path
 from typing import IO, Any, Callable
 
-from . import paths
+from . import locks, paths
 from .install import models
-from .procman import ToolError, hub_has_console, kill_tree, spawn_in_job
+from .procman import ToolError, hub_has_console, kill_tree, spawn_flags, spawn_in_job
 
 log = logging.getLogger(__name__)
 
@@ -74,21 +74,7 @@ def installer_argv(python: Path | None = None) -> list[str]:
 
 def lock_held(lock_file: Path) -> bool:
     """True while another process holds the installer's lock file (see install/main.py)."""
-    import msvcrt
-
-    try:
-        f = open(lock_file, "a+b")
-    except OSError:
-        return False        # no venvs folder yet: no installer can be running from it
-    with f:
-        f.seek(0)
-        try:
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            return True
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-        return False
+    return locks.held(lock_file)
 
 
 def tail_lines(path: Path, n: int) -> list[str]:
@@ -269,7 +255,7 @@ class BackgroundInstall:
         except OSError:
             pass                    # ignored by its age instead
         self._spawned_at = time.time()
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP | (0 if hub_has_console() else subprocess.CREATE_NO_WINDOW)
+        flags = spawn_flags(hub_has_console())
         try:
             # the artist's HuggingFace caches, which clean_env scrubs, for the installer's linking of models from them
             self.proc = spawn_in_job(self.argv, self.cwd, paths.clean_env(None, models.hf_caches_env()), flags)
