@@ -309,6 +309,9 @@ def clean_env(venv_id: str | None = None, extra: dict[str, str] | None = None) -
         # (a normal stop) with a scary "forrtl: error (200): program aborting" + stack dump in the log.
         "FOR_DISABLE_CONSOLE_CTRL_HANDLER": "1",
     })
+    from . import gpu       # (stdlib only, and it imports nothing of this package at its top)
+
+    env.update(gpu.tools_env())     # a PC with several NVIDIA cards: the one the tools use
     if PORTABLE_GIT.exists():
         env["GIT_PYTHON_GIT_EXECUTABLE"] = str(PORTABLE_GIT)
         ca = PORTABLE_GIT_DIR / "mingw64" / "etc" / "ssl" / "certs" / "ca-bundle.crt"

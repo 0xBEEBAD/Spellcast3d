@@ -22,6 +22,8 @@ Facts this module encodes (verified while designing Spellcast3D):
 
 from __future__ import annotations
 
+import functools
+import os
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass
@@ -105,10 +107,49 @@ def query_gpus(timeout: float = 10.0) -> list[GpuInfo]:
     return gpus
 
 
+AUTO = "auto"
+
+
+def wanted_card() -> str:
+    """Which of a PC's cards the artist asks for: the one a CUDA_VISIBLE_DEVICES of their own names (an nvidia-smi
+    number or a card's UUID; the tools get that variable as it is), else spellcast3d-config.ini's graphics_card
+    (AUTO or a number)."""
+    own = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if own and "," not in own:
+        return own
+    from . import config    # (it imports the installer's model lists: only when a card is asked for)
+
+    return config.graphics_card()
+
+
+def pick(gpus: list[GpuInfo], wanted: str = AUTO) -> GpuInfo | None:
+    """The card the tools use among a PC's: the one `wanted` names (nvidia-smi's number, or a UUID) when it is
+    there, else the one with the most video memory - the first of equals, so a PC with one card, or with twins,
+    keeps card 0."""
+    for card in gpus:
+        if wanted in (str(card.index), card.uuid):
+            return card
+    return max(gpus, key=lambda card: card.vram_total_mb, default=None)
+
+
 def primary_gpu() -> GpuInfo | None:
-    """The GPU the tools will use (CUDA device 0 == nvidia-smi index 0 by default)."""
+    """The GPU the tools use (pick; tools_env shows them that card alone)."""
+    return pick(query_gpus(), wanted_card())
+
+
+@functools.cache
+def tools_env() -> dict[str, str]:
+    """What tells a tool's process which card to use, for its environment (asked once a process): nothing on a PC
+    with one card. With several, CUDA is shown the picked card alone, by its UUID - CUDA numbers cards by speed,
+    nvidia-smi by slot, so a number would not do. An artist's own CUDA_VISIBLE_DEVICES stands, read in nvidia-smi's
+    order."""
+    if os.environ.get("CUDA_VISIBLE_DEVICES", "").strip():
+        return {"CUDA_DEVICE_ORDER": "PCI_BUS_ID"}
     gpus = query_gpus()
-    return gpus[0] if gpus else None
+    card = pick(gpus, wanted_card())
+    if len(gpus) < 2 or card is None or not card.uuid:
+        return {}
+    return {"CUDA_VISIBLE_DEVICES": card.uuid}
 
 
 def pixal3d_supported(gpu: GpuInfo | None) -> tuple[bool, str]:

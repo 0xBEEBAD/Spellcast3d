@@ -799,7 +799,9 @@ def pixal3d_calibration_work(gpu_info: gpu.GpuInfo | None = None,
         return "it is calibrated once for this PC's graphics card"
     if not isinstance(record, dict) or record.get("version") != PIXAL3D_CALIBRATION:
         return "it is calibrated once more for this PC's graphics card (a new version of the calibration)"
-    here = cards if cards is not None else (_cards() or (info,))
+    # (a card with a UUID is the very card the tools are shown, gpu.tools_env: another card of this PC does not
+    # stand in for it; without one, any of the PC's cards may be the record's)
+    here = cards if cards is not None else ((info,) if info.uuid else (_cards() or (info,)))
     uuids = {_uuid_key(c.uuid) for c in here if getattr(c, "uuid", "")}
     names = {c.name for c in here}
     recorded = _uuid_key(record.get("card_uuid"))

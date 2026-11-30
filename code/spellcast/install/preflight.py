@@ -273,6 +273,11 @@ def _check_gpu(r: Report, todo: list[Component], gpu_info: gpu.GpuInfo | None) -
         return
     r.info.append(f"GPU: {gpu_info.name}, {gpu_info.vram_total_mb / 1024:.0f} GB, "
                   f"compute capability {gpu_info.compute_cap:.1f}, driver {gpu_info.driver_version}")
+    others = [card for card in gpu.query_gpus() if card.index != gpu_info.index]
+    if others:
+        r.info.append(f"     (this PC has {len(others) + 1} NVIDIA cards; Spellcast3D uses card {gpu_info.index}, "
+                      f"not {', '.join(f'{card.index}: {card.name}' for card in others)}. graphics_card in "
+                      f"{paths.CONFIG_FILE.name} picks another.)")
     ok, why = gpu.driver_ok(gpu_info)
     if not ok:
         r.block(needs_gpu, f"{why} Download it from {DRIVER_URL}, install it, and start again.")
