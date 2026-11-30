@@ -110,6 +110,8 @@ def test_a_port_whose_last_connections_are_still_closing_is_free() -> None:
     (a browser's kept-open ones): a plain bind is refused there on Linux, a server's is not - the port is free, and a
     new start keeps its address. A port a program listens on is never free."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if os.name != "nt":     # as the hub's and the tools' servers listen (the closing connections inherit it)
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]

@@ -28,6 +28,18 @@ rem The tools check their own web servers at startup; a system proxy must not in
 set "NO_PROXY=127.0.0.1,localhost"
 set "GIT_TERMINAL_PROMPT=0"
 set "GCM_INTERACTIVE=never"
+rem git refuses to work in a folder that another account owns - one unpacked by a program run as
+rem administrator, or on a drive that keeps no owners - and then no tool's source can be set up or
+rem updated. Whoever owns this folder owns every program in it that is started here, so for the git
+rem commands of Spellcast3D this folder and what is in it count as safe (nothing is written to the
+rem user's own git settings).
+if defined GIT_CONFIG_COUNT goto :git_settings_done
+set "GIT_CONFIG_COUNT=2"
+set "GIT_CONFIG_KEY_0=safe.directory"
+set "GIT_CONFIG_VALUE_0=%ROOT:\=/%"
+set "GIT_CONFIG_KEY_1=safe.directory"
+set "GIT_CONFIG_VALUE_1=%ROOT:\=/%/*"
+:git_settings_done
 rem Without these, pip falls back to registry lookups that fail on some machines.
 if not defined APPDATA set "APPDATA=%USERPROFILE%\AppData\Roaming"
 if not defined LOCALAPPDATA set "LOCALAPPDATA=%USERPROFILE%\AppData\Local"

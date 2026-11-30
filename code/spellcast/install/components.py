@@ -312,25 +312,30 @@ GIT_PAUSES = (5, 20)
 GIT_SAID_MAX = 220
 
 
-def _git_failed(what: str, said: str = "") -> str:
+def _git_failed(what: str, downloads: bool, said: str = "") -> str:
     why = f" ({said[:GIT_SAID_MAX]})" if said else ""
-    return f"Downloading {what} with git failed{why}. Check your internet connection and start again."
+    if downloads:
+        return f"Downloading {what} with git failed{why}. Check your internet connection and start again."
+    return f"git could not set up {what}{why}. {LOG_HINT}"
 
 
-def git_download(ctx: Ctx, argv: list[str], cwd: Path, what: str) -> None:
-    """Run a git command that downloads `what`, again after a failure (what it finished stays); the failure names
-    git's own word for it. A full disk or a refused certificate is said at once: trying again changes neither."""
-    fail = _git_failed(what)
-    for attempt in range(1, GIT_ATTEMPTS + 1):
+def run_git(ctx: Ctx, argv: list[str], cwd: Path, what: str, downloads: bool = True) -> None:
+    """Run a git command for `what` ("the source of TriFlow"); its failure names git's own word for it. One that
+    downloads is tried again first (what it finished stays); one that only works in a checkout that is here is
+    not, and is not called a download. A full disk or a refused certificate is said at once: trying again changes
+    neither."""
+    fail = _git_failed(what, downloads)
+    attempts = GIT_ATTEMPTS if downloads else 1
+    for attempt in range(1, attempts + 1):
         try:
             ctx.run(argv, cwd=cwd, env=ctx.env(None), fail=fail)
             return
         except InstallError as e:
             if e.reason != fail:
                 raise
-            if attempt == GIT_ATTEMPTS:
-                raise InstallError(_git_failed(what, ctx.said("fatal:", "error:"))) from e
-            ctx.out.line(f"Downloading {what} did not get through; trying again ({attempt + 1} of {GIT_ATTEMPTS}) ...")
+            if attempt == attempts:
+                raise InstallError(_git_failed(what, downloads, ctx.said("fatal:", "error:"))) from e
+            ctx.out.line(f"Downloading {what} did not get through; trying again ({attempt + 1} of {attempts}) ...")
             time.sleep(GIT_PAUSES[attempt - 1])
 
 
@@ -349,8 +354,8 @@ def checkout_submodule(ctx: Ctx, submodule: Path, marker: str, title: str, git_c
     # Never --recursive: instant-meshes' nested nanogui/Eigen is not needed and breaks builds.
     # --depth 1: only the pinned commit, not the tool's whole history (60+ MB for Forge).
     config = [arg for setting in git_config for arg in ("-c", setting)]
-    git_download(ctx, [git, *config, "-C", str(paths.ROOT), "submodule", "update", "--init", "--depth", "1", "--",
-                       rel.as_posix()], paths.ROOT, str(rel))
+    run_git(ctx, [git, *config, "-C", str(paths.ROOT), "submodule", "update", "--init", "--depth", "1", "--",
+                  rel.as_posix()], paths.ROOT, str(rel))
     if not ctx.dry_run and not (submodule / marker).exists():
         raise InstallError(incomplete)
 
@@ -1942,8 +1947,10 @@ class Triflow(_RetopoTool):
         git = git_exe()
         if git is not None and (self.submodule / ".git").exists():
             ctx.step(f"Downloading the source of {self.title}'s parts", until=0.0)
+            # (of init_triflow's commands only the checkouts download; the others set a checkout that is here)
             submodules.init_triflow(
-                git, lambda argv, cwd: git_download(ctx, argv, cwd, f"the source of {self.title}"),
+                git, lambda argv, cwd: run_git(ctx, argv, cwd, f"the source of {self.title}",
+                                               downloads="submodule" in argv),
                 everything=ctx.dry_run)
             if not ctx.dry_run:
                 self._check_untouched(ctx, git)
