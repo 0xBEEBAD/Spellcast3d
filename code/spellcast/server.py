@@ -85,6 +85,9 @@ def config_changed(started: config.Config, now: config.Config) -> str:
         return f"{name} was changed and has a mistake now: {config.short(now.problems[0]) if now.problems else ''}" \
                f" {FIX_CONFIG}".replace("  ", " ")
     running = config.BACKEND_NAMES[started.backend] if started.backend is not None else ""
+    if now.graphics_card != started.graphics_card and _config_choice(now)[:2] == _config_choice(started)[:2]:
+        return (f"{name} now picks another graphics card (graphics_card = {now.graphics_card}). Close Spellcast3D "
+                f"and start it again to use it: the tools keep the card they started with until then.")
     if now.backend == started.backend:          # Qwen-Image's model size
         return (f"{name} now picks Qwen-Image 2.1's model size {now.quality}. Close Spellcast3D and start it again to "
                 f"use it (it downloads that size first; {started.quality} runs until then).")
@@ -102,9 +105,10 @@ def config_status(cfg: config.Config) -> dict[str, Any]:
             "changed": None}
 
 
-def _config_choice(cfg: config.Config) -> tuple[str | None, str | None]:
-    """What the config file switches: the image generator, and Qwen-Image's model size when it is the one."""
-    return cfg.backend, cfg.quality if cfg.backend == paths.QWEN else None
+def _config_choice(cfg: config.Config) -> tuple[str | None, str | None, str]:
+    """What the config file switches: the image generator, Qwen-Image's model size when it is the one, and the
+    graphics card."""
+    return cfg.backend, cfg.quality if cfg.backend == paths.QWEN else None, cfg.graphics_card
 
 
 class ConfigWatch:

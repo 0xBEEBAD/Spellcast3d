@@ -16,7 +16,7 @@ import urllib.parse
 from pathlib import Path
 from typing import NamedTuple
 
-from .. import config, forge_config, gpu, paths
+from .. import certs, config, forge_config, gpu, paths
 from ..forge_config import forge_version_uid
 from . import layout, models, progress, sdcpp, state, submodules, venvs
 from . import wheels as prebuilt
@@ -230,9 +230,15 @@ def fetch_wheels(ctx: Ctx, projects: tuple[str, ...], title: str) -> None:
                            f"Start Spellcast3D again to download it again; if that keeps happening, a proxy or an "
                            f"antivirus may be changing it. {LOG_HINT}") from e
     except OSError as e:
-        raise InstallError(f"Downloading a package of {title} failed ({e}). Check your internet connection and that "
-                           f"the drive has enough free space, then start Spellcast3D again: finished downloads are "
-                           f"kept. {LOG_HINT}") from e
+        raise _download_error(e, f"Downloading a package of {title} failed ({e}). Check your internet connection "
+                                 f"and that the drive has enough free space, then start Spellcast3D again: finished "
+                                 f"downloads are kept. {LOG_HINT}") from e
+
+
+def _download_error(e: OSError, words: str) -> InstallError:
+    """What a failed download of the installer's own says: a refused certificate its own words (it is no connection
+    problem, and starting again changes nothing), anything else `words`."""
+    return InstallError(str(e) if isinstance(e, certs.Refused) else words)
 
 
 def _download_failed(title: str) -> str:
@@ -305,6 +311,45 @@ def _root_rel(path: Path) -> str:
         return str(path)
 
 
+# How often a download with git is tried before its failure is said, and the pauses between (seconds): git cannot
+# resume what it was receiving, so one dropped connection would otherwise cost the artist a start of their own.
+GIT_ATTEMPTS = 3
+GIT_PAUSES = (5, 20)
+GIT_SAID_MAX = 220
+# git's words when it refuses the folder itself (one that another account owns): no download, and no other try helps.
+_GIT_REFUSES_FOLDER = ("dubious ownership", "not in a git directory")
+
+
+def _git_failed(what: str, downloads: bool, said: str = "") -> str:
+    why = f" ({said[:GIT_SAID_MAX]})" if said else ""
+    if downloads:
+        return f"Downloading {what} with git failed{why}. Check your internet connection and start again."
+    return f"git could not set up {what}{why}. {LOG_HINT}"
+
+
+def run_git(ctx: Ctx, argv: list[str], cwd: Path, what: str, downloads: bool = True) -> None:
+    """Run a git command for `what` ("the source of TriFlow"); its failure names git's own word for it. One that
+    downloads is tried again first (what it finished stays); one that only works in a checkout that is here is
+    not, and is not called a download - nor is any that git refuses the folder for. A full disk or a refused
+    certificate is said at once: trying again changes neither."""
+    fail = _git_failed(what, downloads)
+    attempts = GIT_ATTEMPTS if downloads else 1
+    for attempt in range(1, attempts + 1):
+        try:
+            ctx.run(argv, cwd=cwd, env=ctx.env(None), fail=fail)
+            return
+        except InstallError as e:
+            if e.reason != fail:
+                raise
+            said = ctx.said("fatal:", "error:")
+            if any(words in said for words in _GIT_REFUSES_FOLDER):
+                raise InstallError(_git_failed(what, False, said)) from e
+            if attempt == attempts:
+                raise InstallError(_git_failed(what, downloads, said)) from e
+            ctx.out.line(f"Downloading {what} did not get through; trying again ({attempt + 1} of {attempts}) ...")
+            time.sleep(GIT_PAUSES[attempt - 1])
+
+
 def checkout_submodule(ctx: Ctx, submodule: Path, marker: str, title: str, git_config: tuple[str, ...] = ()) -> None:
     """Check out the git submodule `submodule` when `marker` is not in it (git_config: `git -c` settings for it)."""
     if (submodule / marker).exists():
@@ -320,10 +365,8 @@ def checkout_submodule(ctx: Ctx, submodule: Path, marker: str, title: str, git_c
     # Never --recursive: instant-meshes' nested nanogui/Eigen is not needed and breaks builds.
     # --depth 1: only the pinned commit, not the tool's whole history (60+ MB for Forge).
     config = [arg for setting in git_config for arg in ("-c", setting)]
-    ctx.run([git, *config, "-C", str(paths.ROOT), "submodule", "update", "--init", "--depth", "1", "--",
-             rel.as_posix()],
-            cwd=paths.ROOT, env=ctx.env(None),
-            fail=f"Downloading {rel} with git failed. Check your internet connection and start again.")
+    run_git(ctx, [git, *config, "-C", str(paths.ROOT), "submodule", "update", "--init", "--depth", "1", "--",
+                  rel.as_posix()], paths.ROOT, str(rel))
     if not ctx.dry_run and not (submodule / marker).exists():
         raise InstallError(incomplete)
 
@@ -773,6 +816,11 @@ def pixal3d_calibration_file() -> Path:
     return paths.PIXAL3D_DIR / "calibration.json"
 
 
+def _kind(card: gpu.GpuInfo) -> tuple[str, float, int]:
+    """What two cards of one model share."""
+    return card.name, card.compute_cap, card.vram_total_mb
+
+
 def _uuid_key(text: object) -> str:
     """A card's UUID as a comparable key: nvidia-smi says GPU-xxxxxxxx-..., torch may say it without the prefix."""
     key = str(text or "").strip().lower()
@@ -800,13 +848,14 @@ def pixal3d_calibration_work(gpu_info: gpu.GpuInfo | None = None,
     if not isinstance(record, dict) or record.get("version") != PIXAL3D_CALIBRATION:
         return "it is calibrated once more for this PC's graphics card (a new version of the calibration)"
     here = cards if cards is not None else (_cards() or (info,))
-    uuids = {_uuid_key(c.uuid) for c in here if getattr(c, "uuid", "")}
-    names = {c.name for c in here}
     recorded = _uuid_key(record.get("card_uuid"))
-    if recorded and uuids:
-        changed = recorded not in uuids
+    if recorded and any(getattr(c, "uuid", "") for c in here):
+        # The record stands for the tools' card when it was made on that card, or on its twin in this PC (the same
+        # model measures the same); a card of another kind beside it does not stand in for it.
+        made_on = next((c for c in here if _uuid_key(getattr(c, "uuid", "")) == recorded), None)
+        changed = made_on is None or _kind(made_on) != _kind(info)
     else:
-        changed = record.get("card") not in names
+        changed = record.get("card") not in {c.name for c in here}
     if changed:
         return f"the graphics card changed ({record.get('card')} -> {info.name}): it is calibrated for the new one"
     pinned = pixal3d_sage_wheel_version()
@@ -1109,7 +1158,10 @@ class Pixal3D(Component):
 
     def missing_files(self) -> list[str]:
         """The AI models Pixal3D's install.py downloads and the app loads at start (offline)."""
-        m = PIXAL3D_MODELS
+        return self._missing_in(PIXAL3D_MODELS)
+
+    @staticmethod
+    def _missing_in(m: Path) -> list[str]:
         missing = [name for name, path in (
             ("DINOv3", m / "dinov3" / "model.safetensors"),
             ("RMBG-2.0", m / "RMBG-2.0" / "model.safetensors"),
@@ -1124,6 +1176,18 @@ class Pixal3D(Component):
 
     def repair_work(self) -> str | None:
         return models.pixal3d_link_work() or super().repair_work() or hi3d_work() or pixal3d_calibration_work()
+
+    def download_hosts(self) -> set[str]:
+        """What install.py cannot do without, while something of it is still to come: huggingface.co for the models
+        of _hf_repos; github.com for NAF and, for a venv that is not there yet, the big wheels that are not kept in
+        git (DINOv3 and RMBG-2.0 have a second address elsewhere). The models are looked for where they will be
+        once the link to models/pixal3d is made: a link that is merely missing is no download."""
+        folder = PIXAL3D_MODELS if PIXAL3D_MODELS.is_dir() else paths.MODELS_PIXAL3D
+        missing = set(self._missing_in(folder))
+        from_hf = {name for name, _repo, _files in _hf_repos()}
+        fresh = not paths.venv_python(self.id).exists()
+        return ({"huggingface.co"} if missing & from_hf else set()) | ({"github.com"} if fresh or "NAF" in missing
+                                                                      else set())
 
     def models_present_gb(self) -> float:
         # models/pixal3d, and an older install's real code/pixal3d/MODELS until it is moved there (the multi-view
@@ -1620,9 +1684,9 @@ class _PinnedModels(Component):
                                    f"expected file ({e}). Start Spellcast3D again to download it again; if that keeps "
                                    f"happening, a proxy or an antivirus may be changing it. {LOG_HINT}") from e
             except OSError as e:
-                raise InstallError(f"Downloading the AI models of {self.title} failed ({e}). Check your internet "
-                                   f"connection and start Spellcast3D again: finished downloads are kept and the "
-                                   f"rest resumes. {LOG_HINT}") from e
+                raise _download_error(e, f"Downloading the AI models of {self.title} failed ({e}). Check your "
+                                         f"internet connection and start Spellcast3D again: finished downloads are "
+                                         f"kept and the rest resumes. {LOG_HINT}") from e
             missing = self.missing_files()
             if missing:
                 raise InstallError(f"Some of {self.title}'s AI model files are still missing ({', '.join(missing)}). "
@@ -1685,9 +1749,15 @@ class _RetopoTool(_PinnedModels):
         fetch_wheels(ctx, () if os.name == "nt" else self.wheel_projects, self.title)
         if any(w.parent == PIXAL3D_WHL for w in self.wheels):
             checkout_submodule(ctx, paths.PIXAL3D_DIR, "install.py", "Pixal3D")     # for its prebuilt wheels
-        missing = [_root_rel(p) for p in (self.requirement_files()["requirements"], *self.wheels) if not p.is_file()]
+        lacking = [p for p in (self.requirement_files()["requirements"], *self.wheels) if not p.is_file()]
+        missing = [_root_rel(p) for p in lacking]
         if missing and not ctx.dry_run:
-            raise InstallError(f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} missing, so this copy of "
+            are = "is" if len(missing) == 1 else "are"
+            if set(lacking) <= {prebuilt.file(project) for project in prebuilt.PIXAL3D_DOWNLOADS}:
+                raise InstallError(f"{', '.join(missing)} {are} missing: Pixal3D's installation downloads "
+                                   f"{'it' if len(missing) == 1 else 'them'}, and it has not finished. {self.title} "
+                                   f"is installed at the start after Pixal3D's.")
+            raise InstallError(f"{', '.join(missing)} {are} missing, so this copy of "
                                f"Spellcast3D is incomplete. Please download Spellcast3D again.")
 
     def install(self, ctx: Ctx) -> None:
@@ -1886,12 +1956,12 @@ class Triflow(_RetopoTool):
         """TriFlow's checkout and its nested ones, byte-identical to their commits (install/submodules.py)."""
         checkout_submodule(ctx, self.submodule, self.marker, self.title, git_config=("core.autocrlf=false",))
         git = git_exe()
-        if git is not None and (self.submodule / ".git").exists():
+        if git is not None and (self.submodule / ".git").exists() and self._git_works(ctx, git):
             ctx.step(f"Downloading the source of {self.title}'s parts", until=0.0)
+            # (of init_triflow's commands only the checkouts download; the others set a checkout that is here)
             submodules.init_triflow(
-                git, lambda argv, cwd: ctx.run(argv, cwd=cwd, env=ctx.env(None),
-                                               fail=f"Downloading the source of {self.title} with git failed. Check "
-                                                    f"your internet connection and start again."),
+                git, lambda argv, cwd: run_git(ctx, argv, cwd, f"the source of {self.title}",
+                                               downloads="submodule" in argv),
                 everything=ctx.dry_run)
             if not ctx.dry_run:
                 self._check_untouched(ctx, git)
@@ -1902,6 +1972,23 @@ class Triflow(_RetopoTool):
         self._prepare_files(ctx)
         if not ctx.dry_run:
             models.link_triflow_checkpoints(ctx.out.line)
+
+    def _git_works(self, ctx: Ctx, git: str) -> bool:
+        """Can git work in TriFlow's checkout at all? It is the one step of a release copy's install that asks git
+        anything, and git may refuse (a folder another account owns, a broken setting of the user's own, a program
+        that blocks it). Where the source is whole - a release copy's is, at its commits - the installation then
+        goes on as in a copy without git data: nothing is to be fetched, and a git that cannot work changes no
+        file. Said in the log with git's own word."""
+        why = None if ctx.dry_run else submodules.git_refusal(git, self.submodule)
+        if why is None:
+            return True
+        where = paths.shown(self.submodule)
+        if submodules.triflow_missing():
+            raise InstallError(f"git cannot work in {where} ({why[:GIT_SAID_MAX]}), and {self.title}'s source is "
+                               f"not complete there. {LOG_HINT}")
+        ctx.out.line(f"Note: git cannot work in {where} ({why}). {self.title}'s source is complete, so it is "
+                     f"installed as it is.")
+        return False
 
     def _check_untouched(self, ctx: Ctx, git: str) -> None:
         """Make sure TriFlow's files are exactly its commits': files that differ only by CRLF line endings (a
@@ -2116,9 +2203,10 @@ class Qwen(_PinnedModels):
                                f"file ({e}). Start Spellcast3D again to download it again; if that keeps happening, a "
                                f"proxy or an antivirus may be changing it. {LOG_HINT}") from e
         except OSError as e:
-            raise InstallError(f"Downloading or unpacking {self.title}'s runtime (stable-diffusion.cpp) failed ({e}). "
-                               f"Check your internet connection and that the drive has enough free space, then start "
-                               f"Spellcast3D again: finished downloads are kept. {LOG_HINT}") from e
+            raise _download_error(e, f"Downloading or unpacking {self.title}'s runtime (stable-diffusion.cpp) failed "
+                                     f"({e}). Check your internet connection and that the drive has enough free "
+                                     f"space, then start Spellcast3D again: finished downloads are kept. "
+                                     f"{LOG_HINT}") from e
 
     def _verify_runtime(self, ctx: Ctx) -> None:
         """The launcher's packages import, and stable-diffusion.cpp loads and sees the NVIDIA GPU."""

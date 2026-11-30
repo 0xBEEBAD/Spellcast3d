@@ -794,9 +794,12 @@ def test_pixal3d_is_calibrated_once_for_this_pcs_card(layout: Path, monkeypatch:
     this = gpu.GpuInfo(0, RTX_3060.name, 8.6, 12288, 500, "596.36", uuid="GPU-aaaa-1111")
     other = gpu.GpuInfo(1, "NVIDIA GeForce RTX 4070", 8.9, 12288, 500, "596.36", uuid="GPU-bbbb-2222")
     _calibration_record("NVIDIA GeForce RTX 4070", card_uuid="bbbb-2222")        # torch spells it without GPU-
-    assert work(other, cards=(this, other)) is None                              # made on a card this PC has
-    assert work(this, cards=(this, other)) is None                               # ... whichever is index 0
+    assert work(other, cards=(this, other)) is None                              # made on the card the tools use
+    assert "graphics card changed" in work(this, cards=(this, other))            # another kind beside it: not its record
     assert "graphics card changed" in work(this, cards=(this,))                  # that card is gone
+    twin = gpu.GpuInfo(1, RTX_3060.name, 8.6, 12288, 500, "596.36", uuid="GPU-cccc-3333")
+    _calibration_record(RTX_3060.name, card_uuid="cccc-3333")
+    assert work(this, cards=(this, twin)) is None                                # its twin measures the same
     _calibration_record("NVIDIA GeForce RTX 4070")                               # an older record: by name
     assert work(this, cards=(this, other)) is None and "changed" in work(this, cards=(this,))
     # a run that ended with a reservation is never tried again by itself, however often: the artist's hours are

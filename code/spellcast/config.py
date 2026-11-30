@@ -12,6 +12,9 @@
     text_encoder = UD-Q4_K_XL  the size of Qwen-Image 2.1's text encoder, Qwen3-VL-8B (TEXT_ENCODERS), by the same rule:
                              the configured one when it is in the models folder, else the biggest bigger one there,
                              else the configured one is downloaded.
+    [graphics card]
+    graphics_card = auto     which NVIDIA card the tools use on a PC with several (gpu.pick): auto, the best one for
+                             Spellcast3D, or the number nvidia-smi gives a card. A mistake means auto.
     [profiling]              for developers (PROFILING_KEYS, profiling()): on | off switches that measure Qwen-Image
     use_python_profiler      2.1's picture requests (spellcast/profiling/; reports in code\\logs\\profiling). One on
     use_torch_profiler       when Qwen-Image STARTS makes adapters/qwen.py start it through profiling/qwen_profiled.py
@@ -71,7 +74,8 @@ DEFAULT_TEXT_ENCODER = models.DEFAULT_TEXT_ENCODER
 # launcher's Python, torch.profiler (CUPTI) on stable-diffusion.cpp's CUDA kernels, and the CPU-GPU syncs. One at a
 # time is the rule (python + torch together: torch is skipped, request_profiler.py).
 PROFILING_KEYS: tuple[str, ...] = ("use_python_profiler", "use_torch_profiler", "diagnostic_enable_sync_hunter")
-KEYS = ("backend", "quality", "text_encoder", *PROFILING_KEYS)
+GRAPHICS_CARD_AUTO = "auto"       # = gpu.AUTO (a test)
+KEYS = ("backend", "quality", "text_encoder", "graphics_card", *PROFILING_KEYS)
 # What a profiling switch may say, once lower-cased.
 _SWITCH_WORDS = {"on": True, "true": True, "yes": True, "1": True, "off": False, "false": False, "no": False, "0": False}
 # What may be written for a backend, once lower-cased and without spaces, dashes, dots and underscores.
@@ -95,6 +99,7 @@ class Config:
     stamp: tuple[int, int] | None = None    # (mtime_ns, size) of the file that was read; None: there was none
     profiling: tuple[str, ...] = ()  # the PROFILING_KEYS switched on, in PROFILING_KEYS order
     text_encoder: str = DEFAULT_TEXT_ENCODER    # one of TEXT_ENCODERS
+    graphics_card: str = GRAPHICS_CARD_AUTO     # GRAPHICS_CARD_AUTO, or a card's number as nvidia-smi lists it
 
 
 DEFAULTS = Config(DEFAULT_BACKEND, DEFAULT_QUALITY)
@@ -135,6 +140,11 @@ def qwen_text_encoder() -> str:
     return load().text_encoder
 
 
+def graphics_card() -> str:
+    """Which NVIDIA card the tools use on a PC with several: GRAPHICS_CARD_AUTO or a number, e.g. "1"."""
+    return load().graphics_card
+
+
 def profiling() -> dict[str, bool]:
     """{switch: on?} for each of PROFILING_KEYS. Qwen's adapter asks when it starts the tool (any on: the profiling
     entry), the entry at every picture request (one stat call while the file is unchanged)."""
@@ -157,7 +167,8 @@ def changed(since: Config) -> bool:
     """The file now picks something else than `since` did (e.g. what the running hub started with). Saving it
     unchanged, or editing only its comments, is no change; nor is a profiling switch (its lines say to start again)."""
     now = load()
-    return (now.backend, now.quality, now.text_encoder) != (since.backend, since.quality, since.text_encoder)
+    return ((now.backend, now.quality, now.text_encoder, now.graphics_card)
+            != (since.backend, since.quality, since.text_encoder, since.graphics_card))
 
 
 def describe(cfg: Config | None = None) -> str:
@@ -310,8 +321,8 @@ def parse(text: str, name: str = CONFIG_FILE.name, stamp: tuple[int, int] | None
             # Without a backend line, this may be one with a typo: the default must not start a download then.
             ignored = "backend" in values
             fatal = fatal or not ignored
-            problems.append(f'{at(key)}: "{key}" is not a setting Spellcast3D knows (it knows backend, quality and '
-                            f"text_encoder, "
+            problems.append(f'{at(key)}: "{key}" is not a setting Spellcast3D knows (it knows backend, quality, '
+                            f"text_encoder and graphics_card, "
                             f"and for developers {', '.join(PROFILING_KEYS[:-1])} and {PROFILING_KEYS[-1]})"
                             + (", so the line is ignored." if ignored else f". {_UNTIL_FIXED}"))
     quality = DEFAULT_QUALITY
@@ -338,6 +349,18 @@ def parse(text: str, name: str = CONFIG_FILE.name, stamp: tuple[int, int] | None
             problems.append(f'{at("text_encoder")}: "{given}" is not a size of the text encoder (use '
                             f"{', '.join(TEXT_ENCODERS[:-1])} or {TEXT_ENCODERS[-1]}), so {DEFAULT_TEXT_ENCODER} is "
                             f"used.")
+    graphics_card = GRAPHICS_CARD_AUTO
+    if len(where.get("graphics_card", [])) > 1:
+        problems.append(f"{at('graphics_card')}: more than one graphics_card line is switched on, so the card is "
+                        f"picked automatically. Keep one, and put a ; in front of the others.")
+    elif "graphics_card" in values:
+        given = _plain(values["graphics_card"]).lower()
+        if given == GRAPHICS_CARD_AUTO or given.isdigit():
+            graphics_card = given
+        else:
+            problems.append(f'{at("graphics_card")}: "{_plain(values["graphics_card"])}" is neither auto nor a '
+                            f"card's number (0, 1, ... as the command nvidia-smi lists them), so the card is "
+                            f"picked automatically.")
     # The developers' switches: a mistake leaves that profiler off and is said, never fatal (no picture waits on it).
     profiling: list[str] = []
     for key in PROFILING_KEYS:
@@ -350,7 +373,8 @@ def parse(text: str, name: str = CONFIG_FILE.name, stamp: tuple[int, int] | None
             problems.append(f"{at(key)}: {said}, so that profiler stays off (write {key} = on or {key} = off).")
         elif _SWITCH_WORDS[word]:
             profiling.append(key)
-    return Config(None if fatal else backend, quality, tuple(problems), stamp, tuple(profiling), text_encoder)
+    return Config(None if fatal else backend, quality, tuple(problems), stamp, tuple(profiling), text_encoder,
+                  graphics_card)
 
 
 def _text_encoder_size(given: str) -> str | None:

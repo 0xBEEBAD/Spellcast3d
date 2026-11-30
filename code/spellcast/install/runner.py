@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, TextIO
 
-from .. import lifeline, paths
+from .. import certs, lifeline, paths
 from .progress import Measure, Progress
 
 LOG_ROTATE_BYTES = 20_000_000
@@ -130,7 +130,8 @@ class Ctx:
     # --verbose, SPELLCAST_VERBOSE_INSTALL=1); without it those are logged, counted and said as one transient line.
     verbose: bool = False
     _satisfied: int = field(default=0, init=False, repr=False)
-    # The last lines of the running command's output (to tell a full disk from a network failure).
+    # The last lines of the running command's output (to tell a full disk, or a refused certificate, from a
+    # network failure: what a command ends on is why it failed, a line far above may be long overcome).
     _tail: collections.deque[str] = field(default_factory=lambda: collections.deque(maxlen=50), init=False,
                                           repr=False)
     # Output texts a note is printed after (see run()), and whether the running command printed them.
@@ -190,7 +191,15 @@ class Ctx:
             self.out.line(f"The command above failed with exit code {code}.")
             if any(_DISK_FULL.search(line) for line in self._tail):
                 raise InstallError(disk_full_reason())
+            if any(certs.refused(line) for line in self._tail):
+                # not "a download was interrupted, start again": starting again changes nothing
+                raise InstallError(certs.refused_words())
             raise InstallError(fail)
+
+    def said(self, *marks: str) -> str:
+        """The first of the last command's closing lines that begins with one of `marks` ("" when none does): a
+        program's own word for why it failed, which the lines after it only repeat."""
+        return next((line.strip() for line in self._tail if line.lstrip().startswith(marks)), "")
 
     def probe(self, argv: list[str], *, cwd: Path, env: dict[str, str]) -> bool:
         """True when the command exits 0. Output goes to the log only. Always False in dry-run."""

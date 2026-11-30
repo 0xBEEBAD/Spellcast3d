@@ -294,6 +294,11 @@ def port_is_free(port: int) -> bool:
     # Both binds are needed on Windows: a 127.0.0.1 bind succeeds even while 0.0.0.0:port is listening.
     for host in ("127.0.0.1", "0.0.0.0"):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if os.name != "nt":
+                # Bound as a server binds (uvicorn): a port whose last connections are still closing - a hub or a
+                # tool that stopped within the minute - is free, so a new start keeps its address; a port a program
+                # listens on is refused all the same. Never on Windows: there the option binds OVER a listener.
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind((host, port))
             except OSError:

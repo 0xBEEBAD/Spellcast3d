@@ -72,8 +72,8 @@ def test_the_template_picks_qwen_and_the_default_size() -> None:
     words = " ".join(line.lstrip("; ") for line in profiling.splitlines())
     assert "Switch ONE on, save, then close Spellcast3D and start it again" in words
     assert "Reports go to code\\logs\\profiling\\." in words and "the next picture is not measured" in words
-    assert config.KEYS == ("backend", "quality", "text_encoder", "use_python_profiler", "use_torch_profiler",
-                           "diagnostic_enable_sync_hunter")
+    assert config.KEYS == ("backend", "quality", "text_encoder", "graphics_card", "use_python_profiler",
+                           "use_torch_profiler", "diagnostic_enable_sync_hunter")
 
 
 @pytest.mark.parametrize("value, on", [
@@ -129,7 +129,8 @@ def test_a_misspelt_switch_is_named_with_the_ones_spellcast3d_knows() -> None:
     result = config.parse(TEMPLATE + "use_python_profilr = on\n")
     assert result.backend == "qwen" and result.profiling == ()
     assert result.problems == (f'spellcast3d-config.ini, line {AFTER_TEMPLATE}: "use_python_profilr" is not a setting '
-                               "Spellcast3D knows (it knows backend, quality and text_encoder, and for developers use_python_profiler, "
+                               "Spellcast3D knows (it knows backend, quality, text_encoder and graphics_card, and for developers "
+                               "use_python_profiler, "
                                "use_torch_profiler and diagnostic_enable_sync_hunter), so the line is ignored.",)
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -102,6 +103,24 @@ def _alive(pid: int) -> bool:
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"       # (a zombie nobody reaped yet is dead)
     except OSError:
         return False
+
+
+def test_a_port_whose_last_connections_are_still_closing_is_free() -> None:
+    """A hub that stopped leaves its port in TCP's closing wait for a minute where it closed the connections itself
+    (a browser's kept-open ones): a plain bind is refused there on Linux, a server's is not - the port is free, and a
+    new start keeps its address. A port a program listens on is never free."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        if os.name != "nt":     # as the hub's and the tools' servers listen (the closing connections inherit it)
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        assert not procman.port_is_free(port)
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+            served, _address = listener.accept()
+            served.close()                      # the server's side closes first: its port is the one that waits
+            assert client.recv(1) == b""
+    assert procman.port_is_free(port)
 
 
 @posix_only

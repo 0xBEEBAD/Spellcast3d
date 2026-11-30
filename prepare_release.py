@@ -54,7 +54,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 ROOT = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True      # importing spellcast.paths must not leave __pycache__ in the tree
 sys.path.insert(0, str(ROOT / "code"))
-from spellcast import paths  # noqa: E402  (stdlib only)
+from spellcast import certs, paths  # noqa: E402  (stdlib only)
 from spellcast.install import layout  # noqa: E402  (stdlib only)
 from spellcast.install import models as tool_models  # noqa: E402  (stdlib only)
 from spellcast.install import sdcpp  # noqa: E402  (stdlib only)
@@ -803,7 +803,7 @@ def download(url: str, dest: Path, size: int | None) -> None:
     if have:
         req.add_header("Range", f"bytes={have}-")
     try:
-        resp = urllib.request.urlopen(req, timeout=60)
+        resp = certs.urlopen(req, timeout=60)
     except urllib.error.HTTPError as e:
         if e.code == 416 and size and have == size:
             os.replace(part, dest)
@@ -1515,7 +1515,7 @@ def check_license_text(r: Report) -> None:
 def _get_json(url: str) -> Any:
     req = urllib.request.Request(url, headers={"User-Agent": "spellcast3d-release-check",
                                                "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with certs.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -1845,6 +1845,51 @@ def git_problems_in_release(staging: Path, system: str = "windows") -> list[str]
     return problems
 
 
+def git_data_folders(staging: Path) -> list[Path]:
+    """Every folder of git data in a release copy: its own .git and, inside it, its checkouts' (modules/...)."""
+    found: list[Path] = []
+    for folder, dirs, files in os.walk(staging / ".git"):
+        if "HEAD" in files and "objects" in dirs:
+            found.append(Path(folder))
+            dirs[:] = [d for d in dirs if d == "modules"]       # (its checkouts' data lies there alone)
+    return found
+
+
+def drop_build_logs(staging: Path) -> None:
+    """git notes every checkout it makes in a log beside its data (logs/), under the name, the PC and the address of
+    whoever ran it - here the builder's. A release copy needs none of it; git starts new logs on the artist's PC."""
+    for data in git_data_folders(staging):
+        if (data / "logs").exists():
+            remove_tree(data / "logs")
+
+
+def builder_named_in(staging: Path) -> list[str]:
+    """The files of a release copy's git data (its objects aside: they are the published commits) that name this PC
+    or the builder's git address."""
+    marks = {mark.lower().encode() for mark in (os.environ.get("COMPUTERNAME", ""), os.environ.get("HOSTNAME", ""),
+                                                git(ROOT, "config", "user.email", check=False).strip())
+             if len(mark) >= 4}
+    found: list[str] = []
+    for data in git_data_folders(staging):
+        if (data / "logs").exists():
+            found.append(f"{rel_to(data / 'logs', staging)} (git's log of the build)")
+        for folder, dirs, files in os.walk(data):
+            dirs[:] = [d for d in dirs if d not in ("objects", "modules", "logs")]
+            for name in files:
+                path = Path(folder) / name
+                try:
+                    said = path.read_bytes().lower() if path.stat().st_size < 4_000_000 else b""
+                except OSError:
+                    continue
+                if any(mark in said for mark in marks):
+                    found.append(rel_to(path, staging))
+    return found
+
+
+def rel_to(path: Path, base: Path) -> str:
+    return path.relative_to(base).as_posix()
+
+
 def verify_staging(staging: Path, strict: bool, system: str = "windows") -> None:
     missing = [f for f in (*RELEASE_MUST_HAVE, *SYSTEM_MUST_HAVE[system]) if not (staging / f).is_file()]
     landmarks = {**SUBMODULE_LANDMARKS, **dict([HI3D_SUBMODULE] if HI3D_SUBMODULE[0] in dict(submodules()) else [])}
@@ -1889,6 +1934,9 @@ def verify_staging(staging: Path, strict: bool, system: str = "windows") -> None
     if (staging / TRIFLOW / ".git").exists():
         git_bad += [f"TriFlow is not byte-identical to its commits: {p}"
                     for p in nested.byte_identity_problems(git_exe(), staging / TRIFLOW, prefix=TRIFLOW + "/")][:15]
+    if (staging / ".git").is_dir():
+        git_bad += [f"{name} names this PC or the builder: it must not be in a release" for name in
+                    builder_named_in(staging)][:15]
     for g in git_bad:
         print(f"  [FAIL] {g}")
     if junk or folder_bad or lf_bats or git_bad or (missing and strict):
@@ -2015,6 +2063,7 @@ def build_for(system: str, staging: Path, args: argparse.Namespace) -> Path:
             shutil.copytree(tool_dir, staging / tool_dir.relative_to(ROOT),
                             ignore=shutil.ignore_patterns("__pycache__"))
     stage_config(staging)
+    drop_build_logs(staging)
     verify_staging(staging, strict=not args.from_worktree, system=system)
     version = read_version(staging)
     print_sizes(staging)
