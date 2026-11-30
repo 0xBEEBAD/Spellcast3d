@@ -28,8 +28,8 @@ fi
 HUB_PY="$ROOT/code/venvs/hub/bin/python"
 if [ ! -x "$HUB_PY" ]; then
     echo
-    echo "ERROR: Spellcast3D itself could not be installed, so it cannot start."
-    echo "Check your internet connection and start it again. The full log is in:"
+    echo "ERROR: Spellcast3D itself could not be installed, so it cannot start - the messages above say why."
+    echo "Start it again once that is solved. The full log is in:"
     echo "    $ROOT/code/logs/install.log"
     exit 1
 fi

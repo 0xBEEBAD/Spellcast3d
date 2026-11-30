@@ -24,11 +24,11 @@ export NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost
 export GIT_TERMINAL_PROMPT=0
 # git refuses to work in a folder that another user owns (unpacked with sudo, a mounted volume), and then no
 # tool's source can be set up or updated. Whoever owns this folder owns every program in it that is started here,
-# so for the git commands of Spellcast3D this folder and what is in it count as safe (nothing is written to the
-# user's own git settings; a git older than 2.46 reads the first of the two alone).
+# so the git commands of Spellcast3D and of its tools do not ask who owns a folder (not by this folder's name: a
+# folder reached through a link would not match, and an older git knows no "and what is in it"). Nothing is
+# written to the user's own git settings.
 if [ -z "${GIT_CONFIG_COUNT:-}" ]; then
-    export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$ROOT" \
-           GIT_CONFIG_KEY_1=safe.directory GIT_CONFIG_VALUE_1="$ROOT/*"
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 fi
 
 if [ "$(uname -s)" != "Linux" ] || [ "$(uname -m)" != "x86_64" ]; then

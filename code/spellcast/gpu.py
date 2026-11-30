@@ -112,17 +112,28 @@ def query_gpus(timeout: float = 10.0) -> list[GpuInfo]:
 
 
 AUTO = "auto"
+# Under this name a pick goes to the programs Spellcast3D starts, beside CUDA_VISIBLE_DEVICES: one that finds the two
+# alike (the installer the hub starts) knows the card is Spellcast3D's pick and not a setting of the artist's own,
+# and keeps it - the hub and what it starts are on one card.
+HANDED_DOWN = "SPELLCAST_GRAPHICS_CARD"
+
+
+def _handed_down() -> str:
+    """The card the program that started this one picked ("" when none did)."""
+    handed = os.environ.get(HANDED_DOWN, "").strip()
+    return handed if handed and handed == os.environ.get("CUDA_VISIBLE_DEVICES", "").strip() else ""
 
 
 def own_devices() -> str:
     """The artist's own CUDA_VISIBLE_DEVICES ("" without one): it decides, and the tools get it as it is."""
-    return os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    return "" if _handed_down() else os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
 
 
 def wanted_card() -> str:
-    """Which of a PC's cards the artist asks for: the first their own CUDA_VISIBLE_DEVICES names (the tools'
-    cuda:0; an nvidia-smi number or a card's UUID), else spellcast3d-config.ini's graphics_card (AUTO or a number)."""
-    own = own_devices()
+    """Which of a PC's cards is asked for: the one handed down by the program that started this one, else the first
+    the artist's own CUDA_VISIBLE_DEVICES names (the tools' cuda:0; an nvidia-smi number or a card's UUID), else
+    spellcast3d-config.ini's graphics_card (AUTO or a number)."""
+    own = _handed_down() or own_devices()
     if own:
         return own.split(",")[0].strip()
     from . import config    # (it imports the installer's model lists: only when a card is asked for)
@@ -185,7 +196,7 @@ def tools_env() -> dict[str, str]:
     decided = _decided or _decide(query_gpus())
     if decided is None or not decided[1] or decided[0].startswith("#"):
         return {}
-    return {"CUDA_VISIBLE_DEVICES": decided[0]}
+    return {"CUDA_VISIBLE_DEVICES": decided[0], HANDED_DOWN: decided[0]}
 
 
 def pixal3d_supported(gpu: GpuInfo | None) -> tuple[bool, str]:

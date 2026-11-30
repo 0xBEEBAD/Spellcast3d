@@ -1,18 +1,20 @@
-"""Whose certificates Spellcast3D's HTTPS trusts: the system's, and the list of certificate authorities that ships
-with Python's packages (certifi's: Mozilla's list). STDLIB ONLY (the installer downloads with it).
+"""Whose certificates Spellcast3D's HTTPS trusts: the system's authorities, and the list of them that ships with
+Python's packages (certifi's: Mozilla's list). STDLIB ONLY (the installer downloads with it).
 
-Why both. Python on Windows reads Windows' certificate stores as they stand, and Windows fills its root store on
-demand: a root is fetched when one of Windows' OWN programs first needs it, while the intermediates it has met stay
-cached. A site whose intermediate is cached and whose root was never fetched then fails in Python alone - "certificate
-verify failed: unable to get issuer certificate" - though every browser opens it (seen with github.com). certifi's
-list holds the roots themselves; the system's holds what an administrator or a scanning antivirus added. Together they
-verify what either would.
+Why. Python on Windows reads Windows' certificate stores as they stand: its authorities (ROOT), of which Windows
+fetches one only when a program of its OWN first needs it, and the intermediates it has met (CA), which stay cached.
+A cached intermediate counts as trusted, so a chain is built on from it inside the stores alone - and where the
+certificate above it was never fetched, Python alone fails with "certificate verify failed: unable to get issuer
+certificate", though every browser opens the site (seen with github.com).
 
-- context(), urlopen(): the downloads this package makes itself (install/models.py, install/preflight.py).
+- context(), urlopen(): the downloads this package makes itself (install/models.py, install/preflight.py). They take
+  from Windows the authorities alone, and the intermediates from the server, as every other system does: no cached
+  intermediate can end a chain, whichever site it is of.
 - child_env(): the Python programs it starts (a tool's own installer, torch.hub inside a tool), through
-  paths.clean_env.
-- refused(), refused_words(): an artist's words for a certificate that is refused all the same (a program that
-  re-signs secure connections with a certificate of its own is in no shipped list).
+  paths.clean_env. An environment cannot take Windows' cached intermediates away from them; it adds the shipped
+  list, which helps where that list holds what stands above the cached one (github.com's does).
+- refused(), refused_words(), Refused: an artist's words for a certificate that is refused all the same (a program
+  that re-signs secure connections with a certificate of its own is in no shipped list).
 """
 
 from __future__ import annotations
@@ -31,6 +33,11 @@ from . import paths
 # two HTTPS backends.
 _REFUSED = ("certificate_verify_failed", "problem confirming the ssl certificate", "ssl certificate problem",
             "sec_e_untrusted_root")
+
+
+class Refused(OSError):
+    """A download of this package stopped at a refused certificate. Its text is refused_words(), ready for the
+    artist: no other try changes it, and it is no connection problem."""
 
 
 def refused(text: object) -> bool:
@@ -70,11 +77,30 @@ def shipped() -> Path | None:
     return next((path for path in found if path is not None and path.is_file()), None)
 
 
+def _windows_authorities(made: ssl.SSLContext) -> None:
+    """Windows' ROOT store into `made`, as ssl's own default does - and not its CA store (the module's words)."""
+    try:
+        for der, encoding, trust in ssl.enum_certificates("ROOT"):
+            if encoding == "x509_asn" and (trust is True or ssl.Purpose.SERVER_AUTH.oid in trust):
+                try:
+                    made.load_verify_locations(cadata=der)
+                except ssl.SSLError:        # a damaged certificate in the store
+                    pass
+    except OSError:                         # the store cannot be read: shipped()'s authorities remain
+        pass
+
+
 @functools.cache
 def context() -> ssl.SSLContext:
-    """The system's certificates and shipped()'s (made once a process). A list that cannot be read is left out:
-    the system's alone is what there was before."""
-    made = ssl.create_default_context()
+    """What the package's own downloads verify with (made once a process): the certificate and the host's name,
+    against the system's authorities and shipped()'s. An SSL_CERT_FILE / SSL_CERT_DIR of the artist's own counts
+    too. A list that cannot be read is left out."""
+    if os.name == "nt":
+        made = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        made.set_default_verify_paths()     # (the artist's SSL_CERT_FILE / SSL_CERT_DIR)
+        _windows_authorities(made)
+    else:
+        made = ssl.create_default_context()
     path = shipped()
     if path is not None:
         try:
@@ -93,10 +119,12 @@ def child_env(venv_id: str | None, env: dict[str, str]) -> dict[str, str]:
     """What to add to `env` so that a Python program started in a venv trusts that venv's list too: SSL_CERT_FILE
     (Python on Windows adds the file to the Windows stores' certificates; httpx, which reads the variable in place
     of certifi's file, gets the same file), and OPENSSL_WIN32_UTF8, without which OpenSSL reads the variable in the
-    PC's ANSI code page and silently finds no file in a folder with other letters. Nothing when the artist set
-    SSL_CERT_FILE or SSL_CERT_DIR themselves (theirs stand), and Windows alone: elsewhere the variable would stand
-    in for the system's own file."""
-    if os.name != "nt" or venv_id is None or env.get("SSL_CERT_FILE") or env.get("SSL_CERT_DIR"):
+    PC's ANSI code page and silently finds no file in a folder with other letters. Nothing when the artist set an
+    SSL_CERT_FILE or SSL_CERT_DIR themselves that is there (theirs stand), and Windows alone: elsewhere the variable
+    would stand in for the system's own file."""
+    if os.name != "nt" or venv_id is None:
+        return {}
+    if os.path.isfile(env.get("SSL_CERT_FILE", "")) or os.path.isdir(env.get("SSL_CERT_DIR", "")):
         return {}
     found = bundle(paths.venv_dir(venv_id))
     return {"SSL_CERT_FILE": str(found), "OPENSSL_WIN32_UTF8": "1"} if found is not None else {}

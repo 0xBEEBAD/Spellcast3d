@@ -30,15 +30,14 @@ set "GIT_TERMINAL_PROMPT=0"
 set "GCM_INTERACTIVE=never"
 rem git refuses to work in a folder that another account owns - one unpacked by a program run as
 rem administrator, or on a drive that keeps no owners - and then no tool's source can be set up or
-rem updated. Whoever owns this folder owns every program in it that is started here, so for the git
-rem commands of Spellcast3D this folder and what is in it count as safe (nothing is written to the
-rem user's own git settings).
+rem updated. Whoever owns this folder owns every program in it that is started here, so the git
+rem commands of Spellcast3D and of its tools do not ask who owns a folder. Not by this folder's
+rem name: git compares names letter by letter, and a drive letter typed in the other case, or a
+rem folder reached through a link, would not match. Nothing is written to the user's git settings.
 if defined GIT_CONFIG_COUNT goto :git_settings_done
-set "GIT_CONFIG_COUNT=2"
+set "GIT_CONFIG_COUNT=1"
 set "GIT_CONFIG_KEY_0=safe.directory"
-set "GIT_CONFIG_VALUE_0=%ROOT:\=/%"
-set "GIT_CONFIG_KEY_1=safe.directory"
-set "GIT_CONFIG_VALUE_1=%ROOT:\=/%/*"
+set "GIT_CONFIG_VALUE_0=*"
 :git_settings_done
 rem Without these, pip falls back to registry lookups that fail on some machines.
 if not defined APPDATA set "APPDATA=%USERPROFILE%\AppData\Roaming"

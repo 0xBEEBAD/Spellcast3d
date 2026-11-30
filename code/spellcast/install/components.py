@@ -16,7 +16,7 @@ import urllib.parse
 from pathlib import Path
 from typing import NamedTuple
 
-from .. import config, forge_config, gpu, paths
+from .. import certs, config, forge_config, gpu, paths
 from ..forge_config import forge_version_uid
 from . import layout, models, progress, sdcpp, state, submodules, venvs
 from . import wheels as prebuilt
@@ -230,9 +230,15 @@ def fetch_wheels(ctx: Ctx, projects: tuple[str, ...], title: str) -> None:
                            f"Start Spellcast3D again to download it again; if that keeps happening, a proxy or an "
                            f"antivirus may be changing it. {LOG_HINT}") from e
     except OSError as e:
-        raise InstallError(f"Downloading a package of {title} failed ({e}). Check your internet connection and that "
-                           f"the drive has enough free space, then start Spellcast3D again: finished downloads are "
-                           f"kept. {LOG_HINT}") from e
+        raise _download_error(e, f"Downloading a package of {title} failed ({e}). Check your internet connection "
+                                 f"and that the drive has enough free space, then start Spellcast3D again: finished "
+                                 f"downloads are kept. {LOG_HINT}") from e
+
+
+def _download_error(e: OSError, words: str) -> InstallError:
+    """What a failed download of the installer's own says: a refused certificate its own words (it is no connection
+    problem, and starting again changes nothing), anything else `words`."""
+    return InstallError(str(e) if isinstance(e, certs.Refused) else words)
 
 
 def _download_failed(title: str) -> str:
@@ -310,6 +316,8 @@ def _root_rel(path: Path) -> str:
 GIT_ATTEMPTS = 3
 GIT_PAUSES = (5, 20)
 GIT_SAID_MAX = 220
+# git's words when it refuses the folder itself (one that another account owns): no download, and no other try helps.
+_GIT_REFUSES_FOLDER = ("dubious ownership", "not in a git directory")
 
 
 def _git_failed(what: str, downloads: bool, said: str = "") -> str:
@@ -322,8 +330,8 @@ def _git_failed(what: str, downloads: bool, said: str = "") -> str:
 def run_git(ctx: Ctx, argv: list[str], cwd: Path, what: str, downloads: bool = True) -> None:
     """Run a git command for `what` ("the source of TriFlow"); its failure names git's own word for it. One that
     downloads is tried again first (what it finished stays); one that only works in a checkout that is here is
-    not, and is not called a download. A full disk or a refused certificate is said at once: trying again changes
-    neither."""
+    not, and is not called a download - nor is any that git refuses the folder for. A full disk or a refused
+    certificate is said at once: trying again changes neither."""
     fail = _git_failed(what, downloads)
     attempts = GIT_ATTEMPTS if downloads else 1
     for attempt in range(1, attempts + 1):
@@ -333,8 +341,11 @@ def run_git(ctx: Ctx, argv: list[str], cwd: Path, what: str, downloads: bool = T
         except InstallError as e:
             if e.reason != fail:
                 raise
+            said = ctx.said("fatal:", "error:")
+            if any(words in said for words in _GIT_REFUSES_FOLDER):
+                raise InstallError(_git_failed(what, False, said)) from e
             if attempt == attempts:
-                raise InstallError(_git_failed(what, downloads, ctx.said("fatal:", "error:"))) from e
+                raise InstallError(_git_failed(what, downloads, said)) from e
             ctx.out.line(f"Downloading {what} did not get through; trying again ({attempt + 1} of {attempts}) ...")
             time.sleep(GIT_PAUSES[attempt - 1])
 
@@ -1673,9 +1684,9 @@ class _PinnedModels(Component):
                                    f"expected file ({e}). Start Spellcast3D again to download it again; if that keeps "
                                    f"happening, a proxy or an antivirus may be changing it. {LOG_HINT}") from e
             except OSError as e:
-                raise InstallError(f"Downloading the AI models of {self.title} failed ({e}). Check your internet "
-                                   f"connection and start Spellcast3D again: finished downloads are kept and the "
-                                   f"rest resumes. {LOG_HINT}") from e
+                raise _download_error(e, f"Downloading the AI models of {self.title} failed ({e}). Check your "
+                                         f"internet connection and start Spellcast3D again: finished downloads are "
+                                         f"kept and the rest resumes. {LOG_HINT}") from e
             missing = self.missing_files()
             if missing:
                 raise InstallError(f"Some of {self.title}'s AI model files are still missing ({', '.join(missing)}). "
@@ -1945,7 +1956,7 @@ class Triflow(_RetopoTool):
         """TriFlow's checkout and its nested ones, byte-identical to their commits (install/submodules.py)."""
         checkout_submodule(ctx, self.submodule, self.marker, self.title, git_config=("core.autocrlf=false",))
         git = git_exe()
-        if git is not None and (self.submodule / ".git").exists():
+        if git is not None and (self.submodule / ".git").exists() and self._git_works(ctx, git):
             ctx.step(f"Downloading the source of {self.title}'s parts", until=0.0)
             # (of init_triflow's commands only the checkouts download; the others set a checkout that is here)
             submodules.init_triflow(
@@ -1961,6 +1972,23 @@ class Triflow(_RetopoTool):
         self._prepare_files(ctx)
         if not ctx.dry_run:
             models.link_triflow_checkpoints(ctx.out.line)
+
+    def _git_works(self, ctx: Ctx, git: str) -> bool:
+        """Can git work in TriFlow's checkout at all? It is the one step of a release copy's install that asks git
+        anything, and git may refuse (a folder another account owns, a broken setting of the user's own, a program
+        that blocks it). Where the source is whole - a release copy's is, at its commits - the installation then
+        goes on as in a copy without git data: nothing is to be fetched, and a git that cannot work changes no
+        file. Said in the log with git's own word."""
+        why = None if ctx.dry_run else submodules.git_refusal(git, self.submodule)
+        if why is None:
+            return True
+        where = paths.shown(self.submodule)
+        if submodules.triflow_missing():
+            raise InstallError(f"git cannot work in {where} ({why[:GIT_SAID_MAX]}), and {self.title}'s source is "
+                               f"not complete there. {LOG_HINT}")
+        ctx.out.line(f"Note: git cannot work in {where} ({why}). {self.title}'s source is complete, so it is "
+                     f"installed as it is.")
+        return False
 
     def _check_untouched(self, ctx: Ctx, git: str) -> None:
         """Make sure TriFlow's files are exactly its commits': files that differ only by CRLF line endings (a
@@ -2175,9 +2203,10 @@ class Qwen(_PinnedModels):
                                f"file ({e}). Start Spellcast3D again to download it again; if that keeps happening, a "
                                f"proxy or an antivirus may be changing it. {LOG_HINT}") from e
         except OSError as e:
-            raise InstallError(f"Downloading or unpacking {self.title}'s runtime (stable-diffusion.cpp) failed ({e}). "
-                               f"Check your internet connection and that the drive has enough free space, then start "
-                               f"Spellcast3D again: finished downloads are kept. {LOG_HINT}") from e
+            raise _download_error(e, f"Downloading or unpacking {self.title}'s runtime (stable-diffusion.cpp) failed "
+                                     f"({e}). Check your internet connection and that the drive has enough free "
+                                     f"space, then start Spellcast3D again: finished downloads are kept. "
+                                     f"{LOG_HINT}") from e
 
     def _verify_runtime(self, ctx: Ctx) -> None:
         """The launcher's packages import, and stable-diffusion.cpp loads and sees the NVIDIA GPU."""

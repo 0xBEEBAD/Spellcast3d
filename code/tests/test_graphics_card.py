@@ -28,6 +28,7 @@ def cards(monkeypatch: pytest.MonkeyPatch):
             monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
         else:
             monkeypatch.setenv("CUDA_VISIBLE_DEVICES", own)
+        monkeypatch.delenv(gpu.HANDED_DOWN, raising=False)
         monkeypatch.setattr(gpu, "_decided", None)
     return give
 
@@ -36,11 +37,12 @@ def test_the_card_with_the_most_video_memory_is_used_and_card_0_among_equals(car
     assert gpu.AUTO == config.GRAPHICS_CARD_AUTO
     cards(LAPTOP)
     assert gpu.primary_gpu() is not None and gpu.primary_gpu().name.endswith("4080")
-    assert gpu.tools_env() == {"CUDA_VISIBLE_DEVICES": "GPU-4080bbbb"}, "by UUID: CUDA and nvidia-smi number cards differently"
+    assert gpu.tools_env() == {"CUDA_VISIBLE_DEVICES": "GPU-4080bbbb", gpu.HANDED_DOWN: "GPU-4080bbbb"}, \
+        "by UUID: CUDA and nvidia-smi number cards differently"
     assert paths.clean_env()["CUDA_VISIBLE_DEVICES"] == "GPU-4080bbbb", "every tool and installer step is shown that card"
     assert paths.clean_env(extra={"CUDA_VISIBLE_DEVICES": "-1"})["CUDA_VISIBLE_DEVICES"] == "-1", "a step without a card"
     cards(TWINS)
-    assert gpu.primary_gpu().index == 0 and gpu.tools_env() == {"CUDA_VISIBLE_DEVICES": "GPU-a"}
+    assert gpu.primary_gpu().index == 0 and gpu.tools_env()["CUDA_VISIBLE_DEVICES"] == "GPU-a"
 
 
 def test_the_best_card_is_not_always_the_one_with_the_most_memory(cards) -> None:
@@ -66,7 +68,7 @@ def test_a_pc_with_one_card_or_none_is_left_as_it_was(cards) -> None:
 
 def test_the_config_file_numbers_another_card(cards) -> None:
     cards(LAPTOP, wanted="0")
-    assert gpu.primary_gpu().name.endswith("2060") and gpu.tools_env() == {"CUDA_VISIBLE_DEVICES": "GPU-2060aaaa"}
+    assert gpu.primary_gpu().name.endswith("2060") and gpu.tools_env()["CUDA_VISIBLE_DEVICES"] == "GPU-2060aaaa"
     cards(LAPTOP, wanted="5")       # a card that is not there: as auto
     assert gpu.primary_gpu().name.endswith("4080")
 
@@ -79,9 +81,9 @@ def test_the_card_is_picked_once_a_start(cards, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(gpu, "query_gpus", lambda timeout=10.0: list(LAPTOP))
     assert gpu.primary_gpu().name.endswith("4080")
     monkeypatch.setattr(config, "graphics_card", lambda: "0")
-    assert gpu.primary_gpu().name.endswith("4080") and gpu.tools_env() == {"CUDA_VISIBLE_DEVICES": "GPU-4080bbbb"}
+    assert gpu.primary_gpu().name.endswith("4080") and gpu.tools_env()["CUDA_VISIBLE_DEVICES"] == "GPU-4080bbbb"
     monkeypatch.setattr(gpu, "query_gpus", lambda timeout=10.0: LAPTOP[:1])     # the picked card is gone
-    assert gpu.primary_gpu() is None and gpu.tools_env() == {"CUDA_VISIBLE_DEVICES": "GPU-4080bbbb"}
+    assert gpu.primary_gpu() is None and gpu.tools_env()["CUDA_VISIBLE_DEVICES"] == "GPU-4080bbbb"
     template = paths.CONFIG_TEMPLATE.read_text(encoding="utf-8")
     auto, first = config.parse(template), config.parse(template.replace("graphics_card = auto", "graphics_card = 0"))
     said = config_changed(auto, first)
@@ -89,6 +91,22 @@ def test_the_card_is_picked_once_a_start(cards, monkeypatch: pytest.MonkeyPatch)
     bigger = config.parse(template.replace("graphics_card = auto", "graphics_card = 0")
                           .replace("quality = Q4_K_M", "quality = Q8_0"))
     assert "model size Q8_0" in config_changed(auto, bigger), "with another change, that one's words (one new start)"
+
+
+def test_a_program_the_hub_starts_keeps_the_hubs_card(cards, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The installer the hub starts finds the hub's pick in its environment. It is no setting of the artist's own
+    (the system check must not say so), and it stands whatever the config file says by then."""
+    cards(LAPTOP)
+    handed = paths.clean_env()
+    assert handed["CUDA_VISIBLE_DEVICES"] == handed[gpu.HANDED_DOWN] == "GPU-4080bbbb"
+    cards(LAPTOP, wanted="0", own=handed["CUDA_VISIBLE_DEVICES"])       # the started program: a process of its own
+    monkeypatch.setenv(gpu.HANDED_DOWN, handed[gpu.HANDED_DOWN])
+    assert gpu.own_devices() == "" and gpu.primary_gpu().name.endswith("4080")
+    assert gpu.tools_env() == {"CUDA_VISIBLE_DEVICES": "GPU-4080bbbb", gpu.HANDED_DOWN: "GPU-4080bbbb"}
+    # a CUDA_VISIBLE_DEVICES that is not that pick is the artist's (theirs was there before the hub started)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setattr(gpu, "_decided", None)
+    assert gpu.own_devices() == "0" and gpu.primary_gpu().name.endswith("2060")
 
 
 def test_the_artists_own_cuda_visible_devices_stands(cards) -> None:

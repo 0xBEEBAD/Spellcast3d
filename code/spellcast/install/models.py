@@ -43,6 +43,7 @@ import stat
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -1192,6 +1193,13 @@ def download_file(url: str, dst: Path, size: int, sha256: str, log: Log) -> None
     record_verified(dst, sha256)
 
 
+def _raise_refused(error: BaseException, url: str) -> None:
+    """A download that stopped at a refused certificate ends here, as that (certs.Refused): no other try changes
+    it. The site named is the one asked; one it hands the download over to may be the one refused."""
+    if certs.refused(error):
+        raise certs.Refused(certs.refused_words(urllib.parse.urlsplit(url).hostname or "")) from error
+
+
 def _fetch(url: str, part: Path, size: int, log: Log, name: str) -> bool:
     """Download url into `part` until it has `size` bytes, continuing what it holds -> whether any of it came from
     before (a continued download). Raises OSError when it does not get there."""
@@ -1225,6 +1233,7 @@ def _fetch(url: str, part: Path, size: int, log: Log, name: str) -> bool:
             if e.code in (401, 403, 404):
                 break
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            _raise_refused(e, url)
             problem, last = str(getattr(e, "reason", e)) or type(e).__name__, e
     got = part.stat().st_size if part.exists() else 0
     if got != size:
@@ -1316,6 +1325,7 @@ def download_code(url: str, top: str, digest: str, dst: Path, what: str, log: Lo
                 shutil.copyfileobj(resp, f, 1 << 20)
             break
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            _raise_refused(e, url)
             problem = str(getattr(e, "reason", e)) or type(e).__name__
     else:
         archive.unlink(missing_ok=True)

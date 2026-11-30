@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from spellcast import certs, paths
-from spellcast.install import components, preflight
+from spellcast.install import components, models, preflight
 from spellcast.install.runner import Ctx, InstallError, Output
 
 REFUSAL = ("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get issuer certificate "
@@ -64,7 +64,7 @@ def test_the_own_downloads_trust_the_system_and_the_newest_shipped_list(tmp_path
     certs.context.cache_clear()
     made = certs.context()
     assert made.verify_mode == ssl.CERT_REQUIRED and made.check_hostname
-    assert len(made.get_ca_certs()) > 100 and len(made.get_ca_certs()) >= len(ssl.create_default_context().get_ca_certs())
+    assert len(made.get_ca_certs()) > 100
     assert certs.context() is made, "made once a process"
     # ONE list, the newest there is (an authority a newer list dropped is not trusted on from an older one): the
     # hub venv's, and the running Python's while there is no hub venv yet (the installer's first run)
@@ -79,6 +79,26 @@ def test_the_own_downloads_trust_the_system_and_the_newest_shipped_list(tmp_path
     monkeypatch.setattr(certs, "shipped", lambda: None)
     certs.context.cache_clear()
     assert certs.context().verify_mode == ssl.CERT_REQUIRED
+    certs.context.cache_clear()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows' certificate stores")
+def test_of_windows_stores_the_authorities_count_and_no_cached_intermediate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python's own default takes Windows' cached intermediates for trusted, and then looks no further than the
+    stores for what stands above one - which Windows may never have fetched. The package's downloads take the
+    intermediates from the server, as every other system does."""
+    cached = ssl.PEM_cert_to_DER_cert(TEST_AUTHORITY)
+    names = lambda made: str([found.get("subject") for found in made.get_ca_certs()])       # noqa: E731
+    monkeypatch.setattr(ssl, "enum_certificates", lambda store: [(cached, "x509_asn", True)] if store == "CA" else [])
+    certs.context.cache_clear()
+    assert "Spellcast3D test authority" in names(ssl.create_default_context()), "what Python does by itself"
+    assert "Spellcast3D test authority" not in names(certs.context()) and len(certs.context().get_ca_certs()) > 100
+    # an authority of Windows' own counts, when it is one for web sites
+    for trust, counts in ((True, True), ({ssl.Purpose.SERVER_AUTH.oid}, True), ({ssl.Purpose.CLIENT_AUTH.oid}, False)):
+        monkeypatch.setattr(ssl, "enum_certificates",
+                            lambda store, trust=trust: [(cached, "x509_asn", trust)] if store == "ROOT" else [])
+        certs.context.cache_clear()
+        assert ("Spellcast3D test authority" in names(certs.context())) is counts, trust
     certs.context.cache_clear()
 
 
@@ -112,8 +132,10 @@ def test_a_python_program_started_on_windows_trusts_its_venvs_list_too(tmp_path:
     env = paths.clean_env("tool")
     assert (env["SSL_CERT_FILE"], env["OPENSSL_WIN32_UTF8"]) == (str(own), "1")
     assert "SSL_CERT_FILE" not in paths.clean_env(None)
-    # the artist's own stand, either of the two (OpenSSL reads both)
-    theirs = {"SSL_CERT_FILE": r"C:\company\roots.pem", "SSL_CERT_DIR": r"C:\company\roots"}
+    # the artist's own stand, either of the two (OpenSSL reads both) ...
+    (tmp_path / "company").mkdir()
+    (tmp_path / "company" / "roots.pem").write_text("# theirs\n", encoding="utf-8")
+    theirs = {"SSL_CERT_FILE": str(tmp_path / "company" / "roots.pem"), "SSL_CERT_DIR": str(tmp_path / "company")}
     for name, value in theirs.items():
         assert certs.child_env("tool", {name: value}) == {}
         monkeypatch.setenv(name, value)
@@ -121,6 +143,9 @@ def test_a_python_program_started_on_windows_trusts_its_venvs_list_too(tmp_path:
         assert env[name] == value and "OPENSSL_WIN32_UTF8" not in env
         assert all(env.get(other) is None for other in theirs if other != name)
         monkeypatch.delenv(name)
+    # ... unless it names nothing that is there (a leftover of another program): OpenSSL would read no list at all
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "gone" / "roots.pem"))
+    assert paths.clean_env("tool")["SSL_CERT_FILE"] == str(own)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows alone gets the variable")
@@ -159,6 +184,40 @@ def test_a_refused_certificate_is_not_called_a_connection_problem(monkeypatch: p
     assert len(report.fatal) == 1 and "unable to get issuer certificate" in report.fatal[0]
     assert "certificate of pypi.org" in report.fatal[0] and "antivirus" in report.fatal[0]
     assert "Check your connection" not in report.fatal[0]
+
+
+def test_a_download_of_the_installers_own_stops_at_a_refused_certificate_and_says_so(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not six tries and "check your internet connection": no other try changes a refused certificate."""
+    tries: list[object] = []
+
+    def opened(request: object, timeout: float, context: object = None) -> object:
+        tries.append(request)
+        raise urllib.error.URLError(ssl.SSLCertVerificationError(1, REFUSAL))
+
+    monkeypatch.setattr(certs.urllib.request, "urlopen", opened)
+    monkeypatch.setattr(models.time, "sleep", lambda seconds: pytest.fail("it waited for another try"))
+    said: list[str] = []
+    with pytest.raises(certs.Refused) as failed:
+        models._fetch("https://github.com/a/b/releases/download/x/file.zip", tmp_path / "file.part", 10, said.append,
+                      "file.zip")
+    assert len(tries) == 1 and str(failed.value) == certs.refused_words("github.com")
+    with pytest.raises(certs.Refused) as failed:
+        models.download_code("https://github.com/a/b/archive/c.zip", "b-c/", "0" * 64, tmp_path / "code", "b's code",
+                             said.append)
+    assert len(tries) == 2 and str(failed.value) == certs.refused_words("github.com")
+    # the installer's words for it: the certificate's own, not a connection's
+    assert components._download_error(failed.value, "Check your internet connection.").reason == str(failed.value)
+    assert components._download_error(OSError("timed out"), "Check your internet connection.").reason \
+        == "Check your internet connection."
+    # anything else is tried again as before
+    monkeypatch.setattr(certs.urllib.request, "urlopen",
+                        lambda request, timeout, context=None: (_ for _ in ()).throw(urllib.error.URLError("timed out")))
+    monkeypatch.setattr(models.time, "sleep", lambda seconds: None)
+    with pytest.raises(OSError) as failed:
+        models._fetch("https://github.com/a/file.zip", tmp_path / "other.part", 10, said.append, "file.zip")
+    assert not isinstance(failed.value, certs.Refused) and "timed out" in str(failed.value)
+    assert sum("trying again" in line for line in said) == models.DOWNLOAD_ATTEMPTS - 1
 
 
 def _ctx(tmp_path: Path) -> tuple[Ctx, list[str]]:

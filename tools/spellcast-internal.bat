@@ -48,8 +48,8 @@ goto :start_hub
 
 :no_hub
 echo.
-echo ERROR: Spellcast3D itself could not be installed, so it cannot start.
-echo Check your internet connection and start it again. The full log is in:
+echo ERROR: Spellcast3D itself could not be installed, so it cannot start - the messages
+echo above say why. Start it again once that is solved. The full log is in:
 echo     "%ROOT%\code\logs\install.log"
 call :pause_if_interactive
 exit /b 1

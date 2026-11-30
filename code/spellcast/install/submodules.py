@@ -126,6 +126,19 @@ def pinned_commit(git: str, repo: Path, sub: str) -> str | None:
     return out[1] if len(out) >= 2 and out[0] == "160000" else None
 
 
+def git_refusal(git: str, repo: Path) -> str | None:
+    """git's own word for why it cannot work in the checkout `repo` ("fatal: detected dubious ownership in
+    repository at ..."), or None: it can."""
+    try:
+        asked = _git(git, repo, "rev-parse", "--is-inside-work-tree")
+    except OSError as e:
+        return f"git could not be started: {e}"
+    if asked.returncode == 0:
+        return None
+    said = (asked.stderr or asked.stdout).decode("utf-8", "replace").strip().splitlines()
+    return said[0] if said else f"git ended with exit code {asked.returncode}"
+
+
 def _git(git: str, repo: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run([git, "-C", str(repo), *args],
                           input=None if stdin is None else stdin.encode("utf-8", "surrogateescape"),

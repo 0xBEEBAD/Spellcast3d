@@ -897,6 +897,11 @@ def test_a_download_with_git_is_tried_again_and_its_failure_carries_gits_word(tm
     assert len(runs.read_text()) == 1
     assert failed.value.reason == (f"git could not set up the source of X (fatal: not in a git directory). "
                                    f"{components.LOG_HINT}")
+    # git refusing the folder is no download either, whatever the command, and no other try helps
+    with pytest.raises(InstallError) as failed:
+        download(9, "fatal: detected dubious ownership in repository at 'D:/spellcast3d/code/triflow'")
+    assert len(runs.read_text()) == 1 and failed.value.reason.startswith("git could not set up the source of X (fatal: "
+                                                                         "detected dubious ownership")
     # TriFlow's own setup tells the two apart by the command
     triflow = next(c for c in components.COMPONENTS if c.id == paths.TRIFLOW)
     kinds: list[tuple[str, bool]] = []
@@ -913,8 +918,21 @@ def test_a_download_with_git_is_tried_again_and_its_failure_carries_gits_word(tm
     monkeypatch.setattr(submodules, "triflow_missing", lambda triflow=None: [])
     monkeypatch.setattr(type(triflow), "_prepare_files", lambda self, ctx: None)
     monkeypatch.setattr(models, "link_triflow_checkpoints", lambda log: None)
+    monkeypatch.setattr(submodules, "git_refusal", lambda git, repo: None)
     triflow.prepare(ctx)
     assert kinds == [("config", False), ("update", True)]
+    # a git that cannot work in the folder at all: a source that is whole (a release copy's) is installed as it is,
+    # as in a copy without git data; one that is not says git's own word
+    refusal = "fatal: detected dubious ownership in repository at 'D:/spellcast3d/code/triflow'"
+    monkeypatch.setattr(submodules, "git_refusal", lambda git, repo: refusal)
+    kinds.clear()
+    said.clear()
+    triflow.prepare(ctx)
+    assert kinds == [] and any(refusal in line and "installed as it is" in line for line in said)
+    monkeypatch.setattr(submodules, "triflow_missing", lambda triflow=None: ["third_party/TRELLIS"])
+    with pytest.raises(InstallError) as failed:
+        triflow.prepare(ctx)
+    assert refusal in failed.value.reason and "not complete" in failed.value.reason
 
 
 def test_spellcasts_git_commands_work_in_a_folder_git_takes_for_another_owners(tmp_path: Path) -> None:
@@ -943,6 +961,11 @@ def test_spellcasts_git_commands_work_in_a_folder_git_takes_for_another_owners(t
         started = ["bash", "-c", f'. "{script}" && git -C "{asked}" rev-parse --is-inside-work-tree']
     answered = subprocess.run(started, env=env, capture_output=True, text=True, timeout=120)
     assert answered.stdout.strip() == "true", answered.stderr
+    # the installer asks the same question before TriFlow's setup, and gets git's word
+    assert "dubious ownership" in subprocess.run(
+        [sys.executable, "-c", "import sys; from spellcast.install import submodules; "
+                               "print(submodules.git_refusal(sys.argv[1], sys.argv[2]))", git, str(asked)],
+        env=env, cwd=paths.PACKAGE.parent, capture_output=True, text=True).stdout
     # ... and an exception setup of the user's own is left alone
     theirs = subprocess.run(started, env={**env, "GIT_CONFIG_COUNT": "0"}, capture_output=True, text=True, timeout=120)
     assert theirs.returncode != 0 and "dubious ownership" in theirs.stderr
