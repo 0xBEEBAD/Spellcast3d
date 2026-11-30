@@ -89,7 +89,9 @@ const SHAPES = [
   { value: '1216x832', name: 'Landscape', icon: 'landscape', title: 'Landscape · 1216 × 832' },
 ];
 // Qwen-Image's Resolution: the Shape's sides times this, on the engine's 32-pixel grid (adapters/qwen.py RESOLUTIONS).
-export const RESOLUTIONS = [{ value: 1, label: '1K' }, { value: 1.5, label: '1.5K' }, { value: 2, label: '2K' }];
+export const RESOLUTIONS = [
+  { value: 0.75, label: '0.77K' }, { value: 1, label: '1K' }, { value: 1.5, label: '1.5K' }, { value: 2, label: '2K' },
+];
 /** The picture's size for the Shape `shape` ('1024x1024') at `resolution` -> [width, height]. */
 export const sizeAt = (shape, resolution) => shape.split('x').map((side) => Math.round((side * resolution) / 32) * 32);
 const ADD_MODELS = '\u0000add';   // the "Add models…" entry of the model list
@@ -1292,7 +1294,8 @@ function buildBench(prop) {
     for (const [i, b] of resolution.buttons.entries()) {
       const { value } = RESOLUTIONS[i];
       b.title = `${sizeAt(picked, value).join(' × ')} pixels`
-        + (value > 1 ? `: finer detail; ${value * value} times the pixels of 1K, so it takes longer and needs more video memory` : '');
+        + (value > 1 ? `: finer detail; ${value * value} times the pixels of 1K, so it takes longer and needs more video memory`
+          : value < 1 ? ': quicker, with less detail; the 3D stage enlarges it to the size it reads' : '');
     }
     for (const [i, b] of shape.buttons.entries()) {
       if (SHAPES[i]) b.title = `${SHAPES[i].name} · ${sizeAt(SHAPES[i].value, factor).join(' × ')}`;
