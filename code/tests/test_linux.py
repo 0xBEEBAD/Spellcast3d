@@ -253,8 +253,9 @@ def test_the_compiler_probe_is_given_the_drivers_library_the_loader_knows(monkey
 def test_the_c_compiler_is_tried_on_what_triton_builds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     here = preflight.c_compiler_problem()
     assert here is None or "C compiler" in here
-    if here is None:
+    if here is None and "libcuda.so" not in (preflight.system_libraries() or {"libcuda.so": ""}):
         # the driver's library by its plain name: Triton links -lcuda, which a folder with libcuda.so.1 alone fails
+        # (tried where the system itself has no libcuda.so for the linker to fall back on)
         alone = tmp_path / "libcuda.so.1"
         subprocess.run([shutil.which("gcc") or "clang", "-shared", "-fPIC", "-x", "c", "/dev/null", "-o", str(alone)],
                        check=True)
@@ -565,3 +566,27 @@ def test_the_folder_dialog_says_why_it_cannot_open(monkeypatch: pytest.MonkeyPat
     assert "sudo apt install zenity" in (dialogs.unavailable() or "")
     monkeypatch.setattr(dialogs.shutil, "which", lambda name: "/usr/bin/" + name)
     assert dialogs.unavailable() is None
+
+
+@posix_only
+def test_a_tied_child_ends_when_its_parent_is_killed() -> None:
+    """What keeps pip or git from working on in a venv after the installer was killed (install/runner.py)."""
+    code = ("import subprocess, sys, time\nfrom spellcast import lifeline\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            "preexec_fn=lifeline.tie())\nprint(child.pid, flush=True)\ntime.sleep(120)\n")
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, cwd=paths.CODE)
+    assert parent.stdout is not None
+    child = int(parent.stdout.readline())
+    parent.kill()
+    parent.wait()
+
+    def gone() -> bool:
+        try:
+            return Path(f"/proc/{child}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
+        except OSError:
+            return True
+
+    deadline = time.time() + 10
+    while not gone() and time.time() < deadline:
+        time.sleep(0.1)
+    assert gone(), "the child outlived its killed parent"
