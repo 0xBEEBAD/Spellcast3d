@@ -57,8 +57,6 @@
 		3) if nothing helps, delete the folder  code\venvs  and start again.
 		   Your projects and AI models are kept.
 
-	More details:   code\HOW TO USE - DETAILS.txt
-
 -------------------------------------------------------------------------------
 
 Any questions? Join the Discord: https://discord.gg/yg4dABJpyZ

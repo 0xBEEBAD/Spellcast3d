@@ -119,7 +119,7 @@ Your projects, your settings and the `models` folder are kept.
 ## Licences
 
 Each part keeps its own licence. Read them before selling anything you make: some parts allow
-non-commercial use only. [`code/LICENSES.txt`](code/LICENSES.txt) lists them all, with the
+non-commercial use only. [`README - LICENSE.txt`](README%20-%20LICENSE.txt) lists them all, with the
 notices some of them ask for.
 
 | Part | Licence |
