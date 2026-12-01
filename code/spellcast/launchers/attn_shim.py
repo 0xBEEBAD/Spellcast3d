@@ -36,7 +36,7 @@ LATO.2's vertex stage (24 steps, ~19k tokens) 41-45 s instead of 38-39 s, its cl
 Only the stdlib at module level (torch is imported inside the functions), so the hub's tests import this file.
 Shared by launchers/lato2_server.py and launchers/triflow_server.py; it wraps a third-party library only.
 
-LICENSE OF THIS FILE: MIT (Copyright (c) Spellcast3D's authors; the MIT terms are in "README - LICENSE.txt"),
+LICENSE OF THIS FILE: MIT (Copyright (c) Spellcast3D's authors; the MIT terms are in LICENSE-MIT.txt beside it),
 not AGPL like most of Spellcast3D: it is loaded into the TriFlow process (launchers/triflow_server.py), next to
 TriFlow's ADPNCL code.
 """

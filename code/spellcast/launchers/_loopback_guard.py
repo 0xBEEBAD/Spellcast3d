@@ -9,7 +9,7 @@ is refused, and so is one whose Origin names another site - the same rule as the
 local_only middleware (server.py). The hub, the tools' own pages and the hub's iframes all use
 127.0.0.1 or localhost.
 
-LICENSE OF THIS FILE: MIT (Copyright (c) Spellcast3D's authors; the MIT terms are in "README - LICENSE.txt"),
+LICENSE OF THIS FILE: MIT (Copyright (c) Spellcast3D's authors; the MIT terms are in LICENSE-MIT.txt beside it),
 not AGPL like most of Spellcast3D: it is loaded into the TriFlow process (launchers/triflow_server.py), next to
 TriFlow's ADPNCL code.
 """

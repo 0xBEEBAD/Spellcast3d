@@ -28,7 +28,7 @@ folder, and ggml-cuda.dll needs cudart64_12 / cublas64_12 / cublasLt64_12 next t
 sdcpp folder the current folder, a DLL directory and the front of PATH.
 
 LICENSE OF stable-diffusion.cpp: MIT (Copyright (c) 2023 leejet; Spellcast3D's changes to it are MIT too), see
-"README - LICENSE.txt".
+https://github.com/leejet/stable-diffusion.cpp.
 """
 
 from __future__ import annotations

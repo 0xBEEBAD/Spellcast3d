@@ -48,7 +48,6 @@ import qwen_download  # noqa: E402
 NOTICE = ("Hi3D is licensed under the Hi3D Open License Agreement Version 1.0. Copyright © 2026 OCEANO HK HOLDING "
           "LIMITED. All rights not expressly granted are reserved. The Hi3D trademarks are owned by OCEANO HK HOLDING "
           "LIMITED or its applicable affiliate(s).")
-LICENSE_URL = "https://huggingface.co/hi3d-official/Hi3Dv1.0/blob/d502e938cbedc6e87aba8884614c5ca6d177a4b6/LICENSE"
 
 
 def _sha(data: bytes) -> str:
@@ -598,14 +597,15 @@ def _prepare_release() -> Any:
     return prepare_release
 
 
-def test_the_licence_texts_carry_hi3ds_terms_and_notice() -> None:
+def test_the_licence_text_carries_hi3ds_notice_and_a_link_to_its_licence() -> None:
+    """No licence is quoted in "README - LICENSE.txt": Hi3D has its licence's name, a link to its repository (where the
+    licence is) and the notice its licence asks to ship with the program."""
     pr = _prepare_release()
     text = (paths.ROOT / "README - LICENSE.txt").read_text(encoding="utf-8")
     assert pr.license_text_gaps(text) == []
-    for name in ("Hi3D Open License Agreement Version 1.0", "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0",
-                 "Acceptable Use Policy"):
+    for name in ("Hi3D Open License Agreement Version 1.0", "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0"):
         assert name in pr.LICENSE_MUST_NAME
-    assert NOTICE in text and LICENSE_URL in text and "200,000 monthly active users" in text and "60 days" in text
+    assert NOTICE in text and "https://github.com/hi3d-official/Hi3Dv1.0" in text
     assert NOTICE in (paths.MODELS / "README.txt").read_text(encoding="utf-8")
 
 

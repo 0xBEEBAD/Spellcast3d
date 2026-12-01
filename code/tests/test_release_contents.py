@@ -80,7 +80,12 @@ def test_the_folder_shows_what_an_artist_uses_and_every_root_entry_is_decided() 
     assert "LICENSE" not in pr.RELEASE_MUST_HAVE
     assert not pr.license_copy_differs(paths.ROOT), "code/LICENSE must be a copy of LICENSE"
     license_note = (paths.ROOT / "README - LICENSE.txt").read_text(encoding="utf-8")
-    assert "Full text: code\\LICENSE" in license_note and "(in this folder)" not in license_note
+    assert "(see code\\LICENSE)" in license_note and "(in this folder)" not in license_note
+    # the folder's two texts stay short, as an artist reads them: no other project's licence is quoted, each has a link
+    for short in ("README - LICENSE.txt", "HOW TO USE - INSTRUCTIONS.txt"):
+        assert len((paths.ROOT / short).read_text(encoding="utf-8")) < 3500, short
+    assert pr.MIT_TERMS in pr.RELEASE_MUST_HAVE and (paths.ROOT / pr.MIT_TERMS).is_file()
+    assert "MIT License" in (paths.ROOT / pr.MIT_TERMS).read_text(encoding="utf-8")
 
     done = subprocess.run([_git_exe(), "-C", str(paths.ROOT), "ls-files", "-z"], capture_output=True, text=True)
     if done.returncode != 0:

@@ -1190,12 +1190,9 @@ def test_prepare_release_knows_the_retopology_tools() -> None:
     assert set(pr.LICENSE_TOOL_NAMES) == {t for tools in paths.STAGE_TOOLS.values() for t in tools}
     assert pr.LICENSE_TOOL_NAMES == {tool: adapter.display_name for tool, adapter in build_adapters().items()}
     assert pr.license_text_gaps("forge neo PIXAL3D Instant Meshes lato.2") == [
-        "TriFlow", "Qwen-Image 2.1", "ADPNCL", "MeshLib", "TRELLIS", "DINOv2", "torchsparse", "sparsehash",
-        "pyfqmr-triflow", "triflow_server.py", "triflow_stubs", "attn_shim.py", "spconv_shim.py", "_loopback_guard.py",
-        "Qwen RESEARCH LICENSE AGREEMENT", "Hangzhou Tongyi Laboratory", "stable-diffusion.cpp", "Qwen3-VL",
-        "Qwen-Image-2.1-Turbo", "FLUX Kommunity License", "Black Forest Labs",
-        "Hi3D Open License Agreement Version 1.0", "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0",
-        "Acceptable Use Policy", "CLIP", "dinov2-large"]
+        "TriFlow", "Qwen-Image 2.1", "ADPNCL", "MeshLib", "stable-diffusion.cpp", "Qwen RESEARCH LICENSE AGREEMENT",
+        "Hangzhou Tongyi Laboratory", "FLUX Kommunity License", "Hi3D Open License Agreement Version 1.0",
+        "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0"]
     assert pr.license_text_gaps(" ".join(pr.LICENSE_MUST_NAME).upper()) == []
 
 

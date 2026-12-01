@@ -4,7 +4,7 @@
                              [--attn auto|flash_attn|xformers|sdpa] [--dataflow auto|gather_scatter]
 
 LICENSE OF THIS FILE: this file and launchers/triflow_stubs/ are MIT-licensed (Copyright (c) Spellcast3D's
-authors; the MIT terms are in "README - LICENSE.txt"), NOT AGPL like the rest of Spellcast3D, because this process
+authors; the MIT terms are in LICENSE-MIT.txt beside it), NOT AGPL like the rest of Spellcast3D, because this process
 loads TriFlow's code, which is under the ADPNCL 1.0 (non-commercial; code/triflow/LICENSE). The other Spellcast3D
 modules this process loads are MIT too, for the same reason (each says so in its header): launchers/_loopback_guard.py
 and launchers/attn_shim.py. TriFlow runs in its own process (this one), never inside the hub.

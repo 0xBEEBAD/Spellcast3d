@@ -12,7 +12,7 @@ For every launcher whose model runs spconv: TriFlow (TRELLIS' flow model) and LA
 
 Only the stdlib at module level: the hub's tests import this file without torch or spconv.
 
-LICENSE OF THIS FILE: MIT (Copyright (c) Spellcast3D's authors; the MIT terms are in "README - LICENSE.txt"), as
+LICENSE OF THIS FILE: MIT (Copyright (c) Spellcast3D's authors; the MIT terms are in LICENSE-MIT.txt beside it), as
 attn_shim.py: it is loaded into the TriFlow and LATO.2 processes, next to their own licences' code."""
 
 from __future__ import annotations
