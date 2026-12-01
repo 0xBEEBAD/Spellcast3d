@@ -132,9 +132,12 @@ def wheel_sidecar(name: str) -> Path:
     return paths.WHL / f"{name.split('-')[0]}.json"
 
 # Text files for people: a release must not ship a placeholder in them (check_files).
-AUTHOR_TEXTS = ("README.md", "README - LICENSE.txt", "HOW TO USE - INSTRUCTIONS.txt",
+AUTHOR_TEXTS = ("README.md", "README - LICENSE.txt", "HOW TO USE - INSTRUCTIONS.txt", "code/LICENSES.txt",
+                "code/HOW TO USE - DETAILS.txt",
                 "run-browser/support & donations.txt")
-# What "README - LICENSE.txt" must name (check_files), case aside: every tool a stage runs on (paths.STAGE_TOOLS;
+# Every licence with its notices, in full (the folder's short "README - LICENSE.txt" points to it).
+LICENSE_DETAILS = "code/LICENSES.txt"
+# What LICENSE_DETAILS must name (check_files), case aside: every tool a stage runs on (paths.STAGE_TOOLS;
 # a test keeps the two together), and what TriFlow brings: its ADPNCL licence, MeshLib's non-commercial trial,
 # TRELLIS (whose Inria files it loads), our wheels for it and their parts (code/whl), DINOv2 (LATO.2), and the
 # Spellcast3D files that are MIT, not AGPL, because they run in TriFlow's process. Qwen-Image 2.1: its licence by
@@ -158,7 +161,7 @@ CONFIG_TEMPLATE = paths.CONFIG_TEMPLATE.relative_to(ROOT).as_posix()
 # Files a release must contain (besides the submodules), whatever its system ...
 RELEASE_MUST_HAVE = (
     "run-browser/support & donations.txt",
-    "HOW TO USE - INSTRUCTIONS.txt", "README - LICENSE.txt", LICENSE_COPY,
+    "HOW TO USE - INSTRUCTIONS.txt", "README - LICENSE.txt", LICENSE_DETAILS, LICENSE_COPY,
     "code/install.py", "code/requirements-hub.txt", "code/spellcast/__init__.py",
     "code/spellcast/defaults.json", "code/spellcast/static/index.html",
     CONFIG_NAME, CONFIG_TEMPLATE, "code/spellcast/install/requirements-qwen.txt",
@@ -1441,7 +1444,7 @@ def check_files(r: Report) -> None:
                "(GitHub shows it).")
     elif license_copy_differs(ROOT):
         r.fail(f"{LICENSE_COPY} is not a copy of LICENSE. An artist's folder leaves the root's LICENSE out, and "
-               f"'README - LICENSE.txt' points to the copy. Run: copy /y LICENSE {LICENSE_COPY.replace('/', chr(92))}")
+               f"{LICENSE_DETAILS} points to the copy. Run: copy /y LICENSE {LICENSE_COPY.replace('/', chr(92))}")
     undecided = undecided_root_entries(listed_files(ROOT))
     for name in undecided:
         r.fail(f"{name} is in the repository's root, and code/spellcast/install/layout.py does not say whether an "
@@ -1489,7 +1492,7 @@ def undecided_root_entries(files: Iterable[str]) -> list[str]:
 
 
 def license_text_gaps(text: str) -> list[str]:
-    """The names "README - LICENSE.txt" (its text) must mention and does not (LICENSE_MUST_NAME, case aside)."""
+    """The names LICENSE_DETAILS (its text) must mention and does not (LICENSE_MUST_NAME, case aside)."""
     low = text.lower()
     return [name for name in LICENSE_MUST_NAME if name.lower() not in low]
 
@@ -1497,18 +1500,22 @@ def license_text_gaps(text: str) -> list[str]:
 def check_license_text(r: Report) -> None:
     """A release tells what every tool and its parts are licensed under: TriFlow's licence (ADPNCL 3.1) asks that
     anybody who gets its source is told so, and triflow_server.py points to the MIT terms in that file."""
-    path = ROOT / "README - LICENSE.txt"
+    path = ROOT / LICENSE_DETAILS
     if not path.is_file():
-        r.fail("'README - LICENSE.txt' is missing.")
+        r.fail(f"{LICENSE_DETAILS} is missing.")
         return
+    short = ROOT / "README - LICENSE.txt"
+    pointer = LICENSE_DETAILS.replace("/", "\\")
+    if not short.is_file() or pointer not in short.read_text(encoding="utf-8", errors="replace"):
+        r.fail(f"'README - LICENSE.txt' must point to {LICENSE_DETAILS} (written with a backslash).")
     gaps = license_text_gaps(path.read_text(encoding="utf-8", errors="replace"))
     if gaps:
-        r.fail(f"'README - LICENSE.txt' does not mention {', '.join(gaps)}. Every tool, TriFlow's licence and parts "
+        r.fail(f"{LICENSE_DETAILS} does not mention {', '.join(gaps)}. Every tool, TriFlow's licence and parts "
                f"(MeshLib's trial, TRELLIS, the wheels in code/whl), the MIT files that run in TriFlow's process, and "
                f"Qwen-Image 2.1's licence with its Notice, runtime and text encoder must be named there before a "
                f"release.")
     else:
-        r.ok(f"'README - LICENSE.txt' names every tool and what TriFlow and Qwen-Image 2.1 bring "
+        r.ok(f"{LICENSE_DETAILS} names every tool and what TriFlow and Qwen-Image 2.1 bring "
              f"({len(LICENSE_MUST_NAME)} names)")
 
 

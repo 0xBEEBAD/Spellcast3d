@@ -1184,7 +1184,7 @@ def test_prepare_release_knows_the_retopology_tools() -> None:
         "trellis/representations/mesh/flexicubes"]
     for script in pr.WHEEL_BUILD_SCRIPTS.values():
         assert (paths.ROOT / script).is_file(), script
-    # "README - LICENSE.txt" must name every tool a stage runs on, and what TriFlow brings, before a release
+    # code/LICENSES.txt must name every tool a stage runs on, and what TriFlow brings, before a release
     from spellcast.adapters import build_adapters
 
     assert set(pr.LICENSE_TOOL_NAMES) == {t for tools in paths.STAGE_TOOLS.values() for t in tools}

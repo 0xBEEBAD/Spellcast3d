@@ -600,7 +600,7 @@ def _prepare_release() -> Any:
 
 def test_the_licence_texts_carry_hi3ds_terms_and_notice() -> None:
     pr = _prepare_release()
-    text = (paths.ROOT / "README - LICENSE.txt").read_text(encoding="utf-8")
+    text = (paths.ROOT / pr.LICENSE_DETAILS).read_text(encoding="utf-8")
     assert pr.license_text_gaps(text) == []
     for name in ("Hi3D Open License Agreement Version 1.0", "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0",
                  "Acceptable Use Policy"):

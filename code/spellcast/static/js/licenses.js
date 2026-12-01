@@ -1,7 +1,7 @@
 // The terms of the tools the artist should know before using a result commercially. TriFlow is free for
 // non-commercial use only (its ADPNCL licence, and the MeshLib trial it runs on): wherever it can be
 // picked, a small "Non-commercial" chip says so, and its terms are one click away. Qwen-Image 2.1 has no chip: the
-// pictures made with it are the artist's, also for commercial work (README - LICENSE.txt). FLUX.3 Image Klein, the Images page's
+// pictures made with it are the artist's, also for commercial work (code/LICENSES.txt). FLUX.3 Image Klein, the Images page's
 // optional third model, is under the FLUX Kommunity License: free for non-commercial use, its pictures for commercial
 // use only by creators and companies under US$5M of yearly revenue; a "Kommunity licence" chip says so while it is
 // the picked model, with the licence one click away. The hub may report a tool's licence in /api/status
