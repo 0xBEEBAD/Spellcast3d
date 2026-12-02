@@ -36,7 +36,8 @@ from .installer_bg import IDLE, BackgroundInstall, tail_lines
 from .jobs import JobError, JobQueue
 from .procman import INSTALLING, NOT_INSTALLED, READY, UNSUPPORTED, ProcessManager, ToolError, ToolProcess
 from .projects import (MAX_IMAGE_UPLOADS, MAX_IMPORT_FILES, MAX_MODEL_UPLOAD_BYTES, MAX_PAINT_BYTES, MAX_PAINT_SIZE,
-                       MAX_REFERENCES, MAX_THUMB_BYTES, MAX_UPLOAD_BYTES, MAX_VIEWPORT_BYTES, ProjectError,
+                       MAX_REFERENCES, MAX_SHAPE_VERTICES, MAX_THUMB_BYTES, MAX_UPLOAD_BYTES, MAX_VIEWPORT_BYTES,
+                       ProjectError,
                        ProjectStore, box_name_from_file, save_model_files, omnitexture_fresh, omnitexture_own,
                        retopo_size_of, too_many_references)
 from .settings import SettingsError, SettingsStore
@@ -387,6 +388,14 @@ class Hub:
                     return await asyncio.to_thread(self.store.omnitexture_painted, project, prop_id, glb)
         finally:
             self.painting[(project, prop_id)] -= 1
+
+    def check_sculpt(self, project: str, prop_id: str) -> None:
+        """409 while a job of the prop waits or runs that replaces its 3D model or reads it (3D, Omni-Texture,
+        retopology, the bake): the model's file must not change under it."""
+        for stage in ("mesh", "omnitexture", "retopo", "projection"):
+            if prop_id in self.jobs.active_props(project, stage):
+                raise ProjectError("This prop is being worked on, so its 3D model cannot change now. Wait until "
+                                   "it is done, then sculpt again.", 409)
 
     def check_paint(self, project: str, prop_id: str) -> None:
         """409 while a projection job of the prop waits or runs (its bake replaces the textures), or while the
@@ -1060,6 +1069,34 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                 finally:
                     await asyncio.to_thread(raw.unlink, missing_ok=True)
                 return await asyncio.to_thread(hub.store.set_painted, project, prop_id, glb)
+
+    @app.put("/api/projects/{project}/props/{prop_id}/mesh/shape")
+    async def put_shape(project: str, prop_id: str, request: Request, glb: str, vertices: int) -> dict[str, Any]:
+        """Body: the shape the Smooth and Sharpen brushes gave the prop's 3D model (?glb=: the one on the page) -
+        its `vertices` positions, then as many normals, each three little-endian float32 -> the prop, with
+        mesh.sculpted a new stamp, no 3D thumbnail, and what was made from the model out of date
+        (ProjectStore.sculpt). 404 no model, 409 made again meanwhile or a job of the prop waiting or running, 413
+        too big, 422 the shape does not fit the model's file."""
+        if not 0 < vertices <= MAX_SHAPE_VERTICES:
+            raise ProjectError("The model is too large to sculpt.", 413)
+        hub.check_sculpt(project, prop_id)          # before the body is read
+        data = await _read_body(request, vertices * 24, "The shape sent is larger than the model.")
+        if len(data) != vertices * 24:
+            raise ProjectError("The shape sent is not the model's size. Reload the page and sculpt again.", 422)
+        async with hub.export_lock:                 # an export never copies a half-written model
+            with hub.importing_into(project):
+                hub.check_sculpt(project, prop_id)
+                return await asyncio.to_thread(hub.store.sculpt, project, prop_id, glb, data[:vertices * 12],
+                                               data[vertices * 12:])
+
+    @app.delete("/api/projects/{project}/props/{prop_id}/mesh/shape")
+    async def delete_shape(project: str, prop_id: str, glb: str) -> dict[str, Any]:
+        """The prop's 3D model (?glb=) gets back the shape it was made with -> the prop, without mesh.sculpted
+        (ProjectStore.unsculpt). 404 never sculpted, 409 as PUT."""
+        async with hub.export_lock:
+            with hub.importing_into(project):
+                hub.check_sculpt(project, prop_id)
+                return await asyncio.to_thread(hub.store.unsculpt, project, prop_id, glb)
 
     @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/mask")
     async def put_omnitexture_mask(project: str, prop_id: str, request: Request, glb: str) -> dict[str, Any]:

@@ -24,6 +24,7 @@ import { ACTIVE_JOB, boxesOf, bustFor, getProp, projectId, store, thumbOf, thumb
 import { flushSettings, hasUnsaved, replaceProp } from '../actions.js';
 import { pending } from './common.js';
 import { paintingNow } from './paintbar.js';
+import { sculptingNow } from './sculptbar.js';
 import { thumbCrop } from './rules.js';
 
 const SIZE = 256;          // px, a 3D snapshot: the views show them at 64-200 px
@@ -61,7 +62,7 @@ const stageBusy = (stage) => (store.jobs || []).some((j) => j.stage === stage &&
  * now (it is replaced in a moment: drawn once it is there), or its thumbnail shows it (store.thumbOf).
  * A 3D snapshot also waits while a job of its stage runs: drawing one loads the whole model into a second
  * 3D context, and the tool needs that video memory - the sweep after the job ends draws them all. And while a
- * model is being painted by hand (paintbar.js paintingNow): loading one stalls the page for a moment, which a
+ * model is being painted or sculpted by hand (paintingNow, sculptingNow): loading one stalls the page for a moment, which a
  * stroke would show; the page's next sync draws it.
  * {url, kind, crop: what to draw; of: what a picture's thumbnail shows (store.thumbSignature); result: the
  * same in one string, with the result's file}.
@@ -69,7 +70,7 @@ const stageBusy = (stage) => (store.jobs || []).some((j) => j.stage === stage &&
 export function thumbTask(pid, prop, stage) {
   const src = SOURCES[stage](prop);
   if (!src || thumbOf(prop, stage) || pending(stage, prop)) return null;
-  if (src.kind !== 'picture' && (stageBusy(stage) || paintingNow())) return null;
+  if (src.kind !== 'picture' && (stageBusy(stage) || paintingNow() || sculptingNow())) return null;
   const url = fileUrl(pid, prop.id, src.rel, bustFor(stage, prop.id));
   const of = stage === 'images' ? thumbSignature(prop.images) : null;
   return { pid, id: prop.id, stage, url, kind: src.kind, crop: src.crop || null, of, result: `${stage}|${url}|${of ?? ''}` };

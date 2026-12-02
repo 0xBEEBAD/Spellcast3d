@@ -4,7 +4,9 @@
 // and its UVs, plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on
 // to Omni-Texture once every prop that can have a 3D model has one.
 // The workbench shows the prop's model in the 3D viewer with its map bar (and a Wireframe toggle
-// at its right end, for the model's triangles), its settings, "Make 3D again" and the [.glb] [.fbx] [.obj] buttons that save it into the project folder; an imported prop
+// at its right end, for the model's triangles), the Smooth and Sharpen brushes in the viewport's lower-right corner
+// (sculptbar.js: they change the model's shape, saved into its file), its settings, "Make 3D again" and the [.glb]
+// [.fbx] [.obj] buttons that save it into the project folder; an imported prop
 // shows the texture maps its import found instead of the settings. "Import 3D model" (or a drop on the
 // workbench) brings the artist's own 3D model in as a new prop. Several views need Pixal3D's multi-view
 // models, a one-time download the panel offers. The settings start with the prop's Shape: Pixal3D's own or Hi3D (a
@@ -17,7 +19,7 @@
 
 import { formatBytes, formatCount, h, plural } from '../dom.js';
 import { icon } from '../icons.js';
-import { boxesOf, getProp, jobFor, store } from '../store.js';
+import { boxesOf, getProp, jobFor, projectId, store } from '../store.js';
 import { downloadHi3d, downloadMultiview, queueSettings, startJob } from '../actions.js';
 import { progressBar, rowField, segmented, seedInput, sliderField, spinner } from '../controls.js';
 import { ShellRefusal, attempt, confirmDialog, modal, toast } from '../ui.js';
@@ -30,6 +32,7 @@ import {
   planCount, planSummary, smallViewsHint, tileable,
 } from './rules.js';
 import { fasterSwitch } from './faster.js';
+import { createSculptBar } from './sculptbar.js';
 import { DEFAULT_VIEW, exportButtons, modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
   NO_MODEL, detectedMaps, importModelBox, modelDropTarget, pickModelFiles, usableModelFiles,
@@ -297,7 +300,9 @@ function buildProp(prop) {
   const convertText = h('div', { class: 'sv-busy-text' });
   const converting = h('div', { class: 'sv-busy', hidden: true }, spinner(), convertText);
   const go = goButtons();
-  pane.stage.append(busy, converting, go);
+  // The brushes wait while the prop's 3D model is being made (it is replaced) or converted.
+  const sculpt = createSculptBar({ busy: () => !!jobFor('mesh', id) || !converting.hidden });
+  pane.stage.append(busy, converting, go, sculpt.el);
   const media = h('div', { class: 'sv-media' }, pane.el);
 
   let shownModel = null;
@@ -322,12 +327,16 @@ function buildProp(prop) {
     const key = held ? 'held' : glb ? `glb|${boxFile(p, glb, 'mesh')}` : `none|${chosen}|${unsupported()}|${working}|${tileable(p)}`;
     if (key === shownModel) return;
     shownModel = key;
+    sculpt.unbind();
     if (held) {
       pane.message(h('div'));
       return;
     }
     if (glb) {
-      pane.show(boxFile(p, glb, 'mesh'), 'glb', { view: lastView, ...afterMove(ctx, thumbUrl(p, 'mesh')) });
+      pane.show(boxFile(p, glb, 'mesh'), 'glb', { view: lastView, ...afterMove(ctx, thumbUrl(p, 'mesh')) }).then((shown) => {
+        if (!shown || shownModel !== key || !pane.viewer) return;
+        sculpt.bind({ viewer: pane.viewer, project: projectId(), propId: id, glb, sculpted: !!cur().mesh?.sculpted });
+      });
       return;
     }
     const picture = chosen && !working ? h('img', { class: 'sv-ghost-pic', src: boxFile(p, chosen, 'images'), alt: '', draggable: 'false' }) : null;
@@ -460,7 +469,7 @@ function buildProp(prop) {
 
   const makeLabel = h('span');
   const makeBtn = h('button', { class: 'btn primary big sv-wide', onclick: () => make() }, icon('cube'), makeLabel);
-  const exports = exportButtons('mesh');
+  const exports = exportButtons('mesh', { before: () => sculpt.flush() });
   const gate = gateLine('mesh', { unsupported: 'You can still import 3D models of your own with “Import 3D model”.' });
   const error = errorLine('mesh');
   const foot = h('div', { class: 'sv-foot' }, error, gate, exports, makeBtn);
@@ -570,7 +579,13 @@ function buildProp(prop) {
     sync(p);
   };
 
-  return { key: id, el, update, destroy: () => pane.destroy() };
+  return {
+    key: id, el, update,
+    destroy() {
+      sculpt.destroy();
+      pane.destroy();
+    },
+  };
 }
 
 // ---- no props yet ---------------------------------------------------------------------------------

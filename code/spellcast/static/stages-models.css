@@ -195,6 +195,14 @@
    Donate, which steps up. */
 .sv-stagebox > .ms-go-row { position: absolute; left: 12px; bottom: 10px; z-index: 6; display: flex; gap: 8px; }
 .sv-stagebox > .ms-go-row[hidden] { display: none; }
+/* The sculpting toolbar (sculptbar.js) shares the corner's row with those buttons, and the painting tools' looks. */
+.sv-stagebox:has(> .ms-go-row:not([hidden])) > .pt-layer > .pt-dock { max-width: calc(100% - 360px); }
+/* Its glass holds two sliders: the two lines of help stand above it, not beside it. */
+.sc-row { flex-direction: column; align-items: flex-end; gap: 6px; }
+.sc-label { font-size: 11px; color: var(--text-3); user-select: none; }
+.sc-reset { display: inline-flex; align-items: center; justify-content: center; }
+.sc-reset .icon { width: 14px; height: 14px; }
+.sc-reset[hidden] { display: none; }
 .btn.ms-go {
   height: 42px; padding: 0 14px 0 12px; gap: 8px; font-size: 14px; font-weight: 650; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
 }

@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO, Any, Callable, Collection, Iterable, Iterator
 
-from . import paths
+from . import glbshape, paths
 from .settings import atomic_write_json
 
 log = logging.getLogger(__name__)
@@ -143,6 +143,8 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         # geometry: the one that made the mesh (None: imported, or none yet). textured: False for a model made
         # without its texture (the 3D stage's second button; a job's "textured": false): the shape with its UVs
         # and flat maps on them, for Omni-Texture to paint (mesh_textured).
+        # sculpted: a stamp once the artist's brushes changed the model's shape (set_sculpted), with unsculpted, the
+        # model as it was made, kept beside it; a new model has neither.
         "outputs": {"glb": None, "source": None, "imported": None, "geometry": None, "textured": True},
     },
     "omnitexture": {
@@ -295,6 +297,11 @@ MAX_VIEWPORT_BYTES = 16 * 1024 * 1024
 MAX_PAINT_SIZE = 4096
 MAX_PAINT_BYTES = MAX_PAINT_SIZE * MAX_PAINT_SIZE * 4 + 1024
 BAKED_AGAIN = "This prop was baked again meanwhile, so the painting on the old textures was not saved."
+# The artist's sculpting of a 3D model (PUT .../mesh/shape): its vertices' positions and normals, float32. The model
+# as it was made is kept beside it the first time (UNSCULPTED), for "Reset shape".
+MAX_SHAPE_VERTICES = 4_000_000
+UNSCULPTED = "unsculpted.glb"
+MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of the old one was not saved."
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
 # A bake's own base colour map, kept beside it (maps/) before the first painting is saved over it: one copy, never
 # replaced, gone with the bake's folder. Putting it back as maps/basecolor.png takes the painting off.
@@ -798,6 +805,17 @@ def _take_retopo_result(block: dict[str, Any]) -> dict[str, Any]:
     block.update({key: copy.deepcopy(default) for key, default in _STAGE_OUTPUTS["retopo"].items()
                   if key in _RETOPO_RESULT_KEYS})
     return result
+
+
+def _made_from_older_model(prop: dict[str, Any]) -> None:
+    """The prop's 3D model is another one, or has another shape: its clean meshes (the ones kept for its other
+    methods too) and its Omni-Texture are of the older one until they are made again."""
+    for result in (prop["retopo"], *_kept_retopos(prop["retopo"]).values()):
+        if result.get("obj"):
+            result["stale"] = True
+        result.pop("bake_stale", None)
+    if prop["omnitexture"].get("glb"):
+        prop["omnitexture"]["stale"] = True
 
 
 def _kept_retopos(block: dict[str, Any]) -> dict[str, Any]:
@@ -1914,6 +1932,8 @@ class ProjectStore:
                 block["geometry"] = None
             if stage == "mesh" and "glb" in patch:      # (an import, or a model that does not say: with its texture)
                 block["textured"] = patch.get("textured") is not False
+                block.pop("sculpted", None)
+                block.pop("unsculpted", None)
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D
@@ -1931,13 +1951,7 @@ class ProjectStore:
                 block["method"] = patch.get("method") if patch.get("method") in RETOPO_METHODS \
                     else FIRST_RETOPO_METHOD
             elif stage == "mesh" and "glb" in patch:
-                # Every clean mesh of the prop, the ones kept for its other methods too.
-                for result in (prop["retopo"], *_kept_retopos(prop["retopo"]).values()):
-                    if result.get("obj"):
-                        result["stale"] = True
-                    result.pop("bake_stale", None)
-                if prop["omnitexture"].get("glb"):
-                    prop["omnitexture"]["stale"] = True
+                _made_from_older_model(prop)
             if _THUMB_SOURCE.get(stage) in patch:
                 prop["thumbs"].pop(stage, None)
             if stage == "images" and prop["draft"] and block.get("chosen"):
@@ -2158,6 +2172,80 @@ class ProjectStore:
             stamp = int(time.time() * 1000)
             block["painted"] = max(stamp, previous + 1) if isinstance(previous, int) else stamp
             prop["thumbs"].pop("projection", None)
+            return copy.deepcopy(prop)
+
+    def _sculpted_model(self, project: str, prop_id: str, glb: Any) -> Path:
+        """The file of the prop's 3D model `glb`: 404 when it has none or the file is gone, 409 when `glb` is not
+        its model any more (made again meanwhile)."""
+        made = self.get_prop(project, prop_id)["mesh"].get("glb")
+        if not made:
+            raise ProjectError("This prop has no 3D model to sculpt.", 404)
+        if glb != made:
+            raise ProjectError(MADE_AGAIN, 409)
+        try:
+            return self.resolve_file(project, f"props/{prop_id}/{made}")
+        except ProjectError as e:
+            raise ProjectError("This prop's 3D model file is missing, so its sculpting could not be saved. Make "
+                               "the 3D model again.", 404) from e
+
+    def sculpt(self, project: str, prop_id: str, glb: Any, positions: bytes, normals: bytes | None) -> dict[str, Any]:
+        """The shape the artist's brushes gave the prop's 3D model `glb` (its vertices' positions and normals,
+        little-endian float32) goes into the model's file; nothing else of the file changes (glbshape). The first
+        time, the model as it was made is kept beside it (mesh.unsculpted). -> the prop (set_sculpted).
+        404 / 409 as _sculpted_model; 422 when the shape does not fit the file."""
+        model = self._sculpted_model(project, prop_id, glb)
+        raw = model.read_bytes()
+        try:
+            shaped = glbshape.reshaped(raw, positions, normals)
+        except glbshape.ShapeError as e:
+            raise ProjectError(f"{e} Reload the page; the model itself is as it was saved last.", 422) from e
+        keep = None
+        if not self.get_prop(project, prop_id)["mesh"].get("unsculpted"):
+            keep = model.with_name(UNSCULPTED)
+            _write_bytes_atomic(keep, raw)
+        _write_bytes_atomic(model, shaped)
+        return self.set_sculpted(project, prop_id, glb, f"{PurePosixPath(glb).parent}/{UNSCULPTED}" if keep else None)
+
+    def unsculpt(self, project: str, prop_id: str, glb: Any) -> dict[str, Any]:
+        """The prop's 3D model `glb` gets back the shape it was made with (mesh.unsculpted) -> the prop, without
+        mesh.sculpted. 404 / 409 as _sculpted_model; 404 when it was never sculpted or the kept file is gone."""
+        model = self._sculpted_model(project, prop_id, glb)
+        kept = self.get_prop(project, prop_id)["mesh"].get("unsculpted")
+        try:
+            original = self.resolve_file(project, f"props/{prop_id}/{kept}") if kept else None
+        except ProjectError:
+            original = None
+        if original is None:
+            raise ProjectError("This 3D model has the shape it was made with.", 404)
+        _write_bytes_atomic(model, original.read_bytes())
+        original.unlink(missing_ok=True)
+        return self.set_sculpted(project, prop_id, glb, None, sculpted=False)
+
+    def set_sculpted(self, project: str, prop_id: str, glb: str, unsculpted: str | None,
+                     sculpted: bool = True) -> dict[str, Any]:
+        """The prop's 3D model `glb` has another shape now -> the prop: mesh.sculpted is a new stamp (milliseconds,
+        it only ever grows; none after unsculpt), what was made from the model - clean meshes, Omni-Texture, bake -
+        is of the older shape (as after a new model), and the 3D thumbnail is dropped, so the page renders it
+        again. unsculpted: where the model as it was made was just kept (None: where it was). 409 when the model
+        was made again meanwhile."""
+        with self._editing(project) as proj:
+            prop = _find_prop(proj, prop_id, copy_=False)
+            block = prop["mesh"]
+            if not block.get("glb") or block["glb"] != glb:
+                raise ProjectError(MADE_AGAIN, 409)
+            if sculpted:
+                previous = block.get("sculpted")
+                stamp = int(time.time() * 1000)
+                block["sculpted"] = max(stamp, previous + 1) if isinstance(previous, int) else stamp
+                if unsculpted:
+                    block["unsculpted"] = unsculpted
+            else:
+                block.pop("sculpted", None)
+                block.pop("unsculpted", None)
+            _made_from_older_model(prop)
+            if prop["projection"].get("glb"):
+                prop["projection"]["stale"] = True
+            prop["thumbs"].pop("mesh", None)
             return copy.deepcopy(prop)
 
     # ---- results, for saving them (exports.py) ----------------------------------------------------
