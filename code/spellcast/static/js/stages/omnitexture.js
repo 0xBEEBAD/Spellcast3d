@@ -43,6 +43,7 @@ import { livePreview } from './images.js';
 import { createFadeSlider } from './fadeslider.js';
 import { fasterSwitch } from './faster.js';
 import { createMaskBar, renameModels, tookOff } from './maskbar.js';
+import { createExamplesBox } from './omniexamples.js';
 
 const INTRO = 'Tick the box beside each prop on the left that needs Omni-Texture. Click a prop to look at it: you can '
   + 'also paint on it, or mask a part and have only that painted again, without choosing it.';
@@ -808,8 +809,11 @@ function buildProp(prop) {
       button.title = ready ? title : `${title} ${DETAIL_COMING}`;
     }
   }
+  // Top to bottom: the prop and the pictures it will be painted by (its own), what was painted, and - at the
+  // panel's bottom, apart - the settings that are the whole project's.
+  const given = createExamplesBox(id, { busy: () => !!jobFor('omnitexture', id) || starting || go.starting() });
   const sidePanel = h('div', { class: 'sv-side' },
-    h('div', { class: 'sv-side-scroll' }, heading, stats, picturesBox, general), foot);
+    h('div', { class: 'sv-side-scroll' }, heading, given.el, stats, picturesBox, general), foot);
   const el = h('div', { class: 'sv sv-omnitexture' }, media, sidePanel);
 
   let shownViews = null;
@@ -947,6 +951,8 @@ function buildProp(prop) {
     busy.sync(p, wholeJob() ? HELD : '');
     go.sync();
     syncMask(p);
+    given.el.hidden = !canRun();
+    given.update(p);
     detailBox.hidden = !canRun();
     syncDetail(p);
     fasterBox.hidden = !faster.applies();
@@ -966,6 +972,7 @@ function buildProp(prop) {
     destroy() {
       clearTimeout(liveGone);
       liveUrl = '';
+      given.destroy();
       mask.destroy();
       pane.destroy();
     },

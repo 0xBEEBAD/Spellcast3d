@@ -631,12 +631,28 @@ async def _start_spare(ctx: StageContext, views: int, together: list[int] | None
 
 
 def own_views(ctx: StageContext, prop: Mapping[str, Any]) -> list[tuple[str, Path]]:
+    """The pictures Omni-Texture goes by for the prop, each with the side it shows (pictures_of)."""
+    return pictures_of(ctx.prop_dir, prop)
+
+
+def pictures_of(prop_dir: Path, prop: Mapping[str, Any]) -> list[tuple[str, Path]]:
+    """The prop's own pictures, each with the side it shows (made_from), with a picture the artist gave Omni-Texture
+    of a side (projects.give_omnitexture_example) in the place of the prop's own of that side, or after them when
+    it has none of it: a model of the artist's own has pictures to go by this way, and a prop's own can be swapped
+    for a better one."""
+    given = {side: prop_dir / path for side, path in projects.omnitexture_given(prop).items()
+             if (prop_dir / path).is_file()}
+    own = [(side, given.pop(side, path)) for side, path in made_from(prop_dir, prop)]
+    return [*own, *given.items()]
+
+
+def made_from(prop_dir: Path, prop: Mapping[str, Any]) -> list[tuple[str, Path]]:
     """The prop's own pictures, each with the side it shows: the one picture its 3D model was made from, its
     front; else the views it was made from (mesh/views/<n>_<side>.png - never those an earlier model left there);
     else the pictures of its views (a model of the artist's own has no mesh/views), else its chosen picture."""
     images = prop.get("images") or {}
     alone = projects.made_from_one_picture(dict(prop))
-    views = [] if alone else sorted((ctx.prop_dir / "mesh" / "views").glob("*.png"))
+    views = [] if alone else sorted((prop_dir / "mesh" / "views").glob("*.png"))
     if views:
         return [(path.stem.partition("_")[2], path) for path in views]
     chosen = alone or images.get("chosen")
@@ -648,7 +664,19 @@ def own_views(ctx: StageContext, prop: Mapping[str, Any]) -> list[tuple[str, Pat
     for side, src in listed:
         if isinstance(src, str) and src:
             first.setdefault(src, side)
-    return [(side, path) for src, side in first.items() if (path := ctx.abs(src)).is_file()]
+    return [(side, path) for src, side in first.items() if (path := prop_dir / src).is_file()]
+
+
+def examples_shown(prop_dir: Path, prop: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What the page's four slots show: the pictures the next painting goes by, one a side at most, each
+    {"side", "path": in the prop's folder, "given": the artist gave it (else it is the prop's own)}."""
+    given = projects.omnitexture_given(prop)
+    shown: dict[str, dict[str, Any]] = {}
+    for side, path in pictures_of(prop_dir, prop):
+        rel = path.relative_to(prop_dir).as_posix()
+        if side in projects.OMNITEXTURE_SIDES:
+            shown.setdefault(side, {"side": side, "path": rel, "given": given.get(side) == rel})
+    return [shown[side] for side in projects.OMNITEXTURE_SIDES if side in shown]
 
 
 def references(ctx: StageContext, prop: Mapping[str, Any]) -> list[Path]:

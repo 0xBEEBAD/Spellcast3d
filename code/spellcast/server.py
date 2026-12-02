@@ -1161,6 +1161,39 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         return await hub.hide_in_omnitexture(project, prop_id, body.get("glb"), body.get("repaint"),
                                              body.get("views") is True, body["hidden"])
 
+    def omnitexture_examples(project: str, prop_id: str, prop: dict[str, Any] | None = None) -> dict[str, Any]:
+        """{"examples": the pictures the prop's next painting goes by (adapters/omnitexture.py examples_shown)},
+        with the prop when a change made it."""
+        from .adapters import omnitexture
+
+        shown = omnitexture.examples_shown(hub.store.prop_dir(project, prop_id), prop or hub.store.get_prop(project, prop_id))
+        return {"examples": shown, **({"prop": prop} if prop else {})}
+
+    @app.get("/api/projects/{project}/props/{prop_id}/omnitexture/examples")
+    def get_omnitexture_examples(project: str, prop_id: str) -> dict[str, Any]:
+        """The pictures Omni-Texture goes by for the prop, one a side at most -> {"examples": [{"side", "path": in
+        the prop's folder, "given": the artist gave it here (else it is one of the prop's own)}]}."""
+        return omnitexture_examples(project, prop_id)
+
+    @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/examples/{side}")
+    async def put_omnitexture_example(project: str, prop_id: str, side: str, request: Request) -> dict[str, Any]:
+        """Body: a picture (PNG, JPG or WebP) of the prop's `side` ("front" | "back" | "left" | "right") for
+        Omni-Texture to go by, in the place of the prop's own of that side -> {"prop", "examples"}. 409 while an
+        Omni-Texture job of the prop waits or runs (it is reading them), 413 too big, 415 no picture."""
+        await asyncio.to_thread(hub.store.get_prop, project, prop_id)       # 404 before the picture is read
+        hub.check_steps_stay(project, prop_id)
+        data = await _read_body(request, MAX_UPLOAD_BYTES, f"This picture is too big. It can be "
+                                f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB at most.")
+        prop = await asyncio.to_thread(hub.store.give_omnitexture_example, project, prop_id, side, data)
+        return omnitexture_examples(project, prop_id, prop)
+
+    @app.delete("/api/projects/{project}/props/{prop_id}/omnitexture/examples/{side}")
+    def delete_omnitexture_example(project: str, prop_id: str, side: str) -> dict[str, Any]:
+        """The picture the artist gave of `side` goes: the prop's own of that side is gone by again, when it has
+        one -> {"prop", "examples"}. 409 while an Omni-Texture job of the prop waits or runs."""
+        hub.check_steps_stay(project, prop_id)
+        return omnitexture_examples(project, prop_id, hub.store.take_omnitexture_example(project, prop_id, side))
+
     @app.post("/api/projects/{project}/props/{prop_id}/omnitexture/own")
     async def own_omnitexture(project: str, prop_id: str) -> dict[str, Any]:
         """The artist takes up a paint tool on a prop without an Omni-Texture: its 3D model becomes the first step

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import hashlib
 import itertools
 import json
 import logging
@@ -45,7 +46,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import IO, Any, Callable, Collection, Iterable, Iterator
+from typing import IO, Any, Callable, Collection, Iterable, Iterator, Mapping
 
 from . import glbshape, paths
 from .settings import atomic_write_json
@@ -150,6 +151,9 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
     "omnitexture": {
         # chosen: the artist wants this prop's colour texture painted anew (a click on its tile in the Omni-Texture
         # stage). Never inherited by a new prop (_new_prop). Only a chosen prop's fresh result is used (high_poly).
+        # examples (only once the artist gave one): {side: a picture in the prop's folder} - what Omni-Texture is
+        # shown of that side in the place of the prop's own picture (give_omnitexture_example). The prop's alone:
+        # never inherited, never set by a PATCH.
         "settings": {"chosen": False},
         # glb: a copy of the 3D model with the new texture (omnitexture/ot_NNN/...), made from source_mesh; views:
         # the pictures the image generator painted; projected: what went onto the model with the lighting taken off
@@ -209,6 +213,8 @@ _PROJECTION_INPUTS: dict[str, str] = {"mesh": "glb", "omnitexture": "glb", "reto
 KEEP_OMNITEXTURES = 2
 OMNITEXTURE_FOLDER = "omnitexture"            # in a prop's folder: its results, each in a folder ot_NNN
 OMNITEXTURE_MASK = f"{OMNITEXTURE_FOLDER}/mask.png"     # what the artist masked, until its repaint job takes it
+OMNITEXTURE_GIVEN = f"{OMNITEXTURE_FOLDER}/given"       # the pictures the artist gave it to go by, one a side
+OMNITEXTURE_SIDES = ("front", "back", "left", "right")  # ... the sides one can show (the page's four slots)
 # A step that is no model: the result taken off its prop as a whole (the page's x on its painted views). While it is
 # the step shown the prop has no result - it shows, bakes and saves its 3D model - and Ctrl+Z steps back to it.
 TAKEN_OFF = ""
@@ -609,6 +615,9 @@ OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST = 0.25, 0.5
 def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
     """Omni-Texture settings a page sends (PATCH), checked -> a copy. ProjectError (400) in the artist's words."""
     out = dict(changes)
+    if "examples" in out:       # (a path a page names is never trusted: give_omnitexture_example writes its own)
+        raise ProjectError("An example picture is given by itself, not with the settings. Reload the page and try "
+                           "again.")
     if "chosen" in out and not isinstance(out["chosen"], bool):
         raise ProjectError("A prop is either chosen for Omni-Texture or not. Reload the page and click it again.")
     if "detail" in out and out["detail"] not in OMNITEXTURE_DETAILS:
@@ -619,6 +628,17 @@ def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
             raise ProjectError("That is not a boldness Omni-Texture knows. Reload the page and set it again.")
         out["detail_boldness"] = round(min(float(bold), OMNITEXTURE_BOLDEST), 2)
     return out
+
+
+def omnitexture_given(prop: Mapping[str, Any]) -> dict[str, str]:
+    """The pictures the artist gave the prop's Omni-Texture to go by, {side: path in the prop's folder}: what its
+    settings name, as far as it is a side and a file of OMNITEXTURE_GIVEN (a project file edited by hand names
+    nothing else)."""
+    given = ((prop.get("omnitexture") or {}).get("settings") or {}).get("examples")
+    if not isinstance(given, dict):
+        return {}
+    return {side: path for side in OMNITEXTURE_SIDES
+            if isinstance(path := given.get(side), str) and PurePosixPath(path).parent.as_posix() == OMNITEXTURE_GIVEN}
 
 
 def _omnitexture_shared(data: dict[str, Any]) -> dict[str, Any]:
@@ -1227,6 +1247,7 @@ def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry
     prop["images"]["settings"]["prompt"] = ""
     prop["images"]["settings"]["tileable"] = False
     prop["omnitexture"]["settings"]["chosen"] = False
+    prop["omnitexture"]["settings"].pop("examples", None)       # (the pictures given for the prop before it)
     prop["retopo"]["settings"]["method"] = retopo
     prop["retopo"]["settings"]["sizes"] = list(DEFAULT_STAGE_SETTINGS["retopo"]["sizes"])
     prop["retopo"]["settings"].pop("size_boxes", None)
@@ -1305,6 +1326,10 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
                 _normalize_mesh(block, saved, says_geometry)
             if stage == "omnitexture":
                 block["settings"]["chosen"] = block["settings"].get("chosen") is True
+                given = omnitexture_given({"omnitexture": block})
+                block["settings"].pop("examples", None)
+                if given:
+                    block["settings"]["examples"] = given
                 block["painted"] = block.get("painted") is True
                 for key in ("views", "projected", "layers", "steps"):
                     listed = block[key] if isinstance(block[key], list) else []
@@ -2015,6 +2040,38 @@ class ProjectStore:
         for _number, entry in numbered[:-KEEP_OMNITEXTURES]:
             if entry.name not in own:
                 shutil.rmtree(entry, ignore_errors=True)
+
+    def give_omnitexture_example(self, project: str, prop_id: str, side: Any, data: bytes) -> dict[str, Any]:
+        """`data` (a PNG, JPG or WebP) becomes the picture Omni-Texture is shown of the prop's `side`, in the place
+        of the prop's own picture of that side or of the one given before -> the prop. 400 a side that is none,
+        413 too big, 415 no picture. The file's name holds what is in it: a page never shows an older one for it,
+        and the painter's copies of it (adapters/omnitexture.py EXAMPLES) are made anew."""
+        if side not in OMNITEXTURE_SIDES:
+            raise ProjectError("That is not a side Omni-Texture takes a picture of. Reload the page and try again.")
+        ext = _check_image(data)
+        rel = f"{OMNITEXTURE_GIVEN}/{side}-{hashlib.sha1(data).hexdigest()[:12]}{ext}"
+        with self._editing(project) as proj:
+            prop = _find_prop(proj, prop_id, copy_=False)
+            given = omnitexture_given(prop)
+            file = self.prop_dir(project, prop_id) / rel
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            if given.get(side) not in (None, rel):
+                self._remove_file(project, prop_id, given[side])
+            prop["omnitexture"]["settings"]["examples"] = {**given, side: rel}
+            return copy.deepcopy(prop)
+
+    def take_omnitexture_example(self, project: str, prop_id: str, side: Any) -> dict[str, Any]:
+        """The picture the artist gave Omni-Texture of the prop's `side` goes (its file too): the prop's own picture
+        of that side is shown again, when it has one -> the prop. One that was never given changes nothing."""
+        with self._editing(project) as proj:
+            prop = _find_prop(proj, prop_id, copy_=False)
+            given = omnitexture_given(prop)
+            self._remove_file(project, prop_id, given.pop(side, None) if isinstance(side, str) else None)
+            prop["omnitexture"]["settings"].pop("examples", None)
+            if given:
+                prop["omnitexture"]["settings"]["examples"] = given
+            return copy.deepcopy(prop)
 
     def omnitexture_mask(self, project: str, prop_id: str, glb: Any, data: bytes) -> dict[str, Any]:
         """What the artist masked on the prop's OmniTextured model `glb`, a PNG of its texture's texels (white:
