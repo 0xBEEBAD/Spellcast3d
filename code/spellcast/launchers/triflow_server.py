@@ -108,10 +108,12 @@ THIRD_PARTY = ("third_party/TRELLIS", "third_party/Direct3D-S2")
 GRID = 512
 PAD = 12
 
-# The warnings an artist gets with a mesh (it is still saved).
+# The warnings an artist gets with a mesh (it is still saved). The artist asks for a size in vertices (the page's
+# boxes) and TriFlow is asked for twice as many triangles (a closed mesh has two a vertex): the words about a size
+# are in vertices, as everything else the artist reads about it.
 OVER_TARGET = 1.25             # triangles made / asked, above which the artist hears why
 FRAME_LIMIT = 0.05             # how far the result's box may sit from the model's (share of the longest side)
-OVER = ("TriFlow kept {made:,} triangles, more than the {asked:,} asked for: fewer would lose too much of this "
+OVER = ("TriFlow kept {made:,} vertices, more than the {asked:,} asked for: fewer would lose too much of this "
         "shape.")
 HOLES = "The clean mesh has holes ({count:,} open edges). Try another Seed."
 OPEN_INPUT = ("The clean mesh has holes ({count:,} open edges) where the 3D model has some too ({input:,}): TriFlow "
@@ -122,7 +124,7 @@ OPEN_INPUT = ("The clean mesh has holes ({count:,} open edges) where the 3D mode
 OPEN_LIKE_INPUT = ("Open where the 3D model is open ({count:,} edges; the model has {input:,}): TriFlow follows its "
                    "surface.")
 UNDER_TARGET = 0.9
-UNDER = "TriFlow made {made:,} triangles where {asked:,} were asked: it has no more for this model's surface."
+UNDER = "TriFlow made {made:,} vertices where {asked:,} were asked: it has no more for this model's surface."
 FLIPPED = "Some faces of the clean mesh point inward. Try another Seed."
 OFF_FRAME = ("The clean mesh does not line up with the 3D model ({share:.0%} of its size off). Make it again; if "
              "it happens again, check the TriFlow log (Settings > Debugging).")
@@ -422,16 +424,17 @@ def safe_name(name: str) -> str:
     return cleaned or "mesh"
 
 
-def warnings_for(made: int, asked: int, open_edges: int, winding_ok: bool, outward: bool,
+def warnings_for(made: int, vertices: int, asked: int, open_edges: int, winding_ok: bool, outward: bool,
                  frame_error: float, input_open: int = 0) -> str | None:
-    """The artist's warning on a finished mesh, or None. input_open: the open edges of the 3D model it was made from
-    (a Pixal3D model often has some: TriFlow keeps holes where the model has them; no more of them than the model
-    has is only a note, note_for)."""
+    """The artist's warning on a finished mesh of `made` triangles and `vertices` vertices where `asked` triangles
+    were asked for, or None. input_open: the open edges of the 3D model it was made from (a Pixal3D model often has
+    some: TriFlow keeps holes where the model has them; no more of them than the model has is only a note,
+    note_for)."""
     notes = []
     if frame_error > FRAME_LIMIT:
         notes.append(OFF_FRAME.format(share=frame_error))
-    if made > asked * OVER_TARGET:
-        notes.append(OVER.format(made=made, asked=asked))
+    if made > asked * OVER_TARGET and vertices > asked // 2:
+        notes.append(OVER.format(made=vertices, asked=asked // 2))
     if open_edges and not (input_open and open_edges <= input_open):
         notes.append(OPEN_INPUT.format(count=open_edges, input=input_open) if input_open
                      else HOLES.format(count=open_edges))
@@ -440,12 +443,12 @@ def warnings_for(made: int, asked: int, open_edges: int, winding_ok: bool, outwa
     return " ".join(notes) or None
 
 
-def note_for(open_edges: int, input_open: int, made: int = 0, asked: int = 0) -> str | None:
-    """The quiet note on a finished mesh, or None: it has clearly fewer triangles than asked, its holes are no
-    more than its 3D model's own."""
+def note_for(open_edges: int, input_open: int, made: int = 0, vertices: int = 0, asked: int = 0) -> str | None:
+    """The quiet note on a finished mesh, or None: it has clearly fewer triangles than asked (`made`, with
+    `vertices` vertices, of `asked`), its holes are no more than its 3D model's own."""
     notes = []
-    if made < asked * UNDER_TARGET:
-        notes.append(UNDER.format(made=made, asked=asked))
+    if made < asked * UNDER_TARGET and vertices < asked // 2:
+        notes.append(UNDER.format(made=vertices, asked=asked // 2))
     if open_edges and input_open and open_edges <= input_open:
         notes.append(OPEN_LIKE_INPUT.format(count=open_edges, input=input_open))
     return " ".join(notes) or None
@@ -590,9 +593,9 @@ class TriFlow:
             "vertices": int(len(out_vertices)),
             "faces": int(len(out_faces)),
             "seed": seed,
-            "warning": warnings_for(len(out_faces), req.faces, open_edges, winding_ok, outward, frame_error,
-                                    input_open),
-            "note": note_for(open_edges, input_open, len(out_faces), req.faces),
+            "warning": warnings_for(len(out_faces), len(out_vertices), req.faces, open_edges, winding_ok, outward,
+                                    frame_error, input_open),
+            "note": note_for(open_edges, input_open, len(out_faces), len(out_vertices), req.faces),
             "target_faces": req.faces,
             "input_faces": int(len(faces)),
             "watertight": watertight,
