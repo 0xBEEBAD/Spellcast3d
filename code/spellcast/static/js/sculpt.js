@@ -11,11 +11,13 @@
 // it go (smooth). Nothing holds a vertex to a line: held to its normal, neighbours cross at creases and triangles
 // fold over, and what little a vertex slides over the surface instead (a fraction of an edge) the texture does not
 // show. How far a dab smooths follows the brush's size, on a dense and on a light mesh alike.
-// Sharpen finds the sides of the edge under the brush - the directions its normals gather round - and lays each
-// face of a side flat on its own plane: flat faces, a crisp edge between them, no raised lip along it. Where the
-// normals do not gather (a dome, a flat) it finds no edge and moves nothing.
+// Sharpen (sharpen.js) finds the two faces that meet under the pointer, fits each as a surface that may curve along
+// the edge, and moves only the rounded strip between them onto those surfaces: a crisp edge whose line stays the
+// clean curve it was, flat or curved faces left as they are, nothing where there is no edge.
 //
 // The pointer finds the surface with a tree of boxes over the triangles (RayTree), kept exact after every dab.
+
+import { sharpenDab } from './sharpen.js';
 
 const LEAF = 8;                 // triangles per leaf of the ray tree
 const BLOCK = 256;              // sync() tells which render vertices changed in runs of blocks this long, ...
@@ -25,19 +27,7 @@ const SMOOTH_KEEPS = 4;         // how sharply a dab tells what is narrower than
 const SMOOTH_WORK = 1_000_000;  // ... as far as this many vertices times terms of its series allow (about 35 ms)
 const SMOOTH_TERMS = 160;       // the most terms of the series, and where it is cut: at terms under ...
 const SMOOTH_EXACT = 1e-3;      // ... this share of its largest
-const SIDES = 6;                // the most sides a dab tells apart (a corner's three, and their inner walls)
-const SIDE_APART = 0.2;         // two sides' normals differ by at least this (the length of their difference: 11 degrees)
-const SIDE_SHARE = 0.3;         // ... and a side holds at least this much of what the largest holds
-const SIDE_OWN = 0.12;          // a triangle whose normal is this far from its side's counts little for it
-const SIDE_PULL = [0.5, 1];     // how much of the way to its planes a dab takes a vertex (least strength, most), ...
-const SIDE_STEP = [0.35, 0.84]; // ... never further in one dab than this share of an edge (triangles must not turn over), ...
-const SIDE_STROKE = [1, 3];     // ... nor in one stroke than this many edges
-const SIDE_FLAT = 0.35;         // how much of the way a vertex goes whose triangles lay in their side already
-const SIDE_ROUNDS = 4;          // times the sides are gathered anew, ...
-const SIDE_STRICTER = 0.7;      // ... each time with this much of the last time's SIDE_OWN
-const SIDE_FULL = 1;            // a triangle counts in full once its corners' shares of the brush add up to 1 / this
-const SIDE_TIGHT = 0.07;        // the share of a dab half-way between two sides: an edge at its fullest below this, ...
-const SIDE_LOOSE = 0.14;        // ... none above this (normals spread evenly, as on a dome, come to 0.17 or more)
+const SHARPEN_READS = [1, 0.6, 0.36];   // Sharpen reads the edge in these shares of the brush's radius, the first that holds one
 
 const grown = (array, length) => (array.length >= length ? array : new array.constructor(Math.max(length, array.length * 2)));
 
@@ -316,10 +306,6 @@ export class SculptMesh {
     this.strokeCount = 0;
     this.inStroke = new Uint32Array(count);
     this.strokeAt = new Uint32Array(count);       // ... and where in strokeOld each of them is
-    this.sideMean = new Float32Array(SIDES * 3);  // sharpen's sides: their normals, and their sums (normal, place, weight)
-    this.facesHere = new Float64Array(SIDES * 3); // ... and the faces at one vertex: which, and how much of it lies on each
-    this.sideSum = new Float64Array(SIDES * 7);
-    this.sidePart = new Float64Array(SIDES);      // ... and how much of a vertex's triangles lies on each
     this.strokeStamp = 0;
     const all = new Uint32Array(count);
     for (let u = 0; u < count; u++) all[u] = u;
@@ -643,250 +629,18 @@ export class SculptMesh {
   }
 
   /**
-   * One dab of the Sharpen brush: -> how many vertices it moved (none where the brush finds no edge).
-   * strength 0..1: how much of the way each side is laid flat.
+   * One dab of the Sharpen brush (sharpen.js): -> how many vertices it moved (none where it finds no edge between
+   * two faces). strength 0..1: how much of the way a dab takes the rounded strip. The edge is read in the brush's
+   * whole sphere first. A large brush often holds more than one edge - a narrow face, a corner, a step - and no
+   * clean pair of faces; it is then read in a smaller sphere round the pointer: the brush sharpens the edge it is
+   * on, whatever its size.
    */
   sharpen(centre, radius, strength) {
-    const size = this.region(centre, radius);
-    if (size < 4) return 0;
-    const { P, tri, ids, weight, fresh } = this;
-    const faces = this.faces;
-    const inDab = this.stamp;                       // region() marked the dab's vertices with it
-    const share = this.shareOf || (this.shareOf = new Float32Array(this.count));
-    for (let i = 0; i < size; i++) share[ids[i]] = weight[i];
-    // The dab's triangles (every one at a vertex of it): normal, middle, and how much each counts - its area,
-    // less only near the brush's rim: the sides of an edge lie around the brush's middle, not in it.
-    const slot = this.slot || (this.slot = new Int32Array(this.triangles).fill(-1));
-    const seen = this.faceSeen;
-    const mark = ++this.stamp;
-    let own = this.own || (this.own = new Uint32Array(2048));
-    let count = 0;
-    for (let i = 0; i < size; i++) {
-      for (let k = faces.start[ids[i]]; k < faces.start[ids[i] + 1]; k++) {
-        const f = faces.list[k];
-        if (seen[f] === mark) continue;
-        seen[f] = mark;
-        own = this.own = grownCopy(own, count + 1, count);
-        slot[f] = count;
-        own[count++] = f;
-      }
+    for (const share of SHARPEN_READS) {
+      const moved = sharpenDab(this, centre, radius * share, strength);
+      if (moved) return moved;
     }
-    const fn = this.fn = grown(this.fn || new Float32Array(7 * 2048), count * 7);
-    const side = this.side = grown(this.side || new Uint8Array(2048), count);
-    const far = this.far = grown(this.far || new Float32Array(2048), count).fill(Infinity, 0, count);
-    let seed = -1;
-    for (let j = 0; j < count; j++) {
-      const f = own[j] * 3;
-      const a = tri[f] * 3, b = tri[f + 1] * 3, c = tri[f + 2] * 3;
-      const e1x = P[b] - P[a], e1y = P[b + 1] - P[a + 1], e1z = P[b + 2] - P[a + 2];
-      const e2x = P[c] - P[a], e2y = P[c + 1] - P[a + 1], e2z = P[c + 2] - P[a + 2];
-      const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
-      const length = Math.hypot(nx, ny, nz);
-      let brush = 0;
-      for (let k = 0; k < 3; k++) if (fresh[tri[f + k]] === inDab) brush += share[tri[f + k]];
-      const o = j * 7;
-      fn[o] = nx / (length || 1); fn[o + 1] = ny / (length || 1); fn[o + 2] = nz / (length || 1);
-      fn[o + 3] = (P[a] + P[b] + P[c]) / 3; fn[o + 4] = (P[a + 1] + P[b + 1] + P[c + 1]) / 3; fn[o + 5] = (P[a + 2] + P[b + 2] + P[c + 2]) / 3;
-      fn[o + 6] = length * Math.min(1, brush * SIDE_FULL);
-      if (seed < 0 || fn[o + 6] > fn[seed * 7 + 6]) seed = j;
-    }
-    const done = (moved) => {
-      for (let j = 0; j < count; j++) slot[own[j]] = -1;
-      return moved;
-    };
-    // The sides: the normals gathered round a few of them that lie far apart (the first: the largest triangle
-    // near the middle).
-    const mean = this.sideMean;
-    const sum = this.sideSum;
-    let sides = 0;
-    while (seed >= 0 && sides < SIDES) {
-      const o = seed * 7;
-      mean[sides * 3] = fn[o]; mean[sides * 3 + 1] = fn[o + 1]; mean[sides * 3 + 2] = fn[o + 2];
-      sides++;
-      seed = -1;
-      let most = SIDE_APART * SIDE_APART;
-      for (let j = 0; j < count; j++) {
-        const d = (fn[j * 7] - fn[o]) ** 2 + (fn[j * 7 + 1] - fn[o + 1]) ** 2 + (fn[j * 7 + 2] - fn[o + 2]) ** 2;
-        if (d < far[j]) far[j] = d;
-        if (far[j] > most && fn[j * 7 + 6] > 0) {
-          most = far[j];
-          seed = j;
-        }
-      }
-    }
-    if (sides < 2) return done(0);
-    const part = this.sidePart;
-    let between = 0;
-    let total = 0;
-    const gather = () => {
-     for (let round = 0, own = SIDE_OWN; round < SIDE_ROUNDS; round++, own *= SIDE_STRICTER) {
-      sum.fill(0);
-      part.fill(0);
-      between = total = 0;
-      for (let j = 0; j < count; j++) {
-        const o = j * 7;
-        let best = 0;
-        let least = Infinity;
-        let other = 0;
-        let more = Infinity;
-        for (let k = 0; k < sides; k++) {
-          const d = (fn[o] - mean[k * 3]) ** 2 + (fn[o + 1] - mean[k * 3 + 1]) ** 2 + (fn[o + 2] - mean[k * 3 + 2]) ** 2;
-          if (d < least) {
-            other = best;
-            more = least;
-            least = d;
-            best = k;
-          } else if (d < more) {
-            more = d;
-            other = k;
-          }
-        }
-        side[j] = best;
-        far[j] = least;
-        // How far along the way from its side's normal to the next side's the triangle's own lies (0.5: half-way).
-        const ax = mean[other * 3] - mean[best * 3], ay = mean[other * 3 + 1] - mean[best * 3 + 1], az = mean[other * 3 + 2] - mean[best * 3 + 2];
-        const way = ((fn[o] - mean[best * 3]) * ax + (fn[o + 1] - mean[best * 3 + 1]) * ay + (fn[o + 2] - mean[best * 3 + 2]) * az)
-          / (ax * ax + ay * ay + az * az || 1);
-        if (way > 1 / 3) between += fn[o + 6];
-        // A triangle counts for its side the less the further its normal is from the side's, and more strictly
-        // each time round: the rounded part between two sides neither tilts their planes nor moves them.
-        const w = fn[o + 6] * Math.exp(-least / (2 * own * own));
-        const b = best * 7;
-        sum[b] += fn[o] * w; sum[b + 1] += fn[o + 1] * w; sum[b + 2] += fn[o + 2] * w;
-        sum[b + 3] += fn[o + 3] * w; sum[b + 4] += fn[o + 4] * w; sum[b + 5] += fn[o + 5] * w;
-        sum[b + 6] += w;
-        part[best] += fn[o + 6];
-        total += fn[o + 6];
-      }
-      for (let k = 0; k < sides; k++) {
-        const b = k * 7;
-        const length = Math.hypot(sum[b], sum[b + 1], sum[b + 2]);
-        if (!(length > 0)) continue;
-        mean[k * 3] = sum[b] / length; mean[k * 3 + 1] = sum[b + 1] / length; mean[k * 3 + 2] = sum[b + 2] / length;
-      }
-     }
-    };
-    gather();
-    // A side that holds little beside the largest is no side: the rounded strip between two, which is what goes.
-    // Its triangles join the sides that stay.
-    let largest = 0;
-    for (let k = 0; k < sides; k++) largest = Math.max(largest, part[k]);
-    let kept = 0;
-    for (let k = 0; k < sides; k++) {
-      if (part[k] < SIDE_SHARE * largest) continue;
-      mean[kept * 3] = mean[k * 3]; mean[kept * 3 + 1] = mean[k * 3 + 1]; mean[kept * 3 + 2] = mean[k * 3 + 2];
-      kept++;
-    }
-    if (kept < sides) {
-      sides = kept;
-      if (sides < 2) return done(0);
-      gather();
-    }
-    // An edge has sides that keep to themselves: little of it lies half-way between two of them (the rounded
-    // strip alone). On a dome the normals spread evenly from one "side" to the next, and it is left as it is.
-    const loose = between / (total || 1);
-    const edge = Math.min(1, Math.max(0, (SIDE_LOOSE - loose) / (SIDE_LOOSE - SIDE_TIGHT)));
-    if (!(edge > 0)) return done(0);
-    this.remember();
-    // A side's triangles in one piece are one face of the model. The same direction met again elsewhere in the dab
-    // - the far bank of a groove, the next step of a stair, the next pleat - is another face, with a plane of its
-    // own: laid on one plane, they would be pulled onto each other.
-    const face = this.face = grown(this.face || new Int32Array(2048), count);
-    for (let j = 0; j < count; j++) face[j] = j;
-    const whole = (j) => {
-      while (face[j] !== j) j = face[j] = face[face[j]];
-      return j;
-    };
-    for (let i = 0; i < size; i++) {
-      const from = faces.start[ids[i]], to = faces.start[ids[i] + 1];
-      for (let k = from; k < to; k++) {
-        const one = slot[faces.list[k]];
-        for (let m = k + 1; m < to; m++) {
-          const other = slot[faces.list[m]];
-          if (side[one] === side[other] && whole(one) !== whole(other)) face[whole(one)] = whole(other);
-        }
-      }
-    }
-    const strict = SIDE_OWN * SIDE_STRICTER ** (SIDE_ROUNDS - 1);
-    const plane = this.plane = grown(this.plane || new Float64Array(7 * 2048), count * 7).fill(0, 0, count * 7);
-    for (let j = 0; j < count; j++) {
-      const o = j * 7;
-      const b = whole(j) * 7;
-      const w = fn[o + 6] * Math.exp(-far[j] / (2 * strict * strict));
-      for (let k = 0; k < 6; k++) plane[b + k] += fn[o + k] * w;
-      plane[b + 6] += w;
-    }
-    for (let j = 0; j < count; j++) {
-      const b = j * 7;
-      const length = Math.hypot(plane[b], plane[b + 1], plane[b + 2]);
-      if (face[j] !== j || !(length > 0)) continue;
-      for (let k = 0; k < 3; k++) {
-        plane[b + k] /= length;
-        plane[b + 3 + k] /= plane[b + 6];
-      }
-    }
-    // Each vertex goes onto the plane of every face it has triangles on (a vertex of the edge: onto both). All
-    // the way where the surface was rounded, part of it on a face that was nearly flat already.
-    const firm = Math.min(1, Math.max(0, strength));
-    const pull = (SIDE_PULL[0] + (SIDE_PULL[1] - SIDE_PULL[0]) * firm) * edge;
-    const edgeLength = this.edgeLength();
-    const limit = (SIDE_STEP[0] + (SIDE_STEP[1] - SIDE_STEP[0]) * firm) * edgeLength;
-    const most = (SIDE_STROKE[0] + (SIDE_STROKE[1] - SIDE_STROKE[0]) * firm) * edgeLength;
-    const began = this.strokeOld;                  // (null outside a stroke: a dab on its own has the step limit alone)
-    const strokeAt = this.strokeAt;
-    const here = this.facesHere;
-    for (let i = 0; i < size; i++) {
-      const u = ids[i];
-      const v = u * 3;
-      let faceCount = 0;
-      let area = 0;
-      let rounded = 0;
-      for (let k = faces.start[u]; k < faces.start[u + 1]; k++) {
-        const j = slot[faces.list[k]];
-        const w = fn[j * 7 + 6] + 1e-30;
-        const f = whole(j);
-        let at = 0;
-        while (at < faceCount && here[at * 2] !== f) at++;
-        if (at === faceCount) {
-          if (faceCount === SIDES * 3 / 2) continue;
-          here[at * 2] = f;
-          here[at * 2 + 1] = 0;
-          faceCount++;
-        }
-        here[at * 2 + 1] += w;
-        area += w;
-        rounded = Math.max(rounded, far[j]);
-      }
-      let x = 0, y = 0, z = 0;
-      let facesHere = 0;
-      for (let k = 0; k < faceCount; k++) {
-        const b = here[k * 2] * 7;
-        if (!(here[k * 2 + 1] > 0.25 * area) || !(plane[b + 6] > 0)) continue;
-        facesHere++;
-        const out = (P[v] - plane[b + 3]) * plane[b] + (P[v + 1] - plane[b + 4]) * plane[b + 1] + (P[v + 2] - plane[b + 5]) * plane[b + 2];
-        x -= plane[b] * out; y -= plane[b + 1] * out; z -= plane[b + 2] * out;
-      }
-      const bent = facesHere > 1 ? 1 : Math.min(1, Math.sqrt(rounded) / SIDE_OWN);
-      const reach = weight[i] * pull * (SIDE_FLAT + (1 - SIDE_FLAT) * bent);
-      const length = Math.hypot(x, y, z) * reach;
-      const by = length > limit ? limit / (length / reach) : reach;
-      x = P[v] + x * by; y = P[v + 1] + y * by; z = P[v + 2] + z * by;
-      // ... and in one stroke no further than SIDE_STROKE edges from where the stroke found it: each dab reads
-      // the sides anew from what the last one left, and going over a place again and again must not walk it away.
-      if (began) {
-        const o = strokeAt[u] * 3;
-        const gone = Math.hypot(x - began[o], y - began[o + 1], z - began[o + 2]);
-        if (gone > most) {
-          x = began[o] + ((x - began[o]) * most) / gone;
-          y = began[o + 1] + ((y - began[o + 1]) * most) / gone;
-          z = began[o + 2] + ((z - began[o + 2]) * most) / gone;
-        }
-      }
-      P[v] = x; P[v + 1] = y; P[v + 2] = z;
-    }
-    done(0);
-    this.touch(ids, size);
-    return size;
+    return 0;
   }
 
   /** A stroke begins: its dabs' vertices are kept as they were, for endStroke's step. */

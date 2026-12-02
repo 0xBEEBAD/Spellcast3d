@@ -5,9 +5,13 @@
 // (code/tests/test_web.py runs every code/tests/web/*.test.mjs when Node.js is installed)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dome, offBy, random, rippleOn, rod, roof, roundedRoof, sheet, strokeAlong, zigzag } from './sculpt_shapes.mjs';
+import { creaseLine, wander } from './sculpt_crease.mjs';
+import {
+  arcStations, curvedEdge, dome, offBy, random, rippleOn, rod, roof, roundedRoof, sheet, strokeAlong, strokeOnArc, zigzag,
+} from './sculpt_shapes.mjs';
 
 const { SculptMesh } = await import(new URL('../../spellcast/static/js/sculpt.js', import.meta.url));
+const { sharpenDab } = await import(new URL('../../spellcast/static/js/sharpen.js', import.meta.url));
 
 const flat = () => 0;
 const meshOf = (shape) => new SculptMesh(shape.position, shape.index);
@@ -445,25 +449,103 @@ test('Sharpen keeps a step a step: two faces of one direction are two faces', ()
   assert.ok(offBy(m, () => -0.06, strip(0.15, 0.3)).mean < 1e-3);
 });
 
-test('however often one stroke of Sharpen goes over a place, it moves a vertex an edge or two at most', () => {
-  // a groove's flat banks, which every dab reads a little lower than the last left them
-  const groove = (x) => -0.08 / (1 + Math.exp((Math.abs(x) - 0.1) / 0.015));
-  const furthest = (strength, inStroke) => {
-    const m = meshOf(sheet({ height: groove, cells: 96 }));
-    const start = m.P.slice();
-    m.region([0, 0, groove(0)], 0.3);
-    const edge = m.edgeLength();
-    if (inStroke) m.beginStroke();
-    strokeAlong(m, 'sharpen', { from: [0, -0.6], to: [0, 0.6], on: groove, radius: 0.3, strength, times: 16 });
+// ---- Sharpen along an edge whose line is a curve (lengths in cells of a sheet 64 a side) ------------------------
+
+const CELLS = 64;
+const CELL = 2 / CELLS;
+const ARC = { R: 1, left: 1, right: 1, round: 0.1 };            // a roof whose ridge is an arc of radius 32 cells
+const RIM = { R: 0.8, left: 0, right: 2, round: 0.08 };         // a flat cap meeting a steep wall along an arc
+const STRAIGHT = { R: Infinity, left: 1, right: 1, round: 0.1 };
+
+/** Strokes of Sharpen along the edge of `shape` (curvedEdge), the hand wandering 0.15 radii off its line -> the mesh. */
+function strokedAlong(shape, { radius, strength = 1, passes, mesh = null, first = 0 }) {
+  const m = mesh || meshOf(sheet({ height: curvedEdge(shape).height, cells: CELLS }));
+  for (let pass = first; pass < first + passes; pass++) {
+    const wave = wander(100 + pass, radius * 4);
+    strokeOnArc(m, 'sharpen', { R: shape.R, from: -0.7, to: 0.7, radius, strength, hand: (x) => wave(x) * 0.15 * radius, reverse: pass % 2 === 1 });
+  }
+  return m;
+}
+const creaseOf = (m, shape) => creaseLine(m, arcStations(shape.R, -0.45, 0.45, CELL / 2), { w: 7 * CELL, ds: CELL / 8, core: 3 * CELL, edge: CELL });
+function facesOff(m, shape, radius) {
+  const e = curvedEdge(shape);
+  const beside = (x, y) => Math.abs(e.distance(x, y)) > 2 * CELL && Math.abs(e.distance(x, y)) < radius && Math.abs(y) < 0.45;
+  return offBy(m, e.sharp, beside).mean / CELL;
+}
+
+for (const [name, shape] of [['a roof whose ridge is an arc', ARC], ['the rim of a cap', RIM]]) {
+  test(`Sharpen along ${name}: the edge's line stays a clean curve, however often it is gone over`, () => {
+    for (const passes of [1, 3, 10]) {
+      const c = creaseOf(strokedAlong(shape, { radius: 0.32, passes }), shape);
+      // (planes fitted dab by dab: after 10 passes the line wobbled by 1.7-2.4 cells and lay 4.7 from its place)
+      assert.ok(c.wobble.rms < 0.12, `${passes} passes: the line wobbles by ${c.wobble.rms.toFixed(2)} cells`);
+      assert.ok(c.wobble.worst < 0.5, `${passes} passes: the line is ${c.wobble.worst.toFixed(2)} cells off a clean curve at its worst`);
+      assert.ok(c.off.rms < 0.25, `${passes} passes: the line is ${c.off.rms.toFixed(2)} cells from where the two faces meet`);
+    }
+  });
+
+  test(`Sharpen along ${name}: the edge gets crisp and the faces beside it stay where they are`, () => {
+    const before = creaseOf(strokedAlong(shape, { radius: 0.32, passes: 0 }), shape).width;
+    const m = strokedAlong(shape, { radius: 0.32, passes: 10 });
+    const after = creaseOf(m, shape).width;
+    assert.ok(after < before * 0.35, `the rounded strip was ${before.toFixed(2)} cells wide, now ${after.toFixed(2)}`);
+    assert.ok(facesOff(m, shape, 0.32) < 0.05, `the faces moved ${facesOff(m, shape, 0.32).toFixed(3)} cells off`);
+  });
+}
+
+test('gone over again and again, an edge Sharpen has finished is left alone', () => {
+  for (const shape of [STRAIGHT, { ...ARC, R: 4 }, ARC]) {
+    const m = strokedAlong(shape, { radius: 0.32, passes: 10 });
+    const P = m.P.slice();
+    strokedAlong(shape, { radius: 0.32, passes: 10, mesh: m, first: 10 });
     let far = 0;
     for (let u = 0; u < m.count; u++) {
-      far = Math.max(far, Math.hypot(m.P[u * 3] - start[u * 3], m.P[u * 3 + 1] - start[u * 3 + 1], m.P[u * 3 + 2] - start[u * 3 + 2]));
+      if (Math.abs(P[u * 3 + 1]) > 0.45) continue;               // (the two ends of the strokes are never finished)
+      far = Math.max(far, Math.hypot(m.P[u * 3] - P[u * 3], m.P[u * 3 + 1] - P[u * 3 + 1], m.P[u * 3 + 2] - P[u * 3 + 2]));
     }
-    return far / edge;
+    assert.ok(far / CELL < 0.4, `R ${shape.R}: ten more passes moved a vertex ${(far / CELL).toFixed(2)} cells`);
+  }
+});
+
+test('a Sharpen dab does the same whatever was dabbed elsewhere before it', () => {
+  const shape = roundedRoof(1, 0.1);
+  const run = (first) => {
+    const m = meshOf(sheet({ height: shape }));
+    if (first) assert.equal(m.sharpen([0.5, 0, shape(0.5, 0)], 0.3, 1), 0);       // on the flat side: no edge, nothing moves
+    assert.ok(m.sharpen([0.03, 0, shape(0.03, 0)], 0.35, 1) > 0);
+    return m.P;
   };
-  assert.ok(furthest(0, true) <= 1.02, `${furthest(0, true)} edges`);
-  assert.ok(furthest(0, false) > 1.3);                           // (dabs on their own, no stroke: nothing holds them)
-  assert.ok(furthest(1, true) <= 3.05 && furthest(1, true) > 1.5);
+  assert.deepEqual(run(true), run(false));
+});
+
+test('a brush that holds more than one edge sharpens the one under the pointer', () => {
+  // a rounded ridge along y, and across it, 0.2 away, a wall: inside a brush of radius 0.5 the surface bends both ways
+  const shape = (x, y) => roundedRoof(1, 0.1)(x) - 0.3 / (1 + Math.exp(-(y - 0.2) / 0.02));
+  const at = [0, 0, shape(0, 0)];
+  assert.equal(sharpenDab(meshOf(sheet({ height: shape, cells: CELLS })), at, 0.5, 1), 0);     // the whole brush: no clean pair of faces
+  const m = meshOf(sheet({ height: shape, cells: CELLS }));
+  const start = m.P.slice();
+  assert.ok(m.sharpen(at, 0.5, 1) > 40);                         // read in a smaller sphere: the ridge under the pointer
+  let ridge = 0;
+  for (let u = 0; u < m.count; u++) {
+    const moved = m.P[u * 3] !== start[u * 3] || m.P[u * 3 + 1] !== start[u * 3 + 1] || m.P[u * 3 + 2] !== start[u * 3 + 2];
+    if (!moved) continue;
+    assert.ok(Math.abs(start[u * 3]) < 0.22 && Math.hypot(start[u * 3], start[u * 3 + 1]) < 0.3, 'only the ridge inside the smaller sphere moves');
+    ridge++;
+  }
+  assert.ok(ridge > 40);
+});
+
+test('Sharpen leaves a groove its depth and its banks their level', () => {
+  const groove = (x) => -0.08 / (1 + Math.exp((Math.abs(x) - 0.1) / 0.015));
+  const m = meshOf(sheet({ height: groove, cells: 96 }));
+  m.beginStroke();
+  strokeAlong(m, 'sharpen', { from: [0, -0.6], to: [0, 0.6], on: groove, radius: 0.3, times: 16 });
+  m.endStroke();
+  const banks = offBy(m, () => 0, (x, y) => Math.abs(x) > 0.2 && Math.abs(x) < 0.4 && Math.abs(y) < 0.4);
+  const floor = offBy(m, () => -0.08, (x, y) => Math.abs(x) < 0.04 && Math.abs(y) < 0.4);
+  assert.ok(banks.mean < 1e-3, `the banks sank by ${banks.mean}`);
+  assert.ok(floor.mean < 2e-3, `the floor rose by ${floor.mean}`);
 });
 
 test('a stronger Sharpen closes a rounded edge further', () => {
