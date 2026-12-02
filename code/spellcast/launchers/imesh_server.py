@@ -78,6 +78,7 @@ from pydantic import BaseModel, Field
 
 import instant_meshes_brush as imb
 from _loopback_guard import LoopbackGuard, is_loopback   # launchers/ (this script's folder)
+from _web_types import set_web_types
 from instant_meshes_brush import assets, server, uv
 from instant_meshes_brush.session_manager import (
     BrushSession,
@@ -952,6 +953,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: [%(name)s] %(message)s")
     imb.set_thread_count(args.threads)
 
+    set_web_types()     # the viewer's scripts as scripts, whatever this PC's registry says of .js
     registry = SessionRegistry(ttl_seconds=SESSION_TTL_SECONDS, max_sessions=MAX_SESSIONS)
     app = server.build_app(registry)
     add_spellcast_routes(app, registry)
