@@ -185,10 +185,17 @@ def test_the_artist_gives_omnitexture_a_picture_of_a_side_in_the_place_of_the_pr
     assert shown() == [("front", "mesh/views/0_front.png", False), ("back", "mesh/views/1_back.png", False)]
     assert "examples" not in store.take_omnitexture_example("P", pid, "right")["omnitexture"]["settings"]
 
-    # A model of the artist's own has no pictures: the one given is all the painter goes by.
+    # A model of the artist's own has no pictures - the file it came from is none: the one given is all the
+    # painter goes by.
     own = store.add_prop("P", "Mine")["id"]
     own_ctx = dataclasses.replace(ctx, prop_id=own, prop_dir=store.prop_dir("P", own))
+    (own_ctx.prop_dir / "mesh" / "import_001").mkdir(parents=True)
+    (own_ctx.prop_dir / "mesh" / "import_001" / "dragon.obj").write_text("v 0 0 0", encoding="utf-8")
+    store.apply_stage_patch("P", own, "mesh", {"glb": "mesh/imported_001.glb", "source": "mesh/import_001/dragon.obj",
+                                               "imported": {"materials": [], "warnings": [], "skipped": [], "overrides": {}}})
+    assert projects.made_from_one_picture(store.get_prop("P", own)) is None
     assert omnitexture.examples_of(own_ctx, store.get_prop("P", own)) == []
+    assert omnitexture.examples_shown(own_ctx.prop_dir, store.get_prop("P", own)) == []
     given = store.give_omnitexture_example("P", own, "front", PNG)
     rel = given["omnitexture"]["settings"]["examples"]["front"]
     assert omnitexture.examples_of(own_ctx, given) == [("front", store.prop_dir("P", own) / rel)]

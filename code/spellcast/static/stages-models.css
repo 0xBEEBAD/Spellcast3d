@@ -110,13 +110,14 @@
 /* The panel's "Faster image generation": apart from what is above it, by the panel's own gap once more. */
 .ot-faster { margin-top: 16px; }
 /* The settings the next painting takes, apart from the result above them under a heading of their own. */
-/* The project's settings stand at the panel's bottom, apart from what is the prop's own above them. */
-.ot-general { margin-top: auto; padding-top: 24px; display: flex; flex-direction: column; gap: 6px; }
+/* The project's settings stand at the panel's bottom - three times the panel's own space off it -, apart from what
+   is the prop's own above them. */
+.ot-general { margin-top: auto; margin-bottom: 40px; padding-top: 24px; display: flex; flex-direction: column; gap: 6px; }
 .ot-general[hidden] { display: none; }
 /* The pictures the prop is painted by (omniexamples.js): four slots in a row - Front, Back, Left, Right - as
    Images' Multi-view has them (stages-import.css), smaller: the picture or where to drop it, the side's name,
    its own "Paste"; on one the artist gave, a tag and an x. */
-.ot-given { display: flex; flex-direction: column; gap: 8px; }
+.ot-given { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }    /* twice the panel's gap under the heading */
 .ot-given[hidden] { display: none; }
 .ot-given-title { font-size: 14px; font-weight: 650; color: var(--text); }
 .ot-given > .hint { margin: -4px 0 0; }

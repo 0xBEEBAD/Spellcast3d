@@ -1118,9 +1118,11 @@ def mesh_source(images: dict[str, Any]) -> str | None:
 
 def made_from_one_picture(prop: dict[str, Any]) -> str | None:
     """The picture the prop's 3D model was made from, when it was made from one alone (mesh.source names it); None
-    for a model made from views and for one that says nothing of it (the artist's own)."""
-    source = (prop.get("mesh") or {}).get("source")
-    return source if isinstance(source, str) and not source.startswith(VIEWS_SOURCE) else None
+    for a model made from views and for the artist's own (an imported model's source is its file, no picture)."""
+    mesh = prop.get("mesh") or {}
+    source = mesh.get("source")
+    made_here = mesh.get("imported") in (None, False)
+    return source if made_here and isinstance(source, str) and not source.startswith(VIEWS_SOURCE) else None
 
 
 def tileable_prop(prop: dict[str, Any]) -> bool:

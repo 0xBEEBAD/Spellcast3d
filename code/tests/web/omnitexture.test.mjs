@@ -1276,7 +1276,7 @@ test('the pictures a prop is painted by stand in four slots at the top of the pa
   const order = scroll.children.map((c) => c.className.split(' ')[0]);
   assert.deepEqual([order[0], order[1], order.at(-1)], ['sv-heading', 'ot-given', 'ot-general']);
   const box = s.host.byClass('ot-given')[0];
-  assert.equal(box.byClass('ot-given-title')[0].textContent, 'Will use these for inspiration:');
+  assert.equal(box.byClass('ot-given-title')[0].textContent, 'Will use these for inspiration when omni-texturing:');
   assert.match(box.byClass('hint')[0].textContent, /At least the front is needed/);
   const slots = () => box.byClass('ot-slot');
   const slot = (view) => slots().find((e) => e.getAttribute('data-view') === view);
