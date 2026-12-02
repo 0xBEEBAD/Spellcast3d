@@ -28,7 +28,7 @@ const NAV = ['Orbit: middle or left drag · Pan: right drag', 'Zoom: wheel · F:
 const KEYS = 'Shift + move sideways: brush size · Alt + drag or middle drag: orbit · Ctrl+Z: undo · Esc: put it down';
 export const HINTS = {
   smooth: ['Smooth: drag over flat facets to round them · a larger brush rounds larger facets', KEYS],
-  sharpen: ['Sharpen: drag along a soft edge to make it crisp · keep the brush wider than the edge’s rounding', KEYS],
+  sharpen: ['Sharpen: drag along a soft edge to make it crisp · a large brush also closes narrow faces beside it', KEYS],
 };
 const RESET = 'Reset shape: the model gets back the shape it was made with';
 

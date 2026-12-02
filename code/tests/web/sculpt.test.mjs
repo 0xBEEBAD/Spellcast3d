@@ -383,6 +383,10 @@ test('a stroke is taken back and brought back exactly, one stroke at a time', ()
   m.beginStroke();
   assert.equal(m.endStroke(), null);                            // a stroke that met nothing
   m.beginStroke();
+  assert.ok(m.region([0, 0, facets(0, 0)], 0.3) > 0);
+  m.remember();
+  assert.equal(m.endStroke(), null);                            // ... and one that held vertices and left them be (Sharpen on a finished edge)
+  m.beginStroke();
   strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: facets, radius: 0.3 });
   const first = m.endStroke();
   m.sync();
@@ -440,13 +444,22 @@ test('a stroke taken back gives the file its own normals again', () => {
   assert.deepEqual(normal, file);
 });
 
-test('Sharpen keeps a step a step: two faces of one direction are two faces', () => {
+test('Sharpen keeps a step a step: it sharpens the edge it goes along, and the two levels stay where they are', () => {
   const step = (x) => -0.06 / (1 + Math.exp(-x / 0.02));
-  const m = meshOf(sheet({ height: step }));
-  strokeAlong(m, 'sharpen', { from: [0, -0.6], to: [0, 0.6], on: step, radius: 0.3, times: 4 });
+  const riser = (x) => -0.03 - 0.75 * x;                         // the plane the riser's middle lies in
+  const edges = [(x) => Math.min(0, riser(x)), (x) => Math.max(-0.06, riser(x))];      // the upper edge and the lower, sharp
   const strip = (from, to) => (x, y) => x > from && x < to && Math.abs(y) < 0.4;
-  assert.ok(offBy(m, () => 0, strip(-0.3, -0.15)).mean < 1e-3);
-  assert.ok(offBy(m, () => -0.06, strip(0.15, 0.3)).mean < 1e-3);
+  const rounding = (m) => [offBy(m, edges[0], strip(-0.12, -0.01)).mean, offBy(m, edges[1], strip(0.01, 0.12)).mean];
+  const before = rounding(meshOf(sheet({ height: step })));
+  for (const [at, under, other] of [[-0.06, 0, 1], [0.06, 1, 0]]) {
+    const m = meshOf(sheet({ height: step }));
+    assert.ok(strokeAlong(m, 'sharpen', { from: [at, -0.6], to: [at, 0.6], on: step, radius: 0.3, times: 4 }) > 0);
+    assert.ok(offBy(m, () => 0, strip(-0.3, -0.15)).mean < 1e-4);
+    assert.ok(offBy(m, () => -0.06, strip(0.15, 0.3)).mean < 1e-4);
+    const after = rounding(m);
+    assert.ok(after[under] < before[under] * 0.5, `the edge under the brush keeps ${(after[under] / before[under]).toFixed(2)} of its rounding`);
+    assert.ok(Math.abs(after[other] / before[other] - 1) < 0.1, 'the other edge is as it was');
+  }
 });
 
 // ---- Sharpen along an edge whose line is a curve (lengths in cells of a sheet 64 a side) ------------------------
@@ -536,16 +549,43 @@ test('a brush that holds more than one edge sharpens the one under the pointer',
   assert.ok(ridge > 40);
 });
 
-test('Sharpen leaves a groove its depth and its banks their level', () => {
+test('Sharpen leaves a groove its depth and its banks their level, along the foot of a wall and along its top', () => {
   const groove = (x) => -0.08 / (1 + Math.exp((Math.abs(x) - 0.1) / 0.015));
-  const m = meshOf(sheet({ height: groove, cells: 96 }));
-  m.beginStroke();
-  strokeAlong(m, 'sharpen', { from: [0, -0.6], to: [0, 0.6], on: groove, radius: 0.3, times: 16 });
-  m.endStroke();
-  const banks = offBy(m, () => 0, (x, y) => Math.abs(x) > 0.2 && Math.abs(x) < 0.4 && Math.abs(y) < 0.4);
-  const floor = offBy(m, () => -0.08, (x, y) => Math.abs(x) < 0.04 && Math.abs(y) < 0.4);
-  assert.ok(banks.mean < 1e-3, `the banks sank by ${banks.mean}`);
-  assert.ok(floor.mean < 2e-3, `the floor rose by ${floor.mean}`);
+  const drop = (x) => (x < 0.1 ? -0.08 : 0);                     // the wall, as steep as it can be
+  const wall = (m) => offBy(m, drop, (x, y) => x > 0.06 && x < 0.14 && Math.abs(y) < 0.4).mean;
+  const untouched = meshOf(sheet({ height: groove, cells: 96 }));
+  const level = (m, want, keep) => offBy(m, want, (x, y) => keep(x) && Math.abs(y) < 0.4).mean;
+  const banks = (m) => level(m, () => 0, (x) => Math.abs(x) > 0.2 && Math.abs(x) < 0.4);
+  const floor = (m) => level(m, () => -0.08, (x) => Math.abs(x) < 0.04);
+  for (const at of [0.06, 0.13]) {
+    const m = meshOf(sheet({ height: groove, cells: 96 }));
+    m.beginStroke();
+    assert.ok(strokeAlong(m, 'sharpen', { from: [at, -0.6], to: [at, 0.6], on: groove, radius: 0.3, times: 8 }) > 0);
+    m.endStroke();
+    assert.ok(Math.abs(banks(m) - banks(untouched)) < 1e-5, 'the banks are where they were');
+    assert.ok(Math.abs(floor(m) - floor(untouched)) < 2e-4, `the floor moved by ${floor(m) - floor(untouched)}`);
+    assert.ok(wall(m) < wall(untouched) * 0.95, 'the wall is steeper');
+  }
+});
+
+test('a face beside the edge that is half the brush\'s radius wide stays a face, however often the edge is gone over', () => {
+  // A level band between two faces that fall away from its two edges at 30 degrees; strokes along its left edge.
+  // (A band much narrower than that is rounding to the brush: the two faces close over it.)
+  const cell = 2 / 96;
+  const soft = (x, k) => k * Math.log(1 + Math.exp(x / k));      // max(0, x), rounded off
+  for (const [width, radius] of [[4, 8], [3, 6]]) {
+    const half = (width / 2) * cell;
+    const band = (x) => -Math.tan(Math.PI / 6) * soft(Math.abs(x) - half, 0.25 * cell);
+    const m = meshOf(sheet({ height: band, cells: 96 }));
+    let moved = 0;
+    for (let pass = 0; pass < 20; pass++) {
+      const x = -half + ((pass * 7) % 5 - 2) * 0.15 * radius * cell;     // (the hand wanders)
+      moved += strokeAlong(m, 'sharpen', { from: [x, -0.6], to: [x, 0.6], on: band, radius: radius * cell });
+    }
+    assert.ok(moved > 0);
+    const middle = offBy(m, band, (x, y) => Math.abs(x) < half * 0.6 && Math.abs(y) < 0.4);
+    assert.ok(middle.mean < 0.1 * cell && middle.worst < 0.3 * cell, `a band of ${width} cells under a brush of ${radius}: its middle is ${(middle.mean / cell).toFixed(2)} cells off`);
+  }
 });
 
 test('a stronger Sharpen closes a rounded edge further', () => {

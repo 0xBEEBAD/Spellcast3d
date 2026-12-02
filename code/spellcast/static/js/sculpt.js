@@ -631,9 +631,10 @@ export class SculptMesh {
   /**
    * One dab of the Sharpen brush (sharpen.js): -> how many vertices it moved (none where it finds no edge between
    * two faces). strength 0..1: how much of the way a dab takes the rounded strip. The edge is read in the brush's
-   * whole sphere first. A large brush often holds more than one edge - a narrow face, a corner, a step - and no
+   * whole sphere first. A large brush often holds more than one edge - a corner, a step, a second edge - and no
    * clean pair of faces; it is then read in a smaller sphere round the pointer: the brush sharpens the edge it is
-   * on, whatever its size.
+   * on. What a brush takes for a face goes by its size: a face beside the edge narrower than about four tenths of
+   * the radius is rounding to it, and the two faces round it close over it (a smaller brush keeps it).
    */
   sharpen(centre, radius, strength) {
     for (const share of SHARPEN_READS) {
