@@ -4,6 +4,7 @@
 // shares): on a glass the brush's size and strength; rising from its right end the tools - Orbit (no brush: the left
 // button turns the view again), Smooth, Sharpen; to the glass's left, in two lines, how to use the tool that is up.
 // While a brush is up the left button sculpts; Alt + left, the middle and the right button still move the camera.
+// Shift + moving sideways over the model sizes the brush, as it does the painting brushes and the Images picture's.
 // Ctrl+Z / Ctrl+Y take strokes back and bring them back; the shape is saved into the model's file a moment after
 // each change, and "Reset shape" gives the model back the shape it was made with.
 
@@ -16,7 +17,7 @@ import { bump, projectId } from '../store.js';
 import { confirmDialog, dialogOpen, toast } from '../ui.js';
 import { isNewest, isUndoKey, undoList } from '../undo.js';
 import { ringCursor } from './marks.js';
-import { DEFAULT_SIZE, posToSize, sizeToPos } from './paintstroke.js';
+import { DEFAULT_SIZE, dragSize, posToSize, sizeToPos } from './paintstroke.js';
 import { undoKey } from './strokes.js';
 
 const SAVE_DELAY = 1500;         // ms of quiet after a change before the shape is saved
@@ -24,7 +25,7 @@ const RETRY = [3000, 30000];     // a save refused for now (the prop at work, th
 const FOR_NOW = (e) => e instanceof ApiError && (e.status === 423 || e.status === 0 || e.status >= 500);
 const MAX_CURSOR = 120;          // browsers draw a cursor up to 128 px; a bigger brush gets a drawn ring
 const NAV = ['Orbit: middle or left drag · Pan: right drag', 'Zoom: wheel · F: frame'];
-const KEYS = 'Alt + drag or middle drag: orbit · Ctrl+Z: undo · Esc: put it down';
+const KEYS = 'Shift + move sideways: brush size · Alt + drag or middle drag: orbit · Ctrl+Z: undo · Esc: put it down';
 export const HINTS = {
   smooth: ['Smooth: drag over flat facets to round them · a larger brush rounds larger facets', KEYS],
   sharpen: ['Sharpen: drag along a soft edge to make it crisp · keep the brush wider than the edge’s rounding', KEYS],
@@ -125,6 +126,7 @@ export function createSculptBar({ busy = () => false } = {}) {
   let pointer = null;       // the pointer over the model (client px), for the drawn ring
   let cursorSize = 0;
   let resetting = false;    // "Reset shape" is on its way: no stroke, no Ctrl+Z until the model is shown anew
+  let sizing = null;        // {x, start} while Shift is held over the model
 
   const slider = (key, toPos, fromPos, title, text) => {
     const input = h('input', { type: 'range', class: 'range pt-size', min: 0, max: 1000, value: toPos(brush[key]), title, 'aria-label': title.split(':')[0] });
@@ -140,6 +142,8 @@ export function createSculptBar({ busy = () => false } = {}) {
     });
     input.addEventListener('pointerup', () => input.blur());   // Ctrl+Z belongs to the viewer again
     show.el = input;
+    input.style.setProperty('--fill', `${input.value / 10}%`);
+    input.setAttribute('aria-valuetext', text(brush[key]));
     return show;
   };
   const showSize = slider('size', sizeToPos, posToSize, 'Brush size', (v) => `${v} pixels`);
@@ -247,11 +251,23 @@ export function createSculptBar({ busy = () => false } = {}) {
   }
   const onMove = (e) => {
     pointer = e.target === viewer?.renderer?.domElement ? { x: e.clientX, y: e.clientY } : null;
+    // Shift + moving sideways over the model: the brush's size (no button down: a drag with Shift moves the camera).
+    if (pointer && e.shiftKey && !e.buttons && toolUp() && !sculptor.sculpting()) {
+      sizing ||= { x: e.clientX, start: brush.size };
+      brush.size = dragSize(sizing.start, e.clientX - sizing.x);
+      showSize();
+    } else {
+      sizing = null;
+    }
     place();
   };
 
   function onKey(e) {
-    if (!sculptor || !binding || dialogOpen() || isTextField()) return;
+    if (e.key === 'Shift') {
+      if (e.type === 'keyup') sizing = null;
+      return;
+    }
+    if (e.type !== 'keydown' || !sculptor || !binding || dialogOpen() || isTextField()) return;
     if (e.key === 'Escape' && toolUp() && !sculptor.sculpting()) {
       pick(null);
       e.preventDefault();
@@ -293,6 +309,7 @@ export function createSculptBar({ busy = () => false } = {}) {
 
   const stopList = undoList(() => session()?.newest() || 0);
   document.addEventListener('keydown', onKey, true);
+  document.addEventListener('keyup', onKey, true);
   document.addEventListener('pointermove', onMove);
 
   return {
@@ -318,7 +335,7 @@ export function createSculptBar({ busy = () => false } = {}) {
         viewer.holdLight = false;
         viewer.renderer.domElement.style.cursor = '';
       }
-      viewer = binding = pointer = null;
+      viewer = binding = pointer = sizing = null;
       el.hidden = true;
     },
     /** Resolves once the shape on screen is in its file (before a save into the export folder, or a job). */
@@ -330,6 +347,7 @@ export function createSculptBar({ busy = () => false } = {}) {
       this.unbind();
       stopList();
       document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('keyup', onKey, true);
       document.removeEventListener('pointermove', onMove);
     },
   };

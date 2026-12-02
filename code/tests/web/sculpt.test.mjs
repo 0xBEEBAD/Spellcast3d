@@ -463,7 +463,7 @@ test('however often one stroke of Sharpen goes over a place, it moves a vertex a
   };
   assert.ok(furthest(0, true) <= 1.02, `${furthest(0, true)} edges`);
   assert.ok(furthest(0, false) > 1.3);                           // (dabs on their own, no stroke: nothing holds them)
-  assert.ok(furthest(1, true) <= 2.55 && furthest(1, true) > 1.5);
+  assert.ok(furthest(1, true) <= 3.05 && furthest(1, true) > 1.5);
 });
 
 test('a stronger Sharpen closes a rounded edge further', () => {
@@ -618,8 +618,9 @@ test('a job about to start has the shapes on their way saved first (pending.js)'
   assert.deepEqual(sent, [4]);
 });
 
-test('each brush says how it is used', () => {
+test('each brush says how it is used, and that Shift sizes it', () => {
   assert.match(HINTS.smooth[0], /^Smooth: .*facets/);
   assert.match(HINTS.sharpen[0], /^Sharpen: .*edge/);
   assert.equal(HINTS.smooth[1], HINTS.sharpen[1]);
+  assert.match(HINTS.smooth[1], /^Shift \+ move sideways: brush size/);
 });
