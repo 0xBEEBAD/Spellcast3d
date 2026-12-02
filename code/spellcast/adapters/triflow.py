@@ -30,7 +30,7 @@ from .. import gpu, paths, projects
 from . import variants
 from .base import LaunchSpec, StageContext, StageError, ToolAdapter, ToolNeedsRestart
 
-LICENSE_URL = "https://github.com/IgorAherne/triflow/blob/8a8ce93c2760f7d9cde1da83353f14e4c53f877f/LICENSE"
+LICENSE_URL = "https://github.com/IgorAherne/triflow/blob/7cc7c49644ac1c591ad93c91c197af3946d30008/LICENSE"
 # TriFlow runs on MeshLib, whose licence is a non-commercial trial: its terms at the version the venv installs
 # (install/requirements-triflow.txt pins meshlib==MESHLIB_VERSION; a test keeps the two together).
 MESHLIB_VERSION = "3.1.1.211"

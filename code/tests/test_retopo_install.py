@@ -1138,7 +1138,7 @@ def test_the_retopology_submodules_are_pinned() -> None:
                                   "branch": "spellcast3d", "ignore": "untracked", "shallow": "true"}
     staged = _git(paths.ROOT, "ls-files", "-s", "--", "code/lato2", "code/triflow").split()
     assert staged[:2] == ["160000", "fbb1f5a5755e6db8700cf6922fd506830b7cdccd"]
-    assert staged[4:6] == ["160000", "8a8ce93c2760f7d9cde1da83353f14e4c53f877f"]
+    assert staged[4:6] == ["160000", "7cc7c49644ac1c591ad93c91c197af3946d30008"]
 
 
 @needs_git

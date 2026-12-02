@@ -35,8 +35,8 @@ if str(paths.LAUNCHERS) not in sys.path:     # the launchers import their siblin
 
 import triflow_server as server  # noqa: E402
 
-LICENSE_URL = "https://github.com/IgorAherne/triflow/blob/8a8ce93c2760f7d9cde1da83353f14e4c53f877f/LICENSE"
-TRIFLOW_COMMIT = "8a8ce93c2760f7d9cde1da83353f14e4c53f877f"
+LICENSE_URL = "https://github.com/IgorAherne/triflow/blob/7cc7c49644ac1c591ad93c91c197af3946d30008/LICENSE"
+TRIFLOW_COMMIT = "7cc7c49644ac1c591ad93c91c197af3946d30008"
 # TriFlow's nested checkouts and their pinned commits (TriFlow's own gitlinks; FlexiCubes is TRELLIS's).
 NESTED = {
     "third_party/TRELLIS": "f17fdf12d8f17a6a09225f01756d141285dc848f",

@@ -41,7 +41,7 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="Spellcast3D is Windows-
 
 LATO2, TRIFLOW, IMESH = paths.LATO2, paths.TRIFLOW, paths.IMESH
 TRIFLOW_LICENSE = {"name": "ADPNCL 1.0", "noncommercial": True,
-                   "url": "https://github.com/IgorAherne/triflow/blob/8a8ce93c2760f7d9cde1da83353f14e4c53f877f/LICENSE"}
+                   "url": "https://github.com/IgorAherne/triflow/blob/7cc7c49644ac1c591ad93c91c197af3946d30008/LICENSE"}
 
 
 class FakeRetopo(FakeAdapter):
