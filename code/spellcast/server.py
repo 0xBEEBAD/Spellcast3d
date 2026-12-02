@@ -48,7 +48,10 @@ GPU_CACHE_SECONDS = 5.0
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 # Sec-Fetch-Site values of requests the hub's own page (or the address bar) makes.
 OWN_SITE = {"same-origin", "none"}
+# What the hub's files are served as: its page's own (the first line) and a project's. Never left to Python's
+# mimetypes for these: on Windows it answers from the registry, which another program may have changed.
 MEDIA_TYPES = {
+    ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html", ".svg": "image/svg+xml",
     ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".obj": "text/plain", ".mtl": "text/plain",
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
     ".json": "application/json", ".txt": "text/plain",
@@ -130,11 +133,16 @@ class ConfigWatch:
 
 
 class _NoStoreStatic(StaticFiles):
-    """The UI must never come from the browser cache after an update."""
+    """The page's files: never from the browser's cache after an update, and typed by the hub (MEDIA_TYPES). Where
+    the registry says text/plain for .js, a browser refuses the page's scripts - module scripts are checked
+    strictly - and the page stays black, with nothing in any log."""
 
-    def file_response(self, *args: Any, **kwargs: Any) -> Response:
-        response = super().file_response(*args, **kwargs)
+    def file_response(self, full_path: Any, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(full_path, *args, **kwargs)
         response.headers["Cache-Control"] = "no-store"
+        media = MEDIA_TYPES.get(Path(full_path).suffix.lower())
+        if media and "content-type" in response.headers:        # (an answer with a body: not "304 Not Modified")
+            response.headers["content-type"] = f"{media}; charset=utf-8" if media.startswith("text/") else media
         return response
 
 

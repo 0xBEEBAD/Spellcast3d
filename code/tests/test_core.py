@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import ctypes
 import json
+import mimetypes
 import os
 import random
 import socket
@@ -1307,6 +1308,23 @@ def test_api_status_ui_and_guards(api: Any, tmp_path: Path) -> None:
                                  store=ProjectStore(tmp_path / "p2")), base_url="http://127.0.0.1")
     missing = bare.get("/")
     assert missing.status_code == 500 and "missing" in missing.text
+
+
+def test_the_pages_files_are_typed_by_the_hub_whatever_the_pc_says(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python's mimetypes answers from Windows' registry, where another program may have written text/plain for .js:
+    a browser refuses a module script served as that, and the page stays black with nothing in any log."""
+    _, client, _ = api
+    mimetypes.guess_type("app.js")                              # (the table is read at the first question)
+    for suffix in (".js", ".html"):
+        monkeypatch.setitem(mimetypes.types_map, suffix, "text/plain")
+    assert mimetypes.guess_type("app.js")[0] == "text/plain"    # what Starlette would answer with, left to itself
+    js = client.get("/static/app.js")
+    assert js.status_code == 200 and js.headers["content-type"] == "text/javascript; charset=utf-8"
+    assert js.headers["cache-control"] == "no-store"
+    assert client.get("/static/index.html").headers["content-type"] == "text/html; charset=utf-8"
+    assert client.get("/").headers["content-type"].startswith("text/html")
+    unchanged = client.get("/static/app.js", headers={"if-none-match": js.headers["etag"]})
+    assert unchanged.status_code == 304 and unchanged.headers["cache-control"] == "no-store"
 
 
 def test_api_projects_files_and_uploads(api: Any) -> None:

@@ -1504,6 +1504,23 @@ def test_retopo_numbers_match_the_retopology_adapters() -> None:
 
 # ---- launchers ------------------------------------------------------------------------------------------
 
+def test_a_tools_own_page_is_typed_whatever_the_pc_says(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Instant Meshes' viewer is served by the tool's own code, which asks Python's mimetypes; on Windows that answers
+    from the registry, and text/plain for .js there would leave the Retopo stage's viewer empty."""
+    import mimetypes
+
+    from _web_types import WEB_TYPES, set_web_types
+
+    mimetypes.guess_type("viewer.js")                           # (the table is read at the first question)
+    for suffix in WEB_TYPES:
+        monkeypatch.setitem(mimetypes.types_map, suffix, "text/plain")
+    set_web_types()
+    assert {suffix: mimetypes.guess_type("viewer" + suffix)[0] for suffix in WEB_TYPES} == WEB_TYPES
+    # ... and the tool's launcher has them set before its server exists
+    launcher = (paths.LAUNCHERS / "imesh_server.py").read_text(encoding="utf-8")
+    assert 0 < launcher.index("    set_web_types()") < launcher.index("server.build_app(registry)")
+
+
 def test_loopback_guard_refuses_other_hosts_and_origins() -> None:
     from _loopback_guard import LoopbackGuard
 
