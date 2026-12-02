@@ -451,3 +451,60 @@ test('"All" in Export is lit by two lights shining down that hold still; elsewhe
   v.setGroundLights(false);
   assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.map((l) => l.intensity)], [true, true, [0, 0]]);
 });
+
+test('the artist turns the lights by hand: what lights the side facing the camera goes with the pointer, wherever the camera looks from', () => {
+  const stand = (eye) => {
+    const camera = new THREE.PerspectiveCamera(32, 1, 0.01, 1000);
+    camera.position.fromArray(eye);
+    camera.lookAt(0, 0, 0);
+    const lights = { key: new THREE.DirectionalLight(), rim: new THREE.DirectionalLight() };
+    const orbit = new OrbitLights(new THREE.Scene());
+    const scene = { userData: lights, environmentRotation: new THREE.Euler(1, 2, 3) };
+    const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), { scene, orbit, camera, lightTurn: orbit.turned, dirty: false });
+    v.setLightTurn(null);
+    assert.ok(scene.environmentRotation.toArray().slice(0, 3).every((angle) => angle === 0), 'the environment as it was made');
+    return { v, camera, scene, all: [lights.key, lights.rim, ...orbit.lights] };
+  };
+  const places = (all) => all.map((light) => light.position.clone());
+  for (const eye of [[0, 0, 5], [5, 0, 0], [-3, 2, -4], [0.5, 6, 1]]) {
+    const right = new THREE.Vector3(1, 0, 0), up = new THREE.Vector3(0, 1, 0), toCamera = new THREE.Vector3(...eye).normalize();
+    for (const [dx, dy] of [[100, 0], [0, 100], [-40, 25]]) {
+      const { v, camera, scene, all } = stand(eye);
+      right.set(1, 0, 0).applyQuaternion(camera.quaternion);
+      up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      const before = places(all);
+      assert.deepEqual(before[0].toArray(), [3, 5, 4], 'the key light as the studio has it');
+      v.turnLight(dx, dy);
+      assert.ok(v.dirty, 'the picture is drawn anew');
+      const now = places(all);
+      // one turn for all of them, about the model's middle: each as far from it as before, and from each other
+      now.forEach((at, i) => assert.ok(near(at.length(), before[i].length(), 1e-9)));
+      for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) assert.ok(near(now[i].distanceTo(now[j]), before[i].distanceTo(before[j]), 1e-9));
+      now.forEach((at, i) => assert.ok(near(at.distanceTo(before[i].clone().applyQuaternion(v.lightTurn)), 0, 1e-9)));
+      // ... and the environment with them (the clay of "none" has most of its light from it)
+      assert.ok(near(Math.abs(new THREE.Quaternion().setFromEuler(scene.environmentRotation).dot(v.lightTurn)), 1, 1e-9));
+      // ... by 0.008 of a radian a pixel, and what was between the model and the camera went the pointer's way
+      assert.ok(near(2 * Math.acos(Math.min(1, Math.abs(v.lightTurn.w))), Math.hypot(dx, dy) * 0.008, 0.05));
+      const went = toCamera.clone().applyQuaternion(v.lightTurn);
+      assert.ok(Math.sign(Math.round(went.dot(right) * 1e6)) === Math.sign(dx), `sideways, seen from ${eye}`);
+      assert.ok(Math.sign(Math.round(went.dot(up) * 1e6)) === -Math.sign(dy), `up and down, seen from ${eye}`);
+      // put back as made; and where it was left, for the next model of the stage
+      const kept = v.lightTurn.toArray();
+      v.setLightTurn(null);
+      places(all).forEach((at, i) => assert.ok(near(at.distanceTo(before[i]), 0, 1e-12)));
+      v.setLightTurn(kept);
+      places(all).forEach((at, i) => assert.ok(near(at.distanceTo(now[i]), 0, 1e-9)));
+    }
+  }
+});
+
+test('the lights turned by hand go on round the model from where they were put', () => {
+  const orbit = new OrbitLights(new THREE.Scene());
+  orbit.turned.setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.7);
+  orbit.turn(0.4);
+  const plain = new OrbitLights(new THREE.Scene());
+  plain.turn(0.4);
+  orbit.lights.forEach((light, i) => {
+    assert.ok(near(light.position.distanceTo(plain.lights[i].position.clone().applyQuaternion(orbit.turned)), 0, 1e-9));
+  });
+});

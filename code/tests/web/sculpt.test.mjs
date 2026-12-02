@@ -740,9 +740,11 @@ test('a job about to start has the shapes on their way saved first (pending.js)'
   assert.deepEqual(sent, [4]);
 });
 
-test('each brush says how it is used, and that Shift sizes it', () => {
+test('each tool says how it is used: that Shift sizes a brush, and that Ctrl + move turns the light with any of them', () => {
   assert.match(HINTS.smooth[0], /^Smooth: .*facets/);
   assert.match(HINTS.sharpen[0], /^Sharpen: .*edge/);
   assert.equal(HINTS.smooth[1], HINTS.sharpen[1]);
   assert.match(HINTS.smooth[1], /^Shift \+ move sideways: brush size/);
+  assert.match(HINTS.light[0], /^Light: drag .*light/);
+  for (const words of Object.values(HINTS)) assert.match(words[1], /Ctrl \+ move/);
 });

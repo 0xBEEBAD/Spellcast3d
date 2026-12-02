@@ -467,6 +467,8 @@ class Viewer {
     this.lit = false;      // a model's "all" view is on screen (orbitLight's `on`), lit by OrbitLights or GROUND_LIGHTS
     this.grounded = false; // ... the latter (setGroundLights)
     this.holdLight = false;   // those lights hold still (a brush is up)
+    this.lightTurn = new THREE.Quaternion();   // how far the artist turned every light round the model (turnLight)
+    this.lightDrag = false;   // the left button turns the lights, not the view (the 3D stage's Light tool)
     this.place = null;     // where the model last on screen stood (show's keepView)
     this.lightsAt = 0;     // when the lights of "all" last moved on (ms)
     this.layerUrl = null;  // the layer shown over the view (setLayer)
@@ -489,6 +491,7 @@ class Viewer {
     this.renderer = r;
     this.scene = studio(r);
     this.orbit = new OrbitLights(this.scene);
+    this.orbit.turned = this.lightTurn;
     this.root = new THREE.Group();
     this.scene.add(this.root);
 
@@ -514,6 +517,7 @@ class Viewer {
     const canvas = this.renderer.domElement;
     // OrbitControls reads mouseButtons in its own pointerdown listener on the canvas, registered first:
     // a capture-phase listener on the document runs before it, whatever the order they were added in.
+    let turning = null;                      // {id, x, y}: the press that turns the lights (lightDrag)
     this.onPointerDownCapture = (e) => {
       if (e.target !== canvas) return;
       if (this.paintHook?.down(e)) {         // a brush stroke: the navigation never sees this press
@@ -522,6 +526,14 @@ class Viewer {
         return;
       }
       if (e.pointerType === 'touch') return;
+      // The Light tool: a plain left drag turns the lights; with Alt, Shift or Ctrl it moves the camera as ever.
+      if (this.lightDrag && e.button === 0 && !(e.altKey || e.shiftKey || e.ctrlKey || e.metaKey)) {
+        turning = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        try { canvas.setPointerCapture(e.pointerId); } catch { /* the pointer is gone already */ }
+        e.stopPropagation();
+        e.preventDefault();
+        return;
+      }
       const action = dragAction(e.button, e);
       if (action == null) return;
       // OrbitControls itself swaps orbit and pan while Ctrl, Cmd or Shift is held: undo that, so the
@@ -534,6 +546,14 @@ class Viewer {
     };
     this.onAuxClick = (e) => { if (e.button === 1) e.preventDefault(); };
     canvas.addEventListener('auxclick', this.onAuxClick);
+    canvas.addEventListener('pointermove', (e) => {
+      if (turning?.id !== e.pointerId) return;
+      this.turnLight(e.clientX - turning.x, e.clientY - turning.y);
+      turning.x = e.clientX;
+      turning.y = e.clientY;
+    });
+    const turned = (e) => { if (turning?.id === e.pointerId) turning = null; };
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) canvas.addEventListener(end, turned);
     // F frames the model, like Blender's "View Selected" and Unity's F: only while the pointer is over
     // the viewer or the focus is in it, and never while a field is being typed in.
     this.onKeyDown = (e) => {
@@ -602,6 +622,35 @@ class Viewer {
     ambient.intensity = moving ? AMBIENT * ORBIT_AMBIENCE : AMBIENT;
     fill.intensity = on ? ALL_FILL : 0;
     this.scene.environmentIntensity = moving ? ORBIT_AMBIENCE : 1;
+    this.dirty = true;
+  }
+
+  /**
+   * The artist turns the lights round the model by hand: the pointer went `dx`, `dy` pixels, and what lights the
+   * side of the model facing the camera goes that way with it - sideways about the camera's up, up and down about
+   * its right, wherever the camera looks from. The studio's key and rim, the lights of "all" and the environment
+   * turn as one: the bare clay of "none" has most of its light from the environment, and under the key alone its
+   * shading hardly followed.
+   */
+  turnLight(dx, dy) {
+    const about = (axis, angle) => LIGHT_TURNED.setFromAxisAngle(LIGHT_AXIS.fromArray(axis).applyQuaternion(this.camera.quaternion), angle);
+    this.lightTurn.premultiply(about([0, 1, 0], dx * LIGHT_TURN)).premultiply(about([1, 0, 0], dy * LIGHT_TURN)).normalize();
+    this.placeLights();
+  }
+
+  /** The lights as far round the model as `turn` says ([x, y, z, w], what lightTurn.toArray() gave; none: as made). */
+  setLightTurn(turn = null) {
+    if (turn) this.lightTurn.fromArray(turn).normalize();
+    else this.lightTurn.identity();
+    this.placeLights();
+  }
+
+  placeLights() {
+    const { key, rim } = this.scene.userData;
+    key.position.fromArray(KEY_LIGHT.from).applyQuaternion(this.lightTurn);
+    rim.position.fromArray(RIM_LIGHT.from).applyQuaternion(this.lightTurn);
+    this.scene.environmentRotation.setFromQuaternion(this.lightTurn);
+    this.orbit.place();
     this.dirty = true;
   }
 
@@ -1203,6 +1252,11 @@ const ORBIT_AMBIENCE = 0.2;
 // "All" also has a white light from everywhere, so that a side its lights are not on is not dark: a fifth of a
 // surface's own colour (an ambient light's share of it is its strength over pi).
 const ALL_FILL = 0.2 * Math.PI;
+// The lights turned by hand (Viewer.turnLight): this many radians for a pixel the pointer goes (a quarter turn in
+// about 200 pixels).
+const LIGHT_TURN = 0.008;
+const LIGHT_AXIS = new THREE.Vector3();
+const LIGHT_TURNED = new THREE.Quaternion();
 
 /** A job is at work (not only queued): the viewer then draws only what the artist moves. */
 const jobWorks = () => (store.jobs || []).some((j) => j.status === 'running' || j.status === 'starting_tool');
@@ -1303,6 +1357,7 @@ export class OrbitLights {
     this.centre = new THREE.Vector3();  // the model's, and its radius
     this.radius = 1;
     this.reach = ORBIT_REACH;           // in model radii
+    this.turned = new THREE.Quaternion();   // the whole ring turned round the model besides (Viewer.turnLight)
     this.lit = false;                   // they shine (light)
     const glow = new THREE.SpriteMaterial({
       map: glowTexture(), color: KEY_LIGHT.color, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
@@ -1353,7 +1408,7 @@ export class OrbitLights {
   place() {
     const distance = this.radius * ORBIT_RADIUS;
     this.lights.forEach((light, i) => {
-      light.position.fromArray(orbitPlace(this.paths[i], this.angle)).multiplyScalar(distance).add(this.centre);
+      light.position.fromArray(orbitPlace(this.paths[i], this.angle)).applyQuaternion(this.turned).multiplyScalar(distance).add(this.centre);
     });
   }
 

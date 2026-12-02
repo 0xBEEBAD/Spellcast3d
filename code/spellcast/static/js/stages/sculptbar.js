@@ -2,9 +2,12 @@
 // vertices): Smooth rounds off the flat facets a generated model sometimes has, Sharpen makes a soft edge crisp. In
 // the viewport's bottom-right corner, laid out as the painting tools of Projection are (paintbar.js, whose looks it
 // shares): on a glass the brush's size and strength; rising from its right end the tools - Orbit (no brush: the left
-// button turns the view again), Smooth, Sharpen; to the glass's left, in two lines, how to use the tool that is up.
-// While a brush is up the left button sculpts; Alt + left, the middle and the right button still move the camera.
-// Shift + moving sideways over the model sizes the brush, as it does the painting brushes and the Images picture's.
+// button turns the view again), Light, Smooth, Sharpen; to the glass's left, in two lines, how to use the tool that
+// is up. While a brush is up the left button sculpts; Alt + left, the middle and the right button still move the
+// camera. Shift + moving sideways over the model sizes the brush, as it does the painting brushes and the Images
+// picture's. The light goes round the model with the pointer while the Light tool is up and the left button down,
+// and with any tool while Ctrl is held and the pointer moves (raking light shows what a brush did); where the
+// artist left it, it stays from prop to prop in this stage, and the other stages have their light as ever.
 // Ctrl+Z / Ctrl+Y take strokes back and bring them back; the shape is saved into the model's file a moment after
 // each change, and "Reset shape" gives the model back the shape it was made with.
 
@@ -24,16 +27,21 @@ const SAVE_DELAY = 1500;         // ms of quiet after a change before the shape 
 const RETRY = [3000, 30000];     // a save refused for now (the prop at work, the hub away) is tried again: first after, at most every
 const FOR_NOW = (e) => e instanceof ApiError && (e.status === 423 || e.status === 0 || e.status >= 500);
 const MAX_CURSOR = 120;          // browsers draw a cursor up to 128 px; a bigger brush gets a drawn ring
-const NAV = ['Orbit: middle or left drag · Pan: right drag', 'Zoom: wheel · F: frame'];
-const KEYS = 'Shift + move sideways: brush size · Alt + drag or middle drag: orbit · Ctrl+Z: undo · Esc: put it down';
+const NAV = ['Orbit: middle or left drag · Pan: right drag', 'Zoom: wheel · F: frame · Ctrl + move: turn the light'];
+const KEYS = 'Shift + move sideways: brush size · Ctrl + move: light · Alt or middle drag: orbit · Ctrl+Z: undo · Esc: put it down';
 export const HINTS = {
+  light: ['Light: drag over the model to turn the light round it', 'Ctrl + move does the same with any tool · Alt or middle drag: orbit · Esc: put it down'],
   smooth: ['Smooth: drag over flat facets to round them · a larger brush rounds larger facets', KEYS],
   sharpen: ['Sharpen: drag along a soft edge to make it crisp · a large brush also closes narrow faces beside it', KEYS],
 };
 const RESET = 'Reset shape: the model gets back the shape it was made with';
+const LIGHT = 'Light: drag over the model to turn the light round it (Ctrl + move does it with any tool; double-click: the light as it was)';
+const LIGHT_SLACK = 3;           // px the pointer goes with Ctrl held before the light follows (Ctrl+Z with a restless hand)
 
-// The brush as the artist set it, kept from prop to prop while the page is open.
+// The tool that is up ('light', a brush - 'smooth', 'sharpen' - or none) and the brush as the artist set it, and how
+// far they turned the light ([x, y, z, w]; none: not at all): kept from prop to prop while the page is open.
 const brush = { tool: null, size: DEFAULT_SIZE * 2, strength: 0.5 };
+const light = { turned: null };
 
 // Saves under way, and (pending.js) models with changes still to save: closing the page then asks first.
 const saving = new Set();
@@ -127,6 +135,7 @@ export function createSculptBar({ busy = () => false } = {}) {
   let cursorSize = 0;
   let resetting = false;    // "Reset shape" is on its way: no stroke, no Ctrl+Z until the model is shown anew
   let sizing = null;        // {x, start} while Shift is held over the model
+  let lighting = null;      // {x, y, going} while Ctrl is held over it: where the pointer was, and that the light follows
 
   const slider = (key, toPos, fromPos, title, text) => {
     const input = h('input', { type: 'range', class: 'range pt-size', min: 0, max: 1000, value: toPos(brush[key]), title, 'aria-label': title.split(':')[0] });
@@ -162,16 +171,25 @@ export function createSculptBar({ busy = () => false } = {}) {
     type: 'button', class: 'pt-tool', title: 'Orbit: put the brush down, so the left button turns the view again (Esc)',
     'aria-label': 'Orbit', onclick: () => pick(null),
   }, icon('orbit'));
+  const lamp = tool('light', 'light', LIGHT);
+  lamp.addEventListener('dblclick', () => turnedTo(null));
   const smooth = tool('smooth', 'smooth', 'Smooth: round off flat facets and steps');
   const sharpen = tool('sharpen', 'sharpen', 'Sharpen: make a soft edge crisp');
-  const tools = h('div', { class: 'pt-tools' }, orbit, smooth, sharpen);
+  const tools = h('div', { class: 'pt-tools' }, orbit, lamp, smooth, sharpen);
   const lines = [h('span'), h('span')];
   const hint = h('div', { class: 'pt-hint' }, ...lines);
   const ring = h('div', { class: 'pt-ring', hidden: true });
   const el = h('div', { class: 'pt-layer', hidden: true }, ring, h('div', { class: 'pt-dock' }, tools, h('div', { class: 'pt-row sc-row' }, hint, bar)));
 
   /** The brush up on the model bound here (none while its code loads or the model cannot be sculpted). */
-  const toolUp = () => (sculptor && binding ? brush.tool : null);
+  const toolUp = () => (sculptor && binding && brush.tool !== 'light' ? brush.tool : null);
+  const lightUp = () => !!binding && brush.tool === 'light';
+
+  /** The light as far round the model as `turn` says (none: as it was made), here and for the props to come. */
+  function turnedTo(turn) {
+    light.turned = turn;
+    viewer?.setLightTurn(turn);
+  }
   const session = (make = false) => (binding ? sculptor?.session(make) || null : null);
 
   /** The model's saver (one for as long as the model is in the viewer), telling this bar of its saves. */
@@ -191,6 +209,7 @@ export function createSculptBar({ busy = () => false } = {}) {
   /** Takes a brush up (null: puts it down). The first one loads the brushes' code and readies the model. */
   async function pick(name) {
     brush.tool = name;
+    if (name === 'light') return sync();
     if (name && viewer && !sculptor) {
       loading ||= import('../sculpt3d.js');
       const mine = viewer;
@@ -209,16 +228,19 @@ export function createSculptBar({ busy = () => false } = {}) {
   }
 
   function sync() {
-    const up = toolUp();
-    smooth.classList.toggle('on', up === 'smooth');
-    sharpen.classList.toggle('on', up === 'sharpen');
+    const up = toolUp() || (lightUp() ? 'light' : null);
+    for (const [button, name] of [[lamp, 'light'], [smooth, 'smooth'], [sharpen, 'sharpen']]) {
+      button.classList.toggle('on', up === name);
+      button.setAttribute('aria-pressed', String(up === name));
+    }
     orbit.setAttribute('aria-pressed', String(!up));
-    smooth.setAttribute('aria-pressed', String(up === 'smooth'));
-    sharpen.setAttribute('aria-pressed', String(up === 'sharpen'));
     const words = up ? HINTS[up] : NAV;
     lines.forEach((line, i) => { line.textContent = words[i] || ''; });
     hint.classList.toggle('active', !!up);
-    if (viewer) viewer.holdLight = !!up;      // a light circling the model while it is sculpted only distracts
+    if (viewer) {
+      viewer.holdLight = !!up;                // a light circling the model while it is sculpted, or placed, only distracts
+      viewer.lightDrag = up === 'light';
+    }
     const s = session();
     status.hidden = !s || s.version === s.saved;
     reset.hidden = !binding?.sculpted && !(s && s.version);
@@ -231,7 +253,7 @@ export function createSculptBar({ busy = () => false } = {}) {
     const canvas = viewer?.renderer?.domElement;
     if (!canvas) return;
     if (!toolUp()) {
-      canvas.style.cursor = '';
+      canvas.style.cursor = lightUp() ? 'move' : '';
       ring.hidden = true;
       return;
     }
@@ -259,6 +281,20 @@ export function createSculptBar({ busy = () => false } = {}) {
     } else {
       sizing = null;
     }
+    // Ctrl + moving over the model: the light goes round it (no button down: a drag with Ctrl zooms).
+    if (pointer && e.ctrlKey && !e.buttons && viewer && binding && !sculptor?.sculpting()) {
+      lighting ||= { x: e.clientX, y: e.clientY, going: false };
+      lighting.going ||= Math.hypot(e.clientX - lighting.x, e.clientY - lighting.y) >= LIGHT_SLACK;
+      if (lighting.going) {
+        viewer.turnLight(e.clientX - lighting.x, e.clientY - lighting.y);
+        lighting.x = e.clientX;
+        lighting.y = e.clientY;
+      }
+    } else {
+      lighting = null;
+    }
+    // Where the light is now is kept for the props to come (the Light tool's own drag is the viewer's: lightDrag).
+    if (viewer && binding && (lighting?.going || (lightUp() && e.buttons))) light.turned = viewer.lightTurn.toArray();
     place();
   };
 
@@ -267,12 +303,13 @@ export function createSculptBar({ busy = () => false } = {}) {
       if (e.type === 'keyup') sizing = null;
       return;
     }
-    if (e.type !== 'keydown' || !sculptor || !binding || dialogOpen() || isTextField()) return;
-    if (e.key === 'Escape' && toolUp() && !sculptor.sculpting()) {
+    if (e.type !== 'keydown' || !binding || dialogOpen() || isTextField()) return;
+    if (e.key === 'Escape' && (lightUp() || (toolUp() && !sculptor.sculpting()))) {
       pick(null);
       e.preventDefault();
       return;
     }
+    if (!sculptor) return;
     const which = isUndoKey(e) ? 'undo' : undoKey(e) === 'redo' ? 'redo' : null;
     const s = session();
     if (!which || !s || sculptor.sculpting() || busy() || resetting) return;
@@ -322,6 +359,7 @@ export function createSculptBar({ busy = () => false } = {}) {
       binding = rest;
       resetting = false;
       el.hidden = false;
+      viewer.setLightTurn(light.turned);
       if (brush.tool && !sculptor) pick(brush.tool);      // the brush kept from the prop before
       else if (brush.tool && sculptor && !sculptor.session(true)) brush.tool = null;
       sync();
@@ -332,10 +370,11 @@ export function createSculptBar({ busy = () => false } = {}) {
       sculptor?.detach();
       sculptor = null;
       if (viewer) {
-        viewer.holdLight = false;
+        viewer.holdLight = viewer.lightDrag = false;
+        viewer.setLightTurn(null);              // the other stages have their light as ever
         viewer.renderer.domElement.style.cursor = '';
       }
-      viewer = binding = pointer = sizing = null;
+      viewer = binding = pointer = sizing = lighting = null;
       el.hidden = true;
     },
     /** Resolves once the shape on screen is in its file (before a save into the export folder, or a job). */
