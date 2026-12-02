@@ -1138,7 +1138,7 @@ def test_the_retopology_submodules_are_pinned() -> None:
                                   "branch": "spellcast3d", "ignore": "untracked", "shallow": "true"}
     staged = _git(paths.ROOT, "ls-files", "-s", "--", "code/lato2", "code/triflow").split()
     assert staged[:2] == ["160000", "fbb1f5a5755e6db8700cf6922fd506830b7cdccd"]
-    assert staged[4:6] == ["160000", "5cf7f00e4f5d5745a1cafbb21ff5d7d28bb4f878"]
+    assert staged[4:6] == ["160000", "8a8ce93c2760f7d9cde1da83353f14e4c53f877f"]
 
 
 @needs_git
@@ -1192,7 +1192,7 @@ def test_prepare_release_knows_the_retopology_tools() -> None:
     assert pr.license_text_gaps("forge neo PIXAL3D Instant Meshes lato.2") == [
         "TriFlow", "Qwen-Image 2.1", "ADPNCL", "MeshLib", "stable-diffusion.cpp", "Qwen RESEARCH LICENSE AGREEMENT",
         "Hangzhou Tongyi Laboratory", "FLUX Kommunity License", "Hi3D Open License Agreement Version 1.0",
-        "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0"]
+        "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0", "Haoxuan Li"]
     assert pr.license_text_gaps(" ".join(pr.LICENSE_MUST_NAME).upper()) == []
 
 
