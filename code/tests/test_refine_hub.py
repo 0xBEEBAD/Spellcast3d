@@ -4,8 +4,10 @@ of the page, not of the hub."""
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +16,8 @@ import pytest
 from spellcast import paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
-from spellcast.adapters.pixal3d import REFINE_IMPORTED, REFINE_NO_MODEL, Pixal3DAdapter
-from spellcast.projects import MADE_AGAIN, UNREFINED, UNSCULPTED, ProjectError, ProjectStore
+from spellcast.adapters.pixal3d import REFINE_IMPORTED, REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
+from spellcast.projects import MADE_AGAIN, UNREFINED, UNSCULPTED, ProjectError, ProjectStore, mesh_source
 from test_core import PNG
 from test_sculpt_hub import MODEL, TRIANGLE, UP, glb_bytes, hub  # noqa: F401  (the fixture)
 
@@ -33,6 +35,7 @@ def a_prop(tmp_path: Path, **mesh: Any) -> tuple[ProjectStore, str, Path]:
     (folder / "mesh").mkdir(parents=True, exist_ok=True)
     (folder / MODEL).write_bytes(MADE)
     store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "geometry": "pixal3d", "textured": True,
+                                               "source": mesh_source(store.get_prop("P", pid)["images"]),
                                                "stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"},
                                                **mesh})
     return store, pid, folder
@@ -84,19 +87,47 @@ def test_a_refining_request_names_the_model_and_keeps_what_it_was_made_with(tmp_
     assert str(said.value) == REFINE_NO_MODEL
 
 
-def refined_once(store: ProjectStore, pid: str, folder: Path, passes: int = 1) -> dict[str, Any]:
-    """What the adapter does when Pixal3D has saved a refined model (_complete without the batch around it)."""
-    adapter = Pixal3DAdapter()
-    prop = store.get_prop("P", pid)
-    request = adapter._request(prop, {"refine": passes}, folder)
-    request.partial.write_bytes(REFINED + bytes([passes]))
-    if not request.out.with_name(UNREFINED).is_file():
-        import shutil
+class Batch:
+    """What the adapter's _complete asks of a batch: the prop's patch into the store, or why it failed."""
 
-        shutil.copy2(request.out, request.out.with_name(UNREFINED))
-    request.partial.replace(request.out)
-    result = {"seconds": 500.0, "seed": request.body["seed"], "views": 1, "mode": "single", "textured": True}
-    return store.apply_stage_patch("P", pid, "mesh", adapter._result(prop, request, result))
+    def __init__(self, store: ProjectStore) -> None:
+        self.store, self.failed = store, []
+
+    async def finish(self, prop_id: str, patch: dict[str, Any]) -> None:
+        self.store.apply_stage_patch("P", prop_id, "mesh", patch)
+
+    def fail(self, prop_id: str, words: str) -> None:
+        self.failed.append(words)
+
+    def update(self, *said: Any) -> None:
+        pass
+
+
+def refined_once(store: ProjectStore, pid: str, folder: Path, passes: int = 1, textured: bool = True,
+                 saved: bool = True, monkeypatch: pytest.MonkeyPatch | None = None) -> dict[str, Any]:
+    """Pixal3D has saved a refined model: the adapter's own _complete puts it in the model's place -> the prop.
+    saved False: the model's file cannot be replaced just then (another program holds it)."""
+    adapter, batch = Pixal3DAdapter(), Batch(store)
+    prop = store.get_prop("P", pid)
+    request = adapter._request(prop, {"refine": passes, "textured": textured}, folder)
+    request.partial.write_bytes(REFINED + bytes([passes]))
+    if not saved:
+        assert monkeypatch is not None
+
+        def held(*args: Any, **kwargs: Any) -> None:
+            raise PermissionError(13, "used by another process")
+
+        monkeypatch.setattr(pixal3d.os, "replace", held)
+    item = types.SimpleNamespace(prop=prop, prop_id=pid, prop_dir=folder)
+    result = {"seconds": 500.0, "seed": request.body["seed"], "views": 1, "mode": "single", "textured": textured}
+    asyncio.run(adapter._complete(batch, item, request, result))
+    if not saved:
+        monkeypatch.undo()
+        request.partial.unlink()
+        assert batch.failed and "open in another program" in batch.failed[0]
+    else:
+        assert not batch.failed, batch.failed
+    return store.get_prop("P", pid)
 
 
 def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(tmp_path: Path) -> None:
@@ -107,7 +138,8 @@ def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE and mesh["unrefined"] == f"mesh/{UNREFINED}"
     assert mesh["geometry"] == "pixal3d", "the model stays the one its geometry made"
     assert mesh["refined"] == {"passes": 1, "before": {"stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"},
-                                                       "geometry": "pixal3d", "textured": True}}
+                                                       "geometry": "pixal3d", "textured": True,
+                                                       "source": store.get_prop("P", pid)["images"]["chosen"]}}
     assert mesh["stats"]["seconds"] == 500.0
     assert store.get_prop("P", pid)["retopo"]["stale"] is True, "what was made from the model is of an older one"
     # refined once more: the passes add up, the original stays the model before the first time
@@ -123,16 +155,54 @@ def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(
 
 def test_back_to_the_original(tmp_path: Path) -> None:
     store, pid, folder = a_prop(tmp_path)
-    with pytest.raises(Exception, match="nothing refined it"):
+    with pytest.raises(ProjectError, match="nothing refined it"):
         store.unrefine("P", pid, MODEL)
-    refined_once(store, pid, folder)
-    with pytest.raises(Exception) as said:
+    # refined without its texture: the model's record says so, and the original's own comes back with it
+    refined = refined_once(store, pid, folder, textured=False)["mesh"]
+    assert refined["textured"] is False and refined["refined"]["before"]["textured"] is True
+    with pytest.raises(ProjectError) as said:
         store.unrefine("P", pid, "mesh/another.glb")
-    assert MADE_AGAIN in str(said.value) or getattr(said.value, "status_code", 0) in (404, 409)
+    assert str(said.value) == MADE_AGAIN and said.value.status_code == 409
     back = store.unrefine("P", pid, MODEL)["mesh"]
     assert (folder / MODEL).read_bytes() == MADE and not (folder / "mesh" / UNREFINED).exists()
     assert back.get("refined") is None and back.get("unrefined") is None
-    assert back["stats"]["seconds"] == 200.0 and back["geometry"] == "pixal3d" and back["textured"] is True
+    assert (back["stats"]["seconds"], back["geometry"], back["textured"], back["source"]) == (
+        200.0, "pixal3d", True, store.get_prop("P", pid)["images"]["chosen"])
+
+
+def test_a_model_of_an_older_picture_is_not_refined(tmp_path: Path) -> None:
+    """Hi3D carves a model by its picture: with another picture chosen since, the model is made again first (as the
+    3D stage says of it), and no refinement calls it up to date."""
+    store, pid, folder = a_prop(tmp_path)
+    store.add_images("P", pid, [(PNG, "another.png")])
+    prop = store.get_prop("P", pid)
+    newer = next(c for c in prop["images"]["candidates"] if c != prop["mesh"]["source"])
+    prop = store.select_image("P", pid, newer)
+    with pytest.raises(StageError) as said:
+        Pixal3DAdapter()._request(prop, {"refine": 1}, folder)
+    assert str(said.value) == REFINE_OLDER_PICTURE
+
+
+def test_the_kept_original_is_the_records_never_a_file_left_behind(tmp_path: Path,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refinement whose save failed leaves the copy of the model beside it and no word of it in the record. The
+    model made again is another one: its refinement keeps THAT model, and a model made anew takes the stray file
+    away whatever the record says."""
+    store, pid, folder = a_prop(tmp_path)
+    kept = folder / "mesh" / UNREFINED
+    mesh = refined_once(store, pid, folder, saved=False, monkeypatch=monkeypatch)["mesh"]
+    assert kept.read_bytes() == MADE and mesh.get("unrefined") is None and mesh.get("refined") is None
+    again = MADE + b"-AGAIN"
+    (folder / MODEL).write_bytes(again)
+    kept.write_bytes(MADE)      # (as if the model made again had not taken it away)
+    with store._editing("P") as project:
+        next(p for p in project["props"] if p["id"] == pid)["mesh"]["stats"]["seed"] = 78
+    refined_once(store, pid, folder)
+    assert kept.read_bytes() == again, "the original of the model that was refined"
+    store.unrefine("P", pid, MODEL)
+    kept.write_bytes(MADE)
+    store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "geometry": "pixal3d", "stats": {"seed": 1}})
+    assert not kept.exists()
 
 
 def test_back_to_the_original_takes_the_refined_models_sculpting_with_it(tmp_path: Path) -> None:
@@ -200,8 +270,22 @@ def launcher() -> Any:
     return sys.modules[name]
 
 
+def test_the_launcher_and_the_hub_agree_on_a_refining_request() -> None:
+    server = launcher()
+    assert tuple(server.REFINE_PASSES) == tuple(pixal3d.REFINE_PASSES)
+    asked = types.SimpleNamespace(refine_from="C:/projects/P/props/p_1/mesh/mesh.glb", refine_passes=2)
+    assert server.refining(asked) == {"refine_passes": 2}
+    assert server.refining(types.SimpleNamespace(refine_from=None, refine_passes=1)) == {}
+    # the model to refine is held to the hub's projects folder, as the pictures are
+    root = Path("C:/projects").resolve()
+    request = server.GenerateRequest(image_path=str(root / "a.png"), out_path=str(root / "a.glb"))
+    assert server.outside_projects(request, root) is False
+    assert server.outside_projects(request.model_copy(update={"refine_from": str(root / "P" / "mesh.glb")}), root) is False
+    assert server.outside_projects(request.model_copy(update={"refine_from": "C:/elsewhere/mesh.glb"}), root) is True
+
+
 def test_the_launcher_reads_a_model_made_here_and_refuses_another(tmp_path: Path) -> None:
-    trimesh = pytest.importorskip("trimesh")
+    trimesh = pytest.importorskip("trimesh")        # (the 3D tool's own venv has it; the hub's does not)
     server = launcher()
     made = tmp_path / "made.glb"
     trimesh.Trimesh(vertices=[[0.4, -0.4, 0.0], [-0.4, 0.3, 0.2], [0.0, 0.0, -0.45], [0.2, 0.2, 0.2]],
@@ -213,7 +297,3 @@ def test_the_launcher_reads_a_model_made_here_and_refuses_another(tmp_path: Path
     trimesh.Trimesh(vertices=[[3.0, 0, 0], [0, 2.0, 0], [0, 0, 1.0]], faces=[[0, 1, 2]], process=False).export(big)
     with pytest.raises(ValueError, match="not a model made here"):
         server.mesh_to_refine(str(big))
-    payload = type("Payload", (), {"refine_from": str(made), "refine_passes": 2})()
-    assert server.refining(payload) == {"refine_passes": 2}
-    assert server.refining(type("Payload", (), {"refine_from": None, "refine_passes": 1})()) == {}
-    assert tuple(server.REFINE_PASSES) == tuple(pixal3d.REFINE_PASSES)

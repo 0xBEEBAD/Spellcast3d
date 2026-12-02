@@ -622,7 +622,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     if hi3d_download is None:       # into models/hi3d, then Hi3D's convolutions measured
         hi3d_download = model_downloads.BackgroundDownload(
             "hi3d", quality, paths.MODELS_HI3D, install=installer,
-            log_file=logs_dir / model_downloads.MODELS["hi3d"].log_name, then=model_downloads.hi3d_calibration)
+            log_file=logs_dir / model_downloads.MODELS["hi3d"].log_name,
+            then=lambda log_file: model_downloads.hi3d_measured(log_file, installer))
     hub = Hub(adapters=adapters, settings=settings, store=store or ProjectStore(),
               logs_dir=logs_dir, gpu_probe=gpu_probe, hub_port=hub_port, show_in_explorer=show_in_explorer,
               repaint=repainter, install=installer, multiview_download=multiview_download,
@@ -649,9 +650,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         hub.jobs.start()
         if hub.install is not None:     # the card is the calibration's alone while the installer measures it
             hub.install.on_tick = lambda: hub.procman.free_card_for_calibration(hub.jobs.tools_at_work())
-        if fetch_hi3d and hub.install is not None:
-            hub.hi3d_fetch = asyncio.create_task(model_downloads.hi3d_with_the_installation(
-                hub.hi3d_download, hub.install, hi3d_usable), name="hi3d-with-the-installation")
+        fetch_hi3d_after_the_installer()
         hub.exporter = exports.Exporter(hub.store, converter, hub.can_convert)
         await asyncio.to_thread(hub.store.tidy_untitled)     # empty untitled projects of earlier sessions
         await asyncio.to_thread(hub.store.clear_work_dirs)   # what the tools' jobs left in projects/*/temp/
@@ -775,6 +774,14 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         assert hub.qwen_full_download is not None
         return hub.qwen_full_download.snapshot()
 
+    def fetch_hi3d_after_the_installer() -> None:
+        """create_app's fetch_hi3d: Hi3D's download starts by itself once the installer's run is through - asked for
+        again with every run the artist starts, since one that failed may have left Pixal3D uninstalled."""
+        waiting = hub.hi3d_fetch is not None and not hub.hi3d_fetch.done()
+        if fetch_hi3d and hub.install is not None and not waiting:
+            hub.hi3d_fetch = asyncio.create_task(model_downloads.hi3d_with_the_installation(
+                hub.hi3d_download, hub.install, hi3d_usable), name="hi3d-with-the-installation")
+
     def hi3d_usable() -> bool:
         """Pixal3D is installed and can run here, and Hi3D's code is part of this Spellcast3D."""
         try:
@@ -871,6 +878,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
             raise ToolError("Spellcast3D was started without its installer. Close it and start it with "
                             f"{paths.LAUNCHER} to install what is missing.")
         hub.install.restart()
+        fetch_hi3d_after_the_installer()
         return hub.install.snapshot()
 
     @app.post("/api/install/calibrate")

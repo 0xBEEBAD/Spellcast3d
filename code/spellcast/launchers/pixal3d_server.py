@@ -1216,10 +1216,11 @@ def failure_response(exc: BaseException) -> JSONResponse:
 
 
 def outside_projects(req: GenerateRequest, projects_root: Path | None, work_dir: str | None = None) -> bool:
-    """Whether a path of the request - its pictures, its output file, its views folder, the work folder of its
-    batch - lies outside the hub's projects folder (never, when no folder was given at the start)."""
+    """Whether a path of the request - its pictures, its output file, its views folder, the model it refines, the
+    work folder of its batch - lies outside the hub's projects folder (never, when no folder was given at the start)."""
     views = req.views or []
-    paths = [req.image_path, req.out_path, *(v.image_path for v in views), *filter(None, [req.views_dir, work_dir])]
+    paths = [req.image_path, req.out_path, *(v.image_path for v in views),
+             *filter(None, [req.views_dir, req.refine_from, work_dir])]
     return projects_root is not None and not all(Path(p).resolve().is_relative_to(projects_root) for p in paths)
 
 

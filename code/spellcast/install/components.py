@@ -1133,8 +1133,8 @@ class Pixal3D(Component):
     title = "Pixal3D"
     about = ("Image to 3D model (needs a GTX 1060 or newer; fastest on RTX 30xx and newer). Downloads about 33 GB, of "
              "which about 27 GB are AI models (not those already in the models folder), and uses about 55 GB of disk "
-             "(14 GB of it faster-loading copies of four of the models). This can take an hour or more. Hi3D, the "
-             "optional finer shape, is a separate 11.4 GB download the 3D stage offers.")
+             "(14 GB of it faster-loading copies of four of the models). This can take an hour or more. Hi3D's AI "
+             "models, which refine 3D models, are 11.4 GB more: their download follows by itself.")
     # The faster-loading copies are in what a fresh install needs, but not in models_gb: they are no download, and
     # an update of an install without them needs no room for them (where there is none, they are not made).
     size_gb = 40.0 + models.PIXAL3D_COPIES_BYTES / 1e9 + HI3D_PACKAGES_GB

@@ -20,11 +20,11 @@ import { attempt, confirmDialog, toast } from '../ui.js';
 import { ring } from '../shell/anim.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine, gateOpen,
-  jobState, stageJob, statsBlock, thumbUrl, toolGate,
+  jobState, liveDeps, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import { hi3dDownloadNote, hi3dHere, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
-import { tileable } from './rules.js';
+import { meshFresh, tileable } from './rules.js';
 import { createSculptBar } from './sculptbar.js';
 
 export const PASSES = [1, 2];       // the hub's adapters/pixal3d.py REFINE_PASSES
@@ -34,17 +34,22 @@ const ABOUT = 'Hi3D goes over a 3D model once more by its picture: cleaner surfa
 const PASSES_HINT = 'One pass works at Hi3D’s finest grid and keeps the shape. Two passes start a grid coarser: '
   + 'slower, and they may reshape small parts. The texture is made once, after the last pass.';
 const TICK = 'Tick the box beside a prop on the left to choose it, then press “3D-Refine the chosen”.';
+const NO_TEXTURE = 'This model has no texture, and a refinement gives it none: its shape alone is refined.';
 // Over a prop that has its 3D model while models are being refined: the card is the job's (as in 3D).
 const HELD = 'Its 3D model shows once all are made';
 
 /** The passes a refinement runs, as picked last in this project. */
 export const passesOf = () => (PASSES.includes(store.project?.ui?.refine_passes) ? store.project.ui.refine_passes : 1);
 
-/** Why this prop's 3D model cannot be refined ('' when it can): none yet, a tileable texture, or an imported model. */
+/**
+ * Why this prop's 3D model cannot be refined ('' when it can): none yet, a tileable texture, an imported model, or
+ * one made from another picture than the prop has now (Hi3D carves a model by its picture: 3D makes it again first).
+ */
 export function cannotRefine(prop) {
   if (tileable(prop)) return 'A tileable texture: it has no 3D model';
   if (!prop.mesh?.glb) return 'No 3D model yet: it is made in 3D first';
   if (prop.mesh.imported) return 'Your own 3D model: one is refined by the picture it was made from';
+  if (!meshFresh(prop, liveDeps())) return 'Made from an older picture: make it again in 3D first';
   return '';
 }
 
@@ -177,9 +182,15 @@ function buildProp(prop) {
 
   let shown = null;
   let framed = false;         // after the first model, the switch keeps the camera: the artist compares up close
+  let passesShown = null;     // the refinement the switch last stood for
   function renderMedia(p) {
     const made = p.mesh || {};
     const refined = !!made.refined && !!made.unrefined;
+    const passes = refined ? made.refined.passes : 0;
+    if (passes !== passesShown) {       // refined (once more), or back to its original: the prop's model shows
+      passesShown = passes;
+      side = 'refined';
+    }
     const original = refined && side === 'original';
     const [, mine] = sides.buttons;
     sides.hidden = !made.glb || (!refined && !!cannotRefine(p));      // (an imported model: nothing to compare)
@@ -273,8 +284,9 @@ function buildProp(prop) {
       gate.sync();
       busy.sync(p, made.glb ? HELD : '');
       go.sync();
-      why.hidden = !cannot;
-      why.textContent = cannot ? `${cannot}.` : '';
+      const plain = !cannot && made.textured === false;
+      why.hidden = !cannot && !plain;
+      why.textContent = cannot ? `${cannot}.` : plain ? NO_TEXTURE : '';
       hi3d.sync(unsupported() ? null : hi3dNote(store.status, 'Models cannot be refined without it.'));
       passes.set(passesOf());
       one.hidden = unsupported();

@@ -280,6 +280,11 @@ test('the credit stays while the model shown was made with Hi3D, whatever the pr
   view = mount(prop('pixal3d', 'pixal3d'));
   assert.equal(view.chip.hidden, true, 'made with Pixal3D, set to Pixal3D');
   MESH.unmount();
+  const refined = prop('pixal3d', 'pixal3d');
+  refined.mesh.refined = { passes: 1 };
+  view = mount(refined);
+  assert.equal(view.chip.hidden, false, 'made with Pixal3D and refined by Hi3D');
+  MESH.unmount();
   view = mount(prop(undefined));
   assert.ok(view.seg.children[1].classList.contains('on') && view.chip.hidden, 'a prop of before the choice: Pixal3D');
   MESH.unmount();

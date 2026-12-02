@@ -228,6 +228,10 @@ test('which models can be refined, what a tile says, and the box beside it', asy
   await mount(props);
   assert.deepEqual(props.map(cannotRefine), ['', '', 'No 3D model yet: it is made in 3D first',
     'Your own 3D model: one is refined by the picture it was made from', 'A tileable texture: it has no 3D model']);
+  // A model of another picture than the prop has now is made again first: no box, no refinement.
+  const older = prop(1, { chosen: true, images: { chosen: 'images/0002.png', candidates: ['images/0001.png', 'images/0002.png'] } });
+  assert.equal(cannotRefine(older), 'Made from an older picture: make it again in 3D first');
+  assert.deepEqual([REFINE.tileCheck(older), refineBatch([older])], [null, []]);
   assert.deepEqual(props.slice(0, 4).map((p) => REFINE.status(p)), [
     { state: 'idle', message: 'Not chosen: stays as it was made' }, { state: 'done', message: 'Refined (2 passes)' },
     { state: 'unreachable', message: 'No 3D model yet: it is made in 3D first' },
@@ -268,10 +272,12 @@ test('"3D-Refine the chosen" asks the 3D stage for a job of the ticked props wit
   v.go.click();
   await settle();
   assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1', 'p_2'], params: { refine: 2 } });
-  // Their models are being made: the button waits, nothing leads on, and they are not asked for again.
+  // Their models are being made: the buttons wait, nothing leads on, and they are not asked for again.
   store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'running', prop_ids: ['p_1', 'p_2'], progress: { done: 0, total: 2, fraction: 0.1 } })];
   await v.update();
   assert.deepEqual(refineBatch(store.project.props).map((p) => p.id), []);
+  assert.deepEqual(v.host.byClass('ms-go').map((b) => [b.textContent, b.disabled]), [['Refining…', true], ['Without textures', true]]);
+  assert.deepEqual([v.side('Refining…').disabled, v.side('Back to the original')?.hidden ?? true], [true, true]);
   assert.deepEqual(REFINE.ctaEnabled(), { enabled: false, blocked: true, hint: 'The 3D models are being made. Wait until they are done.' });
   assert.equal(viewer.shown.length > 0 && v.host.byClass('sv-viewer-msg')[0].hidden, false, 'no model shows while models are made');
   store.jobs = [];
@@ -285,6 +291,12 @@ test('"3D-Refine the chosen" asks the 3D stage for a job of the ticked props wit
   press('Refine them again');
   await settle();
   assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: 1 } });
+  // While the refined model is refined once more, there is no going back to its original.
+  assert.equal(again.side('Back to the original').hidden, false);
+  store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'running', prop_ids: ['p_1'], progress: { done: 0, total: 1, fraction: 0.1 } })];
+  await again.update();
+  assert.deepEqual([again.side('Back to the original').hidden, again.side('Refining…').disabled], [true, true]);
+  store.jobs = [];
   // "Without textures", beside it: the same props' shapes alone (the job's own choice, as in 3D).
   const plainly = await mount([prop(1, { chosen: true })]);
   const [, plain] = plainly.host.byClass('ms-go');
@@ -340,6 +352,28 @@ test('"Original | Refined": the refined model shows first, the kept original a c
   assert.equal(plain.chip(), 'Not chosen: stays as it was made');
   assert.equal(plain.side('Back to the original').hidden, true);
   assert.equal(plain.side('Refine this model').disabled, false);
+  // A click on "Original" there changes nothing - and the refinement that follows shows itself, not the kept original.
+  plain.original.click();
+  await settle();
+  store.project.props[0] = prop(1, { refined: 1 });
+  store.bust['mesh:p_1'] = 12345;         // (a finished job's: the file is another one)
+  await plain.update();
+  assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'));
+  assert.deepEqual([plain.original, plain.refined].map((b) => b.classList.contains('on')), [false, true]);
+  assert.equal(plain.brushes(), true);
+  // ... as one more refinement does while the artist looks at the original.
+  plain.original.click();
+  await settle();
+  assert.ok(viewer.shown.at(-1).includes(ORIGINAL));
+  store.project.props[0] = prop(1, { refined: 2 });
+  store.bust['mesh:p_1'] = 12346;
+  await plain.update();
+  assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'));
+  // A model without its texture says that it stays so.
+  const bare = await mount([prop(1, { mesh: { textured: false } })]);
+  const said = (view) => view.host.byClass('hint').filter((e) => !e.hidden).map((e) => e.textContent);
+  assert.ok(said(bare).includes('This model has no texture, and a refinement gives it none: its shape alone is refined.'));
+  assert.equal(said(plain).some((words) => /no texture/.test(words)), false);
   // An imported model cannot be refined: nothing to compare, no switch.
   const own = await mount([prop(1, { mesh: { imported: { materials: [] } } })]);
   assert.equal(own.original.parentNode.hidden, true);

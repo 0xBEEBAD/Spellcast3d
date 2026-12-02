@@ -18,10 +18,10 @@ Three of them (install/models.py OPTIONAL_MODELS; MODELS here says how the hub n
   and make the 3D stage's second Shape, into models\\hi3d, its progress in /api/status "hi3d". They are part of the
   installation, yet no part of Pixal3D's install - nobody waits for them before the first 3D model: the hub starts
   their download once the installer is through (hi3d_with_the_installation), and the page starts it again where it
-  stopped (POST /api/hi3d/download). Once the files are there, the download runs Pixal3D's calibration for Hi3D's
-  convolutions alone
-  (hi3d_calibration: `pixal3d.calibrate --only spconv`, a few minutes with the card quiet; "finishing" in the status
-  meanwhile), the step the installer leaves out while Hi3D's models are not here.
+  stopped (POST /api/hi3d/download). Once the files are there, Hi3D's convolutions are measured for this PC's card,
+  "finishing" in the status meanwhile: the step the installer leaves out while Hi3D's models are not here, so the
+  installer is run once more for it (hi3d_measured; a hub without one runs `pixal3d.calibrate --only spconv` itself:
+  hi3d_calibration).
 A denoiser of a bigger size than the configured one, already in the model's folder, counts as the model (install/models.py
 size_on_disk): nothing of it is downloaded then but what is missing besides (FLUX.3's VAE, say).
 
@@ -341,6 +341,27 @@ async def hi3d_with_the_installation(download: BackgroundDownload, install: Back
         download.error = str(e)
         log.warning("Hi3D's AI models were not fetched with the installation: %s", e)
 
+
+async def hi3d_measured(log_file: Path, install: BackgroundInstall | None = None, poll: float = WAIT_POLL) -> None:
+    """Once Hi3D's AI models are there, its convolutions are measured for this PC's card. Where the hub has an
+    installer, that one does it, run once more: it finds the step due (install/components.py
+    pixal3d_calibration_work) and measures as it measures everything - the hub's tools off the card, its GPU jobs
+    waiting (procman.calibrating), the step in the page's install card. A hub without one runs the step itself
+    (hi3d_calibration), beside whatever is on the card."""
+    if install is None:
+        await hi3d_calibration(log_file)
+        return
+
+    async def through() -> None:
+        while not install.finished():
+            await asyncio.sleep(poll)
+
+    await through()         # (still at its own work, where the download was asked for early)
+    try:
+        install.restart()
+    except ToolError:       # another run began meanwhile: it sees the models as well
+        pass
+    await through()
 
 
 HI3D_CALIBRATION_HINT = "The details are in code/logs/hi3d-download.log."

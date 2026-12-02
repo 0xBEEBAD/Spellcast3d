@@ -45,8 +45,8 @@ import httpx
 
 from .. import gpu, paths
 from ..install import models
-from ..projects import (GEOMETRIES, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views, mesh_geometry,
-                        mesh_source, tileable_prop)
+from ..projects import (GEOMETRIES, REFINED_BEFORE, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views,
+                        mesh_fresh, mesh_geometry, mesh_source, tileable_prop)
 from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, BatchItem, LaunchSpec, StageError,
                    ToolAdapter, ToolNeedsRestart)
 
@@ -96,6 +96,10 @@ CLOSE_GPU_PROGRAMS = "Close other programs that use the graphics card"
 REFINE_PASSES = (1, 2)
 REFINE_RESOLUTION = 1536
 REFINE_NO_MODEL = "This prop has no 3D model to refine yet: make it in 3D first."
+REFINE_OLDER_PICTURE = ("This prop's 3D model was made from another picture than the prop has now. Make it again in 3D "
+                        "first, then refine it.")
+REFINE_NEEDS_HI3D = ("Hi3D’s AI models are not on this PC yet, so this 3D model could not be refined. Refine it once "
+                     "their download is through (3D-Refine shows how far it is).")
 REFINE_IMPORTED = ("This 3D model is your own imported one. A model is refined by the picture it was made from, which "
                    "an imported model has not.")
 NO_GLB = ("Pixal3D reported success but no GLB file appeared. Check the Pixal3D log (Settings > Debugging) and "
@@ -307,6 +311,8 @@ class Pixal3DAdapter(ToolAdapter):
         model = prop_dir / str(made.get("glb") or "missing")
         if not made.get("glb") or not model.is_file():
             raise StageError(REFINE_NO_MODEL)
+        if not mesh_fresh(prop):        # (Hi3D would carve one picture's shape by another)
+            raise StageError(REFINE_OLDER_PICTURE)
         seed = (made.get("stats") or {}).get("seed")
         textured = made.get("textured") is not False and params.get("textured") is not False
         return {"geometry": "hi3d", "resolution": REFINE_RESOLUTION, "textured": textured,
@@ -337,7 +343,7 @@ class Pixal3DAdapter(ToolAdapter):
             # before the first time (projects.ProjectStore.unrefine gives that back with the model kept beside it).
             was = prop.get("mesh") or {}
             earlier = was.get("refined") if isinstance(was.get("refined"), dict) else {}
-            before = earlier.get("before") or {key: was.get(key) for key in ("stats", "geometry", "textured")}
+            before = earlier.get("before") or {key: was.get(key) for key in REFINED_BEFORE}
             patch.update(geometry=was.get("geometry"), unrefined=f"mesh/{UNREFINED}",
                          refined={"passes": int(earlier.get("passes") or 0) + request.body["refine_passes"],
                                   "before": before})
@@ -533,8 +539,10 @@ class Pixal3DAdapter(ToolAdapter):
                     return
                 raise StageError(NO_GLB)
             try:
-                if request.body.get("refine_from") and not (request.out.with_name(UNREFINED)).is_file():
-                    shutil.copy2(request.out, request.out.with_name(UNREFINED))     # the model as it was, kept once
+                # The model as it was is kept once: a model the record calls refined has its original beside it
+                # (a file of that name without the record's word is an older model's, left by a save that failed).
+                if request.body.get("refine_from") and not (item.prop.get("mesh") or {}).get("unrefined"):
+                    shutil.copy2(request.out, request.out.with_name(UNREFINED))
                 os.replace(request.partial, request.out)
             except OSError:
                 raise StageError(f"Could not save mesh/{request.out.name}: it may be open in another program. "
@@ -564,12 +572,13 @@ def _failure(error: Any, request: _Request) -> str:
     the hub's own (see MV_MISSING), and for "missing_file" of a prop set to Hi3D while Hi3D's networks are not here
     (HI3D_MISSING); for every other kind Pixal3D's."""
     error = error if isinstance(error, dict) else {}
-    if error.get("kind") == "oom":
-        return _oom_message(request.body["resolution"])
+    refining = bool(request.body.get("refine_from"))
+    if error.get("kind") == "oom":      # (a refinement has one quality: none lower to offer)
+        return _oom_message(1024 if refining else request.body["resolution"])
     if error.get("kind") == "mv_missing":
         return MV_MISSING
     if error.get("kind") == "missing_file" and request.body.get("geometry") == "hi3d" and not models.hi3d_on_disk():
-        return HI3D_MISSING if paths.hi3d_code_here() else HI3D_NOT_HERE
+        return HI3D_NOT_HERE if not paths.hi3d_code_here() else REFINE_NEEDS_HI3D if refining else HI3D_MISSING
     detail = error.get("detail")
     if isinstance(detail, str) and detail:
         return detail

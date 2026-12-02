@@ -313,6 +313,7 @@ UNSCULPTED = "unsculpted.glb"
 # A model that Hi3D refined (a 3D job with the parameter "refine") replaces the prop's; the model as it was before the
 # first refinement is kept beside it (mesh.unrefined), for "Back to the original" (ProjectStore.unrefine).
 UNREFINED = "unrefined.glb"
+REFINED_BEFORE = ("stats", "geometry", "textured", "source")    # what mesh.refined.before keeps of that model's record
 MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of the old one was not saved."
 MODEL_IN_USE = "The 3D model's file is held by another program just now. The shape is saved once it is free."
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
@@ -2003,8 +2004,8 @@ class ProjectStore:
                     _unlink_quietly(self.prop_dir(project, prop_id) / PurePosixPath(patch["glb"] or "x").parent / UNSCULPTED)
                 if not patch.get("refined"):            # a model made anew: nothing of an earlier refinement is its
                     block.pop("refined", None)
-                    if block.pop("unrefined", None):
-                        _unlink_quietly(self.prop_dir(project, prop_id) / "mesh" / UNREFINED)
+                    block.pop("unrefined", None)
+                    _unlink_quietly(self.prop_dir(project, prop_id) / "mesh" / UNREFINED)
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D
@@ -2359,9 +2360,7 @@ class ProjectStore:
             self._write_model(model, original.read_bytes())
             before = (block.pop("refined", None) or {}).get("before") or {}
             block.pop("unrefined", None)
-            for key in ("stats", "geometry", "textured"):
-                if key in before:
-                    block[key] = before[key]
+            block.update({key: before[key] for key in REFINED_BEFORE if key in before})
             _shape_changed(prop, sculpted=False)
             out = copy.deepcopy(prop)
         _unlink_quietly(original)

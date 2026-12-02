@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from spellcast import model_downloads, paths
+from spellcast import installer_bg, model_downloads, paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.install import components, models
@@ -279,6 +279,14 @@ def test_the_hub_fetches_hi3d_after_the_installer_only_where_it_was_started_to(
         time.sleep(0.3)
         assert started == ["hi3d"], "the hub that was not started to fetch it starts no download"
         assert hi3d(chosen)["waiting"] is False
+        # the installer run again by the artist (a part had failed): once it is through, Hi3D is asked for again
+        assert chosen.post("/api/install/start").status_code == 200 and plain.post("/api/install/start").status_code == 200
+        deadline = time.monotonic() + 20
+        while started != ["hi3d", "hi3d"] or plain.get("/api/status").json()["install"]["running"]:
+            assert time.monotonic() < deadline, started
+            time.sleep(0.05)
+        time.sleep(0.3)
+        assert started == ["hi3d", "hi3d"]
 
 
 FAKE_HI3D_DOWNLOAD = r'''
@@ -385,6 +393,58 @@ def test_hi3ds_models_are_fetched_once_the_installer_is_through(tmp_path: Path) 
     never_ran = BackgroundInstall([sys.executable, "-c", "pass"], progress_file=tmp_path / "progress.json",
                                   lock_file=tmp_path / ".install.lock")
     assert never_ran.finished() and never_ran.settled()
+
+
+def test_hi3ds_convolutions_are_measured_by_the_installer_run_once_more(tmp_path: Path,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    """hi3d_measured: with an installer the step is the installer's - run again once it is through with its own work,
+    and waited for - so the card is freed and the GPU jobs wait as for every measurement; without one, the step runs
+    here (hi3d_calibration)."""
+    class Install:
+        def __init__(self) -> None:
+            self.busy, self.runs = True, 0
+
+        def finished(self) -> bool:
+            return not self.busy
+
+        def restart(self) -> None:
+            assert not self.busy, "never while a run is under way"
+            self.runs, self.busy = self.runs + 1, True
+
+    alone: list[Path] = []
+
+    async def calibration(log_file: Path) -> None:
+        alone.append(log_file)
+
+    monkeypatch.setattr(model_downloads, "hi3d_calibration", calibration)
+
+    async def main() -> None:
+        install = Install()
+        measured = asyncio.create_task(model_downloads.hi3d_measured(tmp_path / "log", install, 0.01))
+        await asyncio.sleep(0.05)
+        assert install.runs == 0 and not measured.done(), "the installer is still at its own work"
+        install.busy = False
+        await _until(lambda: install.runs == 1, what="the installer's run for the measurement")
+        await asyncio.sleep(0.05)
+        assert not measured.done(), "the measurement is under way"
+        install.busy = False
+        await asyncio.wait_for(measured, 5)
+        assert install.runs == 1 and alone == []
+        await model_downloads.hi3d_measured(tmp_path / "log")
+        assert alone == [tmp_path / "log"]
+
+    asyncio.run(main())
+    waiting = BackgroundInstall([sys.executable, "-c", "pass"], progress_file=tmp_path / "progress.json",
+                                lock_file=tmp_path / ".install.lock")
+
+    async def another_installer_holds_the_lock() -> None:
+        monkeypatch.setattr(installer_bg, "lock_held", lambda lock_file: True)
+        waiting.start()
+        await asyncio.sleep(0.05)
+        assert not waiting.finished(), "waiting for another installer is not being through"
+        await waiting.close()
+
+    asyncio.run(another_installer_holds_the_lock())
 
 
 def test_hi3ds_calibration_step_runs_pixal3ds_calibration_for_spconv_alone(tmp_path: Path,
@@ -550,7 +610,7 @@ def test_hi3ds_models_are_no_part_of_pixal3ds_install(hi3d_small: dict[str, byte
     assert "Hi3D" not in pixal.missing_files() and components.hi3d_work() is None
     assert pixal.models_gb == pytest.approx(components.PIXAL3D_MODELS_BYTES / 1e9)
     assert pixal.size_gb == pytest.approx(40.0 + models.PIXAL3D_COPIES_BYTES / 1e9 + components.HI3D_PACKAGES_GB)
-    assert "separate 11.4 GB download" in pixal.about and "33 GB" in pixal.about
+    assert "11.4 GB more: their download follows by itself" in pixal.about and "33 GB" in pixal.about
     monkeypatch.setattr(models, "download_file", lambda *a: pytest.fail("downloaded"))
     _install_quietly(monkeypatch)
     ctx = _RecordingCtx()
