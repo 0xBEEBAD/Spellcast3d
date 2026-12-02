@@ -138,8 +138,11 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         # texture is Pixal3D's either way. A new prop takes its project's Shape, the one picked last in it (the
         # project's "geometry", Pixal3D until one is: ProjectStore._geometry); a prop saved before there was a choice
         # keeps "pixal3d".
+        # refine_chosen: the artist ticked the prop in 3D-Refine - "3D-Refine the chosen" refines its model. Never
+        # inherited by a new prop (_new_prop). (Not "refine": that is the 3D job's parameter, and a job reads the
+        # prop's settings under its own.)
         "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": TEXTURE_SIZE,
-                     "geometry": "pixal3d"},
+                     "geometry": "pixal3d", "refine_chosen": False},
         # imported: {"materials", "warnings", "skipped", "overrides"} when the mesh is the artist's own model.
         # geometry: the one that made the mesh (None: imported, or none yet). textured: False for a model made
         # without its texture (the 3D stage's second button; a job's "textured": false): the shape with its UVs
@@ -569,11 +572,13 @@ def mesh_geometry(settings: Any) -> str:
 
 
 def check_mesh_settings(changes: dict[str, Any]) -> dict[str, Any]:
-    """Mesh settings a page sends (PATCH), checked -> a copy. Only the geometry is checked here; the 3D generator
-    checks the numbers when it runs. ProjectError (400) in the artist's words."""
+    """Mesh settings a page sends (PATCH), checked -> a copy. Only the geometry and 3D-Refine's tick are checked
+    here; the 3D generator checks the numbers when it runs. ProjectError (400) in the artist's words."""
     out = dict(changes)
     if "geometry" in out and out["geometry"] not in GEOMETRIES:
         raise ProjectError("The shape must be made by Hi3D or Pixal3D. Reload the page and pick it again.")
+    if "refine_chosen" in out and not isinstance(out["refine_chosen"], bool):
+        raise ProjectError("A prop is either chosen for 3D-Refine or not. Reload the page and click it again.")
     return out
 
 
@@ -705,6 +710,7 @@ def _normalize_mesh(block: dict[str, Any], saved: dict[str, Any], says_geometry:
     the file has them) keep Pixal3D's (mesh_geometry), and a model whose block did not say which made it
     (`says_geometry` false: made before there was a choice) was Pixal3D's."""
     block["settings"]["geometry"] = mesh_geometry(saved)
+    block["settings"]["refine_chosen"] = saved.get("refine_chosen") is True
     block["textured"] = block.get("textured") is not False
     if not says_geometry:
         block["geometry"] = FIRST_GEOMETRY if block.get("glb") and not block.get("imported") else None
@@ -1251,6 +1257,7 @@ def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry
         prop[stage] = {"settings": settings, **copy.deepcopy(_STAGE_OUTPUTS[stage])}
     prop["images"]["settings"]["prompt"] = ""
     prop["images"]["settings"]["tileable"] = False
+    prop["mesh"]["settings"]["refine_chosen"] = False
     prop["omnitexture"]["settings"]["chosen"] = False
     prop["omnitexture"]["settings"].pop("examples", None)       # (the pictures given for the prop before it)
     prop["retopo"]["settings"]["method"] = retopo
@@ -2358,6 +2365,7 @@ class ProjectStore:
             _shape_changed(prop, sculpted=False)
             out = copy.deepcopy(prop)
         _unlink_quietly(original)
+        _unlink_quietly(model.with_name(UNSCULPTED))        # (the refined model as the brushes found it)
         return out
 
     @staticmethod

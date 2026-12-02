@@ -102,7 +102,8 @@ test('a tile marks the status of its prop in the stage on screen; the check neve
 
 test('the two big buttons are the way between the stages: the call to action goes down one, "↑" back up one', () => {
   assert.equal(nextStage('images'), 'mesh');
-  assert.equal(nextStage('mesh'), 'omnitexture', 'the 3D stage goes on to Omni-Texture (optional) before Retopo');
+  assert.equal(nextStage('mesh'), 'refine', 'the 3D stage goes on to 3D-Refine, then Omni-Texture (both optional), before Retopo');
+  assert.equal(nextStage('refine'), 'omnitexture');
   assert.equal(nextStage('omnitexture'), 'retopo');
   assert.equal(nextStage('retopo'), 'projection');
   assert.equal(nextStage('projection'), 'rig', '"Export all" goes down to the last stage');
@@ -111,13 +112,11 @@ test('the two big buttons are the way between the stages: the call to action goe
   assert.equal(prevStage('mesh'), 'images');
   assert.equal(prevStage('retopo'), 'omnitexture');
   assert.equal(prevStage('rig'), 'projection');
-  // every stage is reached going down from the first, and left going up from the last - but 3D-Refine, which is
-  // passed over until the artist takes it in (stages.js skippedStages)
+  // every stage is reached going down from the first, and left going up from the last, until the artist skips one
   const walk = (from, step) => { const seen = []; for (let s = from; s; s = step(s)) seen.push(s); return seen; };
-  assert.deepEqual(walk('images', nextStage), STAGES.filter((s) => s !== 'refine'));
-  assert.deepEqual(walk('rig', prevStage), STAGES.filter((s) => s !== 'refine').reverse());
-  assert.deepEqual(walk('images', (s) => nextStage(s, [])), STAGES);
-  assert.deepEqual(walk('rig', (s) => prevStage(s, [])), [...STAGES].reverse());
+  assert.deepEqual(walk('images', nextStage), STAGES);
+  assert.deepEqual(walk('rig', prevStage), [...STAGES].reverse());
+  assert.deepEqual(walk('images', (s) => nextStage(s, ['refine'])), STAGES.filter((s) => s !== 'refine'));
   assert.deepEqual(Object.values(STAGE_INFO).map((s) => s.title), ['Images', '3D', '3D-Refine', 'Omni-Texture', 'Retopo',
     'Projection', 'Export']);
 });

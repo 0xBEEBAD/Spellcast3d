@@ -30,13 +30,10 @@ export const STAGE_INFO = {
 // The stages an artist may skip (the header's "Skip"; the hub's paths.SKIPPABLE_STAGES): the buttons that lead from
 // stage to stage pass over a skipped one. It is still there: a click on it in the header goes to it.
 export const SKIPPABLE = ['refine', 'omnitexture', 'retopo', 'projection'];
-// Skipped until the hub's settings are read, as in a new installation (defaults.json): 3D-Refine, which needs Hi3D's
-// models - a download of its own -, is taken in on purpose.
-const SKIPPED_AT_FIRST = ['refine'];
 
 /** The stages skipped now (the setting "skip_stages": the artist's way of working, in every project). */
 export const skippedStages = () => {
-  const skipped = store.settings?.skip_stages || SKIPPED_AT_FIRST;
+  const skipped = store.settings?.skip_stages || [];
   return SKIPPABLE.filter((stage) => skipped.includes(stage));
 };
 

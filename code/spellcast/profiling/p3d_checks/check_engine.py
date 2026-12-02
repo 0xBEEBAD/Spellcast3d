@@ -835,9 +835,11 @@ class FakeHooks:
             images.append(image if req.multi else image.convert("RGB"))
             if view == 0:
                 cutout = image
+        mesh = given_mesh(req) if getattr(req, "refine_passes", 0) else None
         if getattr(req, "geometry", "pixal3d") == "hi3d" and not req.multi:
-            return Prepared(images, {}, cutout=cutout)
-        return Prepared(images, {"azimuths": [0, 90, 180, 270][:spec["views"]]} if req.multi else {})
+            return Prepared(images, {}, cutout=cutout, mesh=mesh)
+        return Prepared(images, {"azimuths": [0, 90, 180, 270][:spec["views"]]} if req.multi else {}, cutout=cutout,
+                        mesh=mesh)
 
     def camera(self, req: Any, image: Any, moge: Any) -> dict:
         self.world.tap("camera", prop=req.id)
@@ -1038,6 +1040,14 @@ REQUESTS = {
     "M": dict(seed=88, resolution=1024, multi=True, geometry="hi3d", payload={"color": (90, 60, 180), "views": 3}),
 }
 _alone: dict[str, dict] = {}
+
+
+def given_mesh(req: Any) -> tuple:
+    """The model a refining request is given: a few triangles inside the cube, the request's own (its seed)."""
+    import numpy as np
+
+    points = np.random.default_rng(int(req.seed)).uniform(-0.45, 0.45, size=(36, 3)).astype(np.float32)
+    return points, np.arange(36, dtype=np.int32).reshape(-1, 3)
 
 
 def request(name: str, **changes: Any) -> Any:
@@ -3498,6 +3508,10 @@ def a_prop_asked_for_without_its_texture_gets_the_shape_alone() -> None:
         loaded = {name for _, name, *_ in world.entries("load")}
         assert not {name for name in loaded if name.startswith("tex_flow") or name == "tex_dec"}, loaded
         assert world.checkpoints() == [], "nothing to resume a prop without its texture from"
+        if build:       # Hi3D's mesh is the shape: its shape latent, dual grid and conditioning were the texture's
+            assert not [part for part, _ in started if part in ("hi3d_encode", "cond_hr")], started
+            assert not loaded & {"shape_enc", "naf"}, loaded
+            assert not {"coords_hr", "shape_slat", "hi3d_subs"} & {key for name in names for key in world.puts[name]}
         for name in names:
             mesh, _ = world.finished[name]
             assert mesh.coords is None and mesh.attrs is None, name
@@ -3516,6 +3530,32 @@ def a_prop_asked_for_without_its_texture_gets_the_shape_alone() -> None:
         assert world.finished[first][0].attrs is None
         signature = hi3d_signature(world, second) if build else world.signature(second)
         assert differing(signature, whole(second)) == [], second
+
+
+@test
+def a_refining_request_runs_hi3ds_last_passes_on_the_mesh_it_was_given() -> None:
+    """PropRequest.refine_passes: no sparse structure is sampled, the hook's mesh is voxelized on the grid of the first
+    pass that runs, and that many of Hi3D's last passes follow; the texture and the finish are as for any Hi3D prop.
+    Without its texture the prop ends with its mesh. Beside it in one batch another prop is made as alone."""
+    from pixal3d.staged import hi3d
+
+    for passes, textured in ((1, True), (2, True), (1, False)):
+        world = World()
+        sampled: list[tuple] = []
+        world.taps["hi3d_sample"] = [lambda index, total, tokens, **_: sampled.append((index, total, tokens))]
+        asked = request("H", refine_passes=passes, textured=textured)
+        world.run([asked, request("A")], hi3d=True)
+        assert world.states() == {"H": "done", "A": "done"}, world.results
+        own = [part for part, prop in world.starts() if prop == "H"]
+        last = [part for index in range(3 - passes, 3) for part in (hi3d.SAMPLE_PARTS[index], hi3d.DECODE_PARTS[index])]
+        after = ["hi3d_encode", "cond_hr", "tex", "finish"] if textured else ["finish"]
+        assert own == ["cutout", "camera", "features", "hi3d_cond", *last, *after], (passes, textured, own)
+        first, _ = hi3d.voxelize(*given_mesh(asked), hi3d.STRUCTURES[3 - passes], 0, "cpu")
+        assert sampled[0] == (3 - passes, 3, first.shape[0]), "the given mesh on the first running pass's grid"
+        assert [index for index, _, _ in sampled] == list(range(3 - passes, 3)), sampled
+        mesh, _ = world.finished["H"]
+        assert float(mesh.vertices.abs().max()) <= 0.5 and (mesh.attrs is not None) == textured
+        expect_alone(world, "A")
 
 
 @test

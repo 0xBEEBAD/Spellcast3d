@@ -11,18 +11,17 @@
 // workbench) brings the artist's own 3D model in as a new prop. Several views need Pixal3D's multi-view
 // models, a one-time download the panel offers. The settings start with the prop's Shape: Pixal3D's own or Hi3D (a
 // new prop takes its project's, the Shape picked last in it, Pixal3D at first; Hi3D only where its code is), with
-// "Powered by Hi3D 1.0" (a link to its site: Hi3D's licence asks for it) while Hi3D is picked or made the model
-// shown. Hi3D's AI models are a one-time download of their own (/api/status "hi3d"): picking Hi3D while they are
-// not on this PC asks first (agreeToHi3d: the download, slower, the front picture alone, the project's Shape from
-// then on), then starts it; the note under Shape follows the download, or offers it to a prop set to Hi3D already.
+// "Powered by Hi3D 1.0" (a link to its site: Hi3D's licence asks for it) while Hi3D is picked, or made or refined
+// the model shown. Hi3D's AI models come with the installation (hi3d.js): picking Hi3D while they are not on this PC
+// asks first (agreeToHi3d), and the note under Shape follows their download for a prop set to Hi3D.
 // Under More: "Faster 3D generation" (faster.js), the hub's, on RTX 30xx and newer only.
 
 import { formatBytes, formatCount, h, plural } from '../dom.js';
 import { icon } from '../icons.js';
 import { boxesOf, getProp, jobFor, projectId, store } from '../store.js';
-import { downloadHi3d, downloadMultiview, queueSettings, startJob } from '../actions.js';
+import { downloadMultiview, queueSettings, startJob } from '../actions.js';
 import { progressBar, rowField, segmented, seedInput, sliderField, spinner } from '../controls.js';
-import { ShellRefusal, attempt, confirmDialog, modal, toast } from '../ui.js';
+import { ShellRefusal, attempt, confirmDialog, toast } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox,
   gateLine, gateOpen, jobState, liveDeps, stageJob, thumbUrl, toolGate,
@@ -32,6 +31,7 @@ import {
   planCount, planSummary, smallViewsHint, tileable,
 } from './rules.js';
 import { fasterSwitch } from './faster.js';
+import { agreeToHi3d, hi3dDownloadNote, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { createSculptBar } from './sculptbar.js';
 import { DEFAULT_VIEW, exportButtons, modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
@@ -71,70 +71,9 @@ export const SHAPES = [
   { value: 'hi3d', label: 'Hi3D', title: 'Hi3D: finer carved detail, slower; from the front picture alone.' },
   { value: 'pixal3d', label: 'Pixal3D', title: 'Pixal3D: faster, follows the picture closely.' },
 ];
-// Hi3D's licence (section 7) asks for these words, linked to its site, in the interface of a product that uses it.
-export const POWERED_BY_HI3D = 'Powered by Hi3D 1.0';
-export const HI3D_SITE = 'http://hi3d.ai/';
-const HI3D_BYTES = 11_364_913_260;     // its AI models (install/models.py HI3D_BYTES), until the hub says
-const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
 
-/**
- * What the Shape note says while the prop is set to Hi3D and its AI models are not on this PC (/api/status "hi3d"),
- * or null: {text, button (its words, or null: none), failed, fraction (the download's, or null)}. The download is the
- * page's own (downloadHi3d; agreeToHi3d starts it when Hi3D is picked); a prop set to Hi3D already (a project from
- * another PC, say) gets the button; once the files are there the hub measures Hi3D's convolutions ("finishing").
- */
-export function hi3dNote(prop, status) {
-  if (meshGeometry(prop) !== 'hi3d') return null;
-  const hi3d = status?.hi3d;
-  if (!hi3d || (hi3d.available && !hi3d.finishing)) return null;
-  // Without its code no download makes Hi3D work (this Spellcast3D does not have it yet).
-  if (hi3d.code === false) {
-    return { text: 'Hi3D is not part of this Spellcast3D yet. Pick Pixal3D.', button: null, failed: false, fraction: null };
-  }
-  if (hi3d.finishing) {
-    return { text: 'Hi3D’s AI models are here. Measuring its convolutions on the graphics card (a few minutes; keep heavy programs closed)…',
-      button: null, failed: false, fraction: null };
-  }
-  const size = gb(hi3d.total_bytes || HI3D_BYTES);
-  if (hi3d.downloading) {
-    const f = hi3d.total_bytes ? hi3d.done_bytes / hi3d.total_bytes : null;
-    return { text: hi3d.waiting ? 'Hi3D’s AI models wait for the installer to finish…'
-      : `Downloading Hi3D’s AI models (${size})…${f == null ? '' : ` ${Math.round(f * 100)}%`}`,
-    button: null, failed: false, fraction: f };
-  }
-  if (hi3d.error) return { text: hi3d.error, button: 'Try again', failed: true, fraction: null };
-  return { text: `Hi3D needs a one-time ${size} download of its AI models.`, button: `Download (${size})`,
-    failed: false, fraction: null };
-}
-
-/**
- * The artist picks Hi3D for a prop. With its AI models on this PC (or their download running) nothing is asked.
- * Without them, a question first - the download, slower, the front picture alone, the project's Shape from then on -
- * and, agreed, the download starts. Resolves whether Hi3D is to be set.
- */
-export async function agreeToHi3d() {
-  const hi3d = store.status?.hi3d;
-  if (!hi3d || hi3d.available || hi3d.downloading) return true;
-  if (hi3d.code === false) {
-    await confirmDialog({ title: 'Hi3D is not here', message: 'Hi3D is not part of this Spellcast3D yet. Pick Pixal3D.', cancel: null });
-    return false;
-  }
-  const size = gb(hi3d.total_bytes || HI3D_BYTES);
-  const m = modal({
-    title: 'Use Hi3D for this prop?',
-    body: h('div', { class: 'modal-text' },
-      h('p', null, 'Hi3D carves finer detail than Pixal3D. Before it runs:'),
-      h('ul', null,
-        h('li', null, `Its AI models are a one-time ${size} download, into the models folder, in the background.`),
-        h('li', null, 'It is slower than Pixal3D.'),
-        h('li', null, 'It works from the front picture alone: a prop’s other views are not used.'),
-        h('li', null, 'It becomes this project’s Shape for new props, until you pick Pixal3D again.'))),
-    actions: [{ label: 'Cancel', value: false }, { label: `Download ${size} and use Hi3D`, kind: 'primary', value: true }],
-  });
-  if ((await m.done) !== true) return false;
-  await attempt(() => downloadHi3d());
-  return true;
-}
+/** What the Shape note says while the prop is set to Hi3D and Hi3D cannot work yet (hi3d.js hi3dNote), or null. */
+export const shapeNote = (prop, status) => (meshGeometry(prop) === 'hi3d' ? hi3dNote(status, 'Pick Pixal3D.') : null);
 
 let host = null;
 let root = null;         // host > root: the prop view and the import progress over it
@@ -368,46 +307,18 @@ function buildProp(prop) {
     syncShape(cur());
   });
   shape.setAttribute('aria-label', 'Shape');
-  const poweredBy = h('a', {
-    class: 'chip hi3d', href: HI3D_SITE, target: '_blank', rel: 'noopener noreferrer',
-    title: 'Hi3D’s website (opens in your browser)',
-  }, POWERED_BY_HI3D);
+  const poweredBy = poweredByHi3d();
   // Every setting on one line, its control beside its name (rowField): the panel is half as tall. Hi3D's credit,
   // while it shows, has the line under the Shape.
   const shapeField = rowField('Shape', shape);
   shapeField.classList.add('sv-shape');
   shapeField.append(poweredBy);
-  const hi3dText = h('span');
-  const hi3dBar = progressBar(0);
-  const hi3dWords = h('span');
-  const hi3dBtn = h('button', {
-    class: 'btn ghost small', onclick: () => getHi3d(),
-    title: 'Spellcast3D downloads them once, in the background, into its models folder. You can go on working meanwhile.',
-  }, icon('download'), hi3dWords);
-  const hi3dBox = h('div', { class: 'sv-mv-note', hidden: true }, icon('info'),
-    h('div', { class: 'sv-mv-body' }, hi3dText, hi3dBar, hi3dBtn));
-  let askingHi3d = false;   // until the hub has started the download: a double click asks once
-  async function getHi3d() {
-    if (askingHi3d) return;
-    askingHi3d = hi3dBtn.disabled = true;
-    await attempt(() => downloadHi3d());
-    askingHi3d = false;
-    sync(cur());
-  }
-  /** The Shape as the prop has it, Hi3D's credit while it is picked or made the model, and its download's state. */
+  const hi3dBox = hi3dDownloadNote(() => sync(cur()));
+  /** The Shape as the prop has it, Hi3D's credit while it is picked, or made or refined the model, and its download's state. */
   function syncShape(p) {
     shape.set(meshGeometry(p));
-    poweredBy.hidden = meshGeometry(p) !== 'hi3d' && madeWith(p) !== 'hi3d';
-    const note = unsupported() ? null : hi3dNote(p, store.status);
-    hi3dBox.hidden = !note;
-    if (!note) return;
-    hi3dText.textContent = note.text;
-    hi3dBtn.hidden = !note.button;
-    hi3dBtn.disabled = askingHi3d;
-    hi3dWords.textContent = note.button || '';
-    hi3dBar.hidden = note.fraction == null;
-    if (note.fraction != null) hi3dBar.set(note.fraction);
-    hi3dBox.classList.toggle('failed', note.failed);
+    poweredBy.hidden = meshGeometry(p) !== 'hi3d' && madeWith(p) !== 'hi3d' && !p.mesh?.refined;
+    hi3dBox.sync(unsupported() ? null : shapeNote(p, store.status));
   }
   const quality = segmented([
     { value: 1024, label: 'Standard 1K', title: '1024 voxel grid' },

@@ -142,8 +142,8 @@ HI3D_PACKAGES = ("spconv-cu126==2.3.8", "cumm-cu126==0.7.11", "pccm==0.4.16", "c
                  "pybind11==3.1.0", "lark==1.3.1", "portalocker==4.4.1", "termcolor==3.3.0", "pyfqmr==0.5.0")
 HI3D_PACKAGES_GB = 0.3  # the packages above, installed
 # What the installer says when Hi3D's code or packages did not arrive: Pixal3D works on (its own shapes), Hi3D's props
-# fail with the hub's words until they are here (the next start tries again). Its AI models are no part of the
-# install: the 3D stage downloads them when a prop is set to Hi3D (spellcast/model_downloads.py "hi3d").
+# fail with the hub's words until they are here (the next start tries again). Its AI models are no part of this
+# installer's work: the hub fetches them once it is through (spellcast/model_downloads.py "hi3d").
 HI3D_LATER = "Pixal3D works without it; props set to Hi3D wait for it. Spellcast3D tries again at its next start."
 # huggingface_hub 0.36 downloads through Xet storage (parallel, retried in chunks: faster on a slow or
 # flaky line) only when hf_xet is installed, and its own dependency on it never matches on Windows
@@ -1126,8 +1126,9 @@ class Pixal3D(Component):
     """Pixal3D, and with it Hi3D v1.0's code and packages (the 3D stage's second geometry, a prop's
     mesh.settings.geometry: Hi3D runs in Pixal3D's launcher and venv on Pixal3D's coarse shape, so it is no component
     of its own). Its packages (HI3D_PACKAGES) are part of Pixal3D's install and its code is the code/hi3d submodule,
-    best effort: without them Pixal3D works on. Its AI models (11.4 GB) are a download of their own, which the 3D stage
-    starts when a prop is set to Hi3D (spellcast/model_downloads.py "hi3d"): nobody sits through them at the install."""
+    best effort: without them Pixal3D works on. Its AI models (11.4 GB) are a download of their own, which the hub
+    starts once the installer is through (spellcast/model_downloads.py "hi3d"): nobody waits for them before the first
+    3D model."""
     id = paths.PIXAL3D
     title = "Pixal3D"
     about = ("Image to 3D model (needs a GTX 1060 or newer; fastest on RTX 30xx and newer). Downloads about 33 GB, of "

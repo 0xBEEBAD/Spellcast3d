@@ -29,7 +29,9 @@ from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.install import components, models
 from spellcast.install.components import InstallError
+from spellcast.installer_bg import BackgroundInstall
 from spellcast.jobs import JobError
+from spellcast.procman import ToolError
 from spellcast.projects import (DEFAULT_GEOMETRY, GEOMETRIES, ProjectError, ProjectStore, check_mesh_settings,
                                 default_geometry, mesh_geometry)
 from spellcast.server import create_app
@@ -305,6 +307,46 @@ def test_the_download_runs_the_stand_in_script_then_measures_hi3ds_convolutions(
         await bg.close()
 
     asyncio.run(main())
+
+
+def test_hi3ds_models_are_fetched_once_the_installer_is_through(tmp_path: Path) -> None:
+    """hi3d_with_the_installation: the download starts by itself after the installer, where Hi3D can be used; never
+    before the installer has finished, nor where Pixal3D or Hi3D's code is missing; a drive without room is the
+    download's error, which the page shows with its "Try again"."""
+    class Download:
+        def __init__(self, refuse: str = "") -> None:
+            self.started, self.error, self.refuse = 0, None, refuse
+
+        def start(self) -> None:
+            if self.refuse:
+                raise ToolError(self.refuse)
+            self.started += 1
+
+    class Install:
+        through = False
+
+        def finished(self) -> bool:
+            return self.through
+
+    async def main() -> None:
+        install, download = Install(), Download()
+        fetch = asyncio.create_task(model_downloads.hi3d_with_the_installation(download, install, lambda: True, 0.01))
+        await asyncio.sleep(0.05)
+        assert download.started == 0 and not fetch.done(), "the installer is still at work"
+        install.through = True
+        await asyncio.wait_for(fetch, 5)
+        assert download.started == 1
+        unusable = Download()
+        await model_downloads.hi3d_with_the_installation(unusable, install, lambda: False, 0.01)
+        assert unusable.started == 0 and unusable.error is None
+        full = Download("There is not enough free space on drive C: for Hi3D's AI models.")
+        await model_downloads.hi3d_with_the_installation(full, install, lambda: True, 0.01)
+        assert full.started == 0 and full.error == "There is not enough free space on drive C: for Hi3D's AI models."
+
+    asyncio.run(main())
+    never_ran = BackgroundInstall([sys.executable, "-c", "pass"], progress_file=tmp_path / "progress.json",
+                                  lock_file=tmp_path / ".install.lock")
+    assert never_ran.finished() and never_ran.settled()
 
 
 def test_hi3ds_calibration_step_runs_pixal3ds_calibration_for_spconv_alone(tmp_path: Path,

@@ -264,7 +264,7 @@ def test_the_stages_the_page_passes_over_are_a_setting(tmp_path: Path) -> None:
     import re
 
     s = make_settings(tmp_path)
-    assert s.get()["skip_stages"] == ["refine"]       # (3D-Refine needs a download of its own: taken in on purpose)
+    assert s.get()["skip_stages"] == []               # (every stage is on the way until the artist skips one)
     assert s.patch({"skip_stages": ["retopo", "projection"]})["skip_stages"] == ["retopo", "projection"]
     assert make_settings(tmp_path).get()["skip_stages"] == ["retopo", "projection"]         # read again from the file
     assert s.patch({"skip_stages": []})["skip_stages"] == []

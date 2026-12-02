@@ -1973,7 +1973,8 @@ class BatchRunner:
             error = self._item_problem(payload, multi, several)
             items.append(pixal3d_batch.Item(payload.id, payload.out_path, payload.seed, multi,
                                             len(views) if multi else 1, payload.resolution, error,
-                                            geometry=payload.geometry, textured=without_texture(payload) is None))
+                                            geometry=payload.geometry, textured=without_texture(payload) is None,
+                                            refine=refining(payload).get("refine_passes", 0)))
             if error is None:
                 plans[payload.id] = (payload, payload.seed, multi)
         batch = pixal3d_batch.Batch(body.batch_id, items, failure_words, marker=work_dir / pixal3d_batch.ON_CARD,
@@ -2190,11 +2191,12 @@ def mesh_to_refine(path: str) -> tuple[Any, Any]:
     """The mesh of a GLB this launcher wrote, for the engine to refine: (points [V, 3] float32, faces [F, 3] int32).
     The file's points are the engine's own: the turn the GLB step gives a mesh (y and z swapped, y turned over) and
     GLB_ROTATION undo each other, and nothing scales or moves it - so the refined shape lies where the pictures'
-    conditioning expects it. A point past the engine's cube says the file is not one of ours."""
+    conditioning expects it. A point past the engine's cube says the file is not one of ours. Its textures are not
+    read: the shape alone is refined, and they are made again."""
     import numpy as np
     import trimesh
 
-    mesh = trimesh.load(path, force="mesh", process=False)
+    mesh = trimesh.load(path, force="mesh", process=False, skip_materials=True)
     points = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
     faces = np.ascontiguousarray(mesh.faces, dtype=np.int32)
     if len(faces) == 0:

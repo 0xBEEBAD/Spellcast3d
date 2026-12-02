@@ -124,7 +124,7 @@ function putShape({ project, propId, glb }, shape) {
 /**
  * busy() -> true while the stage works on the model: no stroke begins, Ctrl+Z / Ctrl+Y wait.
  * Returns {el (the layer over the viewport), bind({viewer, project, propId, glb, sculpted}), unbind(), flush(),
- * destroy()}.
+ * forget(), destroy()}.
  */
 export function createSculptBar({ busy = () => false } = {}) {
   let viewer = null;
@@ -322,6 +322,12 @@ export function createSculptBar({ busy = () => false } = {}) {
     }
   }
 
+  /** The model's file holds another shape than the one on screen now: nothing of this one is ever saved again. */
+  function forget() {
+    const s = session();
+    if (s) s.dead = true;
+  }
+
   async function resetShape() {
     const mine = binding;
     if (!mine || busy() || resetting || sculptor?.sculpting()) return;
@@ -335,7 +341,7 @@ export function createSculptBar({ busy = () => false } = {}) {
       // What the brushes did last goes into the file first: the hub then has the shape it was made with beside it.
       await s?.saver?.flush();
       const prop = await api('DELETE', `${propApi(mine.project, mine.propId)}/mesh/shape?glb=${encodeURIComponent(mine.glb)}`);
-      if (s) s.dead = true;           // the model on screen holds the sculpted shape: it is never saved again, ...
+      forget();                       // the model on screen holds the sculpted shape, ...
       bump('mesh', mine.propId);      // ... and the stage loads the file anew (bind() ends the reset)
       if (prop && projectId() === mine.project) replaceProp(prop);
     } catch (e) {
@@ -382,6 +388,8 @@ export function createSculptBar({ busy = () => false } = {}) {
       const s = session();
       return s ? saver(s).flush() : Promise.resolve();
     },
+    /** The stage put another model into the file (3D-Refine's "Back to the original") and loads it anew. */
+    forget,
     destroy() {
       this.unbind();
       stopList();

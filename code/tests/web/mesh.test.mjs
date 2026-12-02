@@ -149,7 +149,8 @@ const load = (path) => import(new URL(`js/${path}`, STATIC));
 
 const { store } = await load('store.js');
 const { GEOMETRIES, madeWith, meshGeometry } = await load('stages/rules.js');
-const { HI3D_SITE, POWERED_BY_HI3D, SHAPES, agreeToHi3d, hi3dNote, default: MESH } = await load('stages/mesh.js');
+const { HI3D_SITE, POWERED_BY_HI3D, agreeToHi3d } = await load('stages/hi3d.js');
+const { SHAPES, shapeNote, default: MESH } = await load('stages/mesh.js');
 
 const IDS = ['qwen', 'pixal3d', 'imesh', 'lato2', 'triflow'];
 const tools = () => Object.fromEntries(IDS.map((t) => [t, {
@@ -287,27 +288,27 @@ test('the credit stays while the model shown was made with Hi3D, whatever the pr
 test('Hi3D\'s AI models missing: the panel says so, its button starts their download, and the note follows it', async () => {
   const missing = { available: false, code: true, downloading: false, waiting: false, finishing: false, done_bytes: 0,
     total_bytes: HI3D_BYTES, error: null };
-  assert.equal(hi3dNote(prop('hi3d'), status()), null, 'they are here');
-  assert.equal(hi3dNote(prop('pixal3d'), status(missing)), null, 'a prop set to Pixal3D needs none');
-  assert.equal(hi3dNote(prop('hi3d'), { tools: tools() }), null, 'a hub that says nothing of them: nothing to say');
-  assert.deepEqual(hi3dNote(prop('hi3d'), status(missing)), {
+  assert.equal(shapeNote(prop('hi3d'), status()), null, 'they are here');
+  assert.equal(shapeNote(prop('pixal3d'), status(missing)), null, 'a prop set to Pixal3D needs none');
+  assert.equal(shapeNote(prop('hi3d'), { tools: tools() }), null, 'a hub that says nothing of them: nothing to say');
+  assert.deepEqual(shapeNote(prop('hi3d'), status(missing)), {
     text: 'Hi3D needs a one-time 11.4 GB download of its AI models.', button: 'Download (11.4 GB)', failed: false,
     fraction: null,
   });
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, downloading: true, done_bytes: HI3D_BYTES * 0.4 })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, downloading: true, done_bytes: HI3D_BYTES * 0.4 })), {
     text: 'Downloading Hi3D’s AI models (11.4 GB)… 40%', button: null, failed: false, fraction: 0.4,
   }, 'the download runs');
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, downloading: true, waiting: true })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, downloading: true, waiting: true })), {
     text: 'Hi3D’s AI models wait for the installer to finish…', button: null, failed: false, fraction: 0,
   });
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, available: true, finishing: true, done_bytes: HI3D_BYTES })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, available: true, finishing: true, done_bytes: HI3D_BYTES })), {
     text: 'Hi3D’s AI models are here. Measuring its convolutions on the graphics card (a few minutes; keep heavy programs closed)…',
     button: null, failed: false, fraction: null,
   }, 'the files are there: the hub measures Hi3D\'s convolutions');
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, error: 'The drive ran out of space.' })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, error: 'The drive ran out of space.' })), {
     text: 'The drive ran out of space.', button: 'Try again', failed: true, fraction: null,
   }, 'the download stopped: the hub says why');
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, code: false })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, code: false })), {
     text: 'Hi3D is not part of this Spellcast3D yet. Pick Pixal3D.', button: null, failed: false, fraction: null,
   }, 'without its code no download makes it work');
   // picking Hi3D asks nothing while its models are here, or on their way (the question itself needs a browser's dialog)

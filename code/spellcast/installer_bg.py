@@ -284,6 +284,10 @@ class BackgroundInstall:
             return bool(self._read_progress()["components"])
         return phase != _WAITING
 
+    def finished(self) -> bool:
+        """True once the installer has run to its end (whatever came of it), or never ran here."""
+        return self._phase() in (_IDLE, _DONE)
+
     def settle_message(self) -> str:
         """Why nothing can start yet while not settled(), in words."""
         if self._phase() == _WAITING:

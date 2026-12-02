@@ -47,7 +47,10 @@ a second until it ends, as the hub polls. --props lists the props, each one of:
   QUALITY:PICTURE[:SEED]                 one picture (a path, or a file name in code\\pixal3d\\assets\\images)
   <file>.json                            props listed in a JSON file: [{"id", "resolution", "seed", "picture": path}
                                          | {..., "views": [[path, azimuth], ...]}], paths relative to the file;
-                                         "geometry": "hi3d" makes the shape with Hi3D
+                                         "geometry": "hi3d" makes the shape with Hi3D; "refine_from": a GLB made
+                                         here and "refine_passes" (1 | 2) refine that model instead (the hub's
+                                         3D-Refine: adapters/pixal3d.py _refining; send "resolution": 1536);
+                                         "textured": false makes the shape alone
   mixed4                                 [mv1024, sv1024, mv1024b, sv1536] (design note 10, 4.3.5)
   ten                                    sv1024, mv1024 and 8 more pictures of assets\\images at 1024 (two waves of 8)
     code\\venvs\\pixal3d\\Scripts\\python.exe code\\spellcast\\profiling\\pixal3d_membench.py --batch
@@ -252,9 +255,13 @@ def props_from_file(path: Path) -> list[dict[str, Any]]:
             raise ValueError(f"--props: prop {n} of {path} names neither a picture nor views")
         stem = Path(views[0][0] if views else picture).stem
         default_id = "".join(c if c.isalnum() or c in "_-" else "-" for c in f"p{n}-{stem}")[:40]
+        refine_from = entry.get("refine_from")
         props.append({"id": str(entry.get("id") or default_id), "resolution": int(entry.get("resolution", 1024)),
                       "seed": int(entry.get("seed", 0)), "picture": picture, "views": views,
-                      "geometry": str(entry.get("geometry", "pixal3d"))})
+                      "geometry": str(entry.get("geometry", "hi3d" if refine_from else "pixal3d")),
+                      "refine_from": folder / str(refine_from) if refine_from else None,
+                      "refine_passes": int(entry.get("refine_passes", 1)),
+                      "textured": entry.get("textured") is not False})
     return props
 
 
@@ -263,12 +270,16 @@ def project_dir(work: Path) -> Path:
 
 
 def stage_inputs(props: list[dict[str, Any]], work: Path) -> list[dict[str, Any]]:
-    """The pictures copied into the bench's project (the launcher takes files from its projects root only)."""
+    """The pictures, and a model to refine, copied into the bench's project (the launcher takes files from its
+    projects root only)."""
     staged = []
     for prop in props:
         folder = project_dir(work) / "input" / prop["id"]
         folder.mkdir(parents=True, exist_ok=True)
         copy = dict(prop)
+        if prop.get("refine_from"):
+            copy["refine_from"] = folder / Path(prop["refine_from"]).name
+            shutil.copy2(prop["refine_from"], copy["refine_from"])
         if prop.get("views"):
             copy["views"] = []
             for source, azimuth in prop["views"]:
@@ -325,7 +336,10 @@ def batch_body(props: list[dict[str, Any]], work: Path, batch_id: str, wave_size
                       "decimation_target": int(faces), "texture_size": int(texture),
                       "views": views, "views_dir": str((mesh / "views").resolve()) if views else None,
                       "out_path": str((mesh / f"mesh.{batch_id}.partial.glb").resolve()),
-                      **({"geometry": prop["geometry"]} if prop.get("geometry", "pixal3d") != "pixal3d" else {})})
+                      **({"geometry": prop["geometry"]} if prop.get("geometry", "pixal3d") != "pixal3d" else {}),
+                      **({"refine_from": str(Path(prop["refine_from"]).resolve()),
+                          "refine_passes": int(prop["refine_passes"])} if prop.get("refine_from") else {}),
+                      **({"textured": False} if prop.get("textured") is False else {})})
     return {"batch_id": batch_id, "work_dir": str((project / "temp" / f"mesh-{batch_id}").resolve()),
             "wave_size": int(wave_size), "resume": bool(resume), "spill": bool(spill), "items": items}
 

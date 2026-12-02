@@ -7,8 +7,8 @@
     models/flux3-klein                              FLUX.3 Image Klein's (6.8 GB with the default size), only on the
                                                     artist's request (made by its download, not at the start)
     models/pixal3d                                  Pixal3D's AI models (~27 GB, + 14 GB of faster-loading copies)
-    models/hi3d                                     Hi3D's (11.4 GB), the 3D stage's second Shape, only on the
-                                                    artist's request (made by its download, not at the start)
+    models/hi3d                                     Hi3D's (11.4 GB): 3D-Refine and the 3D stage's second Shape
+                                                    (the hub's own download, after the installer: model_downloads.py)
     models/lato2                                    LATO.2's AI models (4.8 GB with DINOv2)
     models/triflow                                  TriFlow's AI models (1.3 GB); code/triflow/checkpoints links to them
 
@@ -421,10 +421,10 @@ FLUX3_SOURCES: dict[str, tuple[str, str, str]] = {
 # Every pinned file of FLUX.3 Image Klein in every size (prepare_release.py check compares them with HuggingFace).
 FLUX3_PINS: Manifest = {**{name: pin for name, pin in FLUX3_DENOISERS.values()}, **FLUX3_SHARED_FILES}
 
-# The models that are a download of their own, on the artist's request (spellcast/model_downloads.py,
-# launchers/qwen_download.py --model): the full Qwen-Image 2.1 (into models/qwen-image), FLUX.3 Image Klein (into
-# models/flux3-klein) and Hi3D's AI models (into models/hi3d: the 3D stage's second Shape, picked per prop). The Turbo
-# and Pixal3D's own models are the installer's.
+# The models that are a download of their own (spellcast/model_downloads.py, launchers/qwen_download.py --model): on
+# the artist's request the full Qwen-Image 2.1 (into models/qwen-image) and FLUX.3 Image Klein (into
+# models/flux3-klein), and with the installation, after the installer, Hi3D's AI models (into models/hi3d: 3D-Refine
+# and the 3D stage's second Shape). The Turbo and Pixal3D's own models are the installer's.
 OPTIONAL_MODELS: tuple[str, ...] = ("full", "flux3", "hi3d")
 
 
@@ -487,9 +487,10 @@ def optional_sources(model: str) -> dict[str, tuple[str, str, str]]:
 
 
 # Hi3D v1.0 (OCEANO HK HOLDING LIMITED, the Hi3D Open License Agreement 1.0): the 3D stage's second geometry, a mesh
-# refiner that Pixal3D's launcher runs on Pixal3D's coarse shape (projects.py mesh.settings.geometry). A download of
-# its own, which the 3D stage offers when a prop is set to Hi3D (OPTIONAL_MODELS "hi3d", spellcast/model_downloads.py;
-# its code and packages come with Pixal3D: install/components.py), into models/hi3d, one folder per source: Hi3D's own networks with its LICENSE and
+# refiner that Pixal3D's launcher runs on Pixal3D's coarse shape (projects.py mesh.settings.geometry) and on a 3D
+# model that exists (3D-Refine). A download of its own, which the hub starts after the installer (OPTIONAL_MODELS
+# "hi3d", spellcast/model_downloads.py; its code and packages come with Pixal3D: install/components.py), into
+# models/hi3d, one folder per source: Hi3D's own networks with its LICENSE and
 # notices (the licence asks that they stay beside the weights), DINOv2-large (Apache-2.0) and CLIP ViT-L/14 (MIT), its
 # image encoders, and TRELLIS.2's shape encoder (MIT). The SHA-256 of the big files are HuggingFace's LFS ids at these
 # commits; those of the small ones were taken from the files themselves (their git blob ids checked against the API).

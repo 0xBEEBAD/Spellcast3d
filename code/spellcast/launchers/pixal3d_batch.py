@@ -72,11 +72,21 @@ ALL_KEYS = ("cutout", "camera", "features", "ss", "cond_lr", "lr", "upsample", *
             "tex", "finish")
 
 
-def hi3d_parts(passes: int, textured: bool = True) -> tuple[Part, ...]:
+HI3D_TEXTURE_PARTS = ("hi3d_encode", "cond_hr", "tex")       # what a Hi3D prop runs for its texture alone
+
+
+def hi3d_parts(passes: int, textured: bool = True, refine: int = 0) -> tuple[Part, ...]:
     """The parts of a Hi3D prop with `passes` passes (2 for 1024, 3 for 1536), shares laid out by HI3D_SECONDS;
-    one made without its texture has no "tex"."""
-    keys = [key for key in HI3D_ORDER if not (key[:-1] in ("hi3d_p", "hi3d_d") and int(key[-1]) > passes)
-            and (textured or key != "tex")]
+    one made without its texture has none of the texture's; one that refines a model that exists (`refine`: with
+    that many passes) has no sparse structure and the last passes alone."""
+    first = passes - refine + 1 if refine else 1
+
+    def runs(key: str) -> bool:
+        if key[:-1] in ("hi3d_p", "hi3d_d"):
+            return first <= int(key[-1]) <= passes
+        return (textured or key not in HI3D_TEXTURE_PARTS) and not (refine and key == "ss")
+
+    keys = [key for key in HI3D_ORDER if runs(key)]
     total = float(sum(HI3D_SECONDS[key] for key in keys))
     parts, start = [], 0.0
     for key in keys:
@@ -86,11 +96,11 @@ def hi3d_parts(passes: int, textured: bool = True) -> tuple[Part, ...]:
     return tuple(parts)
 
 
-def parts_of(geometry: str, resolution: int, textured: bool = True) -> tuple[Part, ...]:
+def parts_of(geometry: str, resolution: int, textured: bool = True, refine: int = 0) -> tuple[Part, ...]:
     """A prop's parts with their shares of its bar. Made without its texture (`textured` false) it has no "tex",
-    and its mesh's share begins where the texture's would."""
+    and its mesh's share begins where the texture's would. `refine`: the passes of a prop that refines a model."""
     if geometry == "hi3d":
-        return hi3d_parts(2 if resolution <= 1024 else 3, textured)
+        return hi3d_parts(2 if resolution <= 1024 else 3, textured, refine)
     if textured:
         return PARTS
     return tuple(Part(part.key, part.label, PART["tex"].start, part.end) if part.key == FINISH.key else part
@@ -196,9 +206,9 @@ class Item:
 
     def __init__(self, prop_id: str, out_path: str = "", seed: int = 0, multi: bool = False, views: int = 1,
                  resolution: int = 1024, error: dict[str, str] | None = None, geometry: str = "pixal3d",
-                 textured: bool = True) -> None:
+                 textured: bool = True, refine: int = 0) -> None:
         self.id = prop_id
-        self.parts = parts_of(geometry, resolution, textured)   # its parts, with their words and shares of its bar
+        self.parts = parts_of(geometry, resolution, textured, refine)   # its parts, their words and shares of its bar
         self.part_of = {part.key: part for part in self.parts}
         self.state = FAILED if error else WAITING
         self.part: str | None = None        # the last part begun

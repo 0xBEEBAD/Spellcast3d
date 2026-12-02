@@ -202,7 +202,6 @@ STAGE_TOOLS: dict[str, tuple[str, ...]] = {
 PAGE_STAGES: tuple[str, ...] = ("images", "mesh", "refine", "omnitexture", "retopo", "projection", "rig")
 # The stages an artist may have the page pass over (the setting "skip_stages", the header's "Skip"): the page's
 # buttons that lead from stage to stage go round them. The hub makes nothing of it: every stage's work can be asked for.
-# 3D-Refine is passed over until the artist takes it in (defaults.json): it needs Hi3D's models, a download of its own.
 SKIPPABLE_STAGES: tuple[str, ...] = ("refine", "omnitexture", "retopo", "projection")
 
 

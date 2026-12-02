@@ -433,8 +433,8 @@ def test_the_shape_a_prop_makes_is_the_hubs() -> None:
     choices, page = json.loads(run.stdout)
     assert choices == list(GEOMETRIES)
     assert page == [mesh_geometry(s) for s in settings] == ["pixal3d", "hi3d", "pixal3d", "pixal3d", "pixal3d"]
-    mesh_js = (RULES.parent / "mesh.js").read_text(encoding="utf-8")
-    assert f"const HI3D_BYTES = {models.HI3D_BYTES:_};" in mesh_js
+    hi3d_js = (RULES.parent / "hi3d.js").read_text(encoding="utf-8")
+    assert f"const HI3D_BYTES = {models.HI3D_BYTES:_};" in hi3d_js
 
 
 _ST = "omnitexture/ot_002/omnitexture.glb"

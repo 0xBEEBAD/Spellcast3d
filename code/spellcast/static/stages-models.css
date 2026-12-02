@@ -242,6 +242,10 @@
 .ms-glyph .spinner { width: 16px; height: 16px; border-width: 2px; }
 .btn.ms-go.working:disabled { opacity: 0.85; cursor: progress; }
 
+/* ---- 3D-Refine (js/stages/refine.js): its corner button is the 3D stage's (.ms-go-row) ------------------------ */
+
+.sv-refine .sv-side-scroll > .chip.hi3d { align-self: flex-start; }
+
 /* ---- Omni-Texture (js/stages/omnitexture.js) ------------------------------------------------------------------- */
 
 /* "Omni-Texture the chosen", in the viewport's lower-left corner, over the busy layer like Donate, which steps up. */

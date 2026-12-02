@@ -298,9 +298,9 @@ class Pixal3DAdapter(ToolAdapter):
     @staticmethod
     def _refining(prop: dict[str, Any], params: dict[str, Any], prop_dir: Path) -> dict[str, Any]:
         """What a request that refines the prop's 3D model says over one that makes it (the parameter "refine": Hi3D's
-        last passes, that many): the model's file, Hi3D at its finest grid, the texture as the model has it, and the
-        model's own seed where it is known, so that its texture is drawn as before. StageError where there is no
-        model made here."""
+        last passes, that many): the model's file, Hi3D at its finest grid, a texture where the model has one and the
+        job did not ask for the shape alone, and the model's own seed where it is known, so that its texture is drawn
+        as before. StageError where there is no model made here."""
         made = prop.get("mesh") or {}
         if made.get("imported"):
             raise StageError(REFINE_IMPORTED)
@@ -308,7 +308,8 @@ class Pixal3DAdapter(ToolAdapter):
         if not made.get("glb") or not model.is_file():
             raise StageError(REFINE_NO_MODEL)
         seed = (made.get("stats") or {}).get("seed")
-        return {"geometry": "hi3d", "resolution": REFINE_RESOLUTION, "textured": made.get("textured") is not False,
+        textured = made.get("textured") is not False and params.get("textured") is not False
+        return {"geometry": "hi3d", "resolution": REFINE_RESOLUTION, "textured": textured,
                 "refine_from": str(model.resolve()), "refine_passes": int(params["refine"]),
                 **({"seed": seed} if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else {})}
 

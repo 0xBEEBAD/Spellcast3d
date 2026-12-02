@@ -162,7 +162,7 @@ class Hub:
     multiview_download: multiview.BackgroundDownload | None = None     # Pixal3D's multi-view models, on request
     qwen_full_download: model_downloads.BackgroundDownload | None = None    # the full Qwen-Image 2.1, on request
     flux3_download: model_downloads.BackgroundDownload | None = None        # FLUX.3 Image Klein, on request
-    hi3d_download: model_downloads.BackgroundDownload | None = None         # Hi3D's AI models, on request
+    hi3d_download: model_downloads.BackgroundDownload | None = None         # Hi3D's AI models, with the installation
     config: dict[str, Any] = field(default_factory=dict)              # config_status() when the hub started
     config_watch: ConfigWatch | None = None
     # stage -> the registered tools that run it (paths.STAGE_TOOLS order): the Images stage has the one image
@@ -614,7 +614,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         qwen_full_download = optional_download("full", "models_dir")
     if flux3_download is None:
         flux3_download = optional_download("flux3", "flux3_dir")
-    if hi3d_download is None:       # the 3D stage's: into models/hi3d, then Hi3D's convolutions measured
+    if hi3d_download is None:       # into models/hi3d, then Hi3D's convolutions measured
         hi3d_download = model_downloads.BackgroundDownload(
             "hi3d", quality, paths.MODELS_HI3D, install=installer,
             log_file=logs_dir / model_downloads.MODELS["hi3d"].log_name, then=model_downloads.hi3d_calibration)
@@ -642,8 +642,11 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         await hub.procman.startup()
         hub.jobs = JobQueue(hub.procman, hub.store, hub.settings, hub.adapters, hub.client)
         hub.jobs.start()
+        hi3d_fetch = None
         if hub.install is not None:     # the card is the calibration's alone while the installer measures it
             hub.install.on_tick = lambda: hub.procman.free_card_for_calibration(hub.jobs.tools_at_work())
+            hi3d_fetch = asyncio.create_task(model_downloads.hi3d_with_the_installation(
+                hub.hi3d_download, hub.install, hi3d_usable), name="hi3d-with-the-installation")
         hub.exporter = exports.Exporter(hub.store, converter, hub.can_convert)
         await asyncio.to_thread(hub.store.tidy_untitled)     # empty untitled projects of earlier sessions
         await asyncio.to_thread(hub.store.clear_work_dirs)   # what the tools' jobs left in projects/*/temp/
@@ -656,6 +659,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
             await hub.procman.stop_all()
             from .adapters import omnitexture
             await asyncio.to_thread(omnitexture.close_fades)         # the edge fade's kept worker
+            if hi3d_fetch is not None:
+                hi3d_fetch.cancel()
             if hub.install is not None:
                 await hub.install.close()
             if hub.multiview_download is not None:
@@ -765,8 +770,16 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         assert hub.qwen_full_download is not None
         return hub.qwen_full_download.snapshot()
 
+    def hi3d_usable() -> bool:
+        """Pixal3D is installed and can run here, and Hi3D's code is part of this Spellcast3D."""
+        try:
+            hub.procman.check_available(paths.PIXAL3D, installing_ok=False)
+        except ToolError:
+            return False
+        return paths.hi3d_code_here()
+
     def hi3d_status() -> dict[str, Any]:
-        """Hi3D's AI models, the 3D stage's own download (model_downloads "hi3d"): its snapshot ({"available",
+        """Hi3D's AI models, a download of their own (model_downloads "hi3d"): its snapshot ({"available",
         "downloading", "waiting", "done_bytes", "total_bytes", "error", "finishing": the files are there and Hi3D's
         convolutions are being measured}), "available" only with Hi3D's code here as well, and "code": whether it is
         (without it no download makes Hi3D work: the page then says Hi3D is not part of this Spellcast3D)."""
@@ -819,8 +832,9 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
 
     @app.post("/api/hi3d/download")
     async def hi3d_download_start() -> dict[str, Any]:
-        """Start the one-time download of Hi3D's AI models (11.4 GB, into models/hi3d) in the background, which the
-        3D stage asks for when a prop is set to Hi3D; once they are there Hi3D's convolutions are measured. Nothing
+        """Start the one-time download of Hi3D's AI models (11.4 GB, into models/hi3d) in the background - the page
+        asks for it where the one the hub starts with the installation stopped, or never began; once they are there
+        Hi3D's convolutions are measured. Nothing
         happens while it runs or once they are there -> /api/status "hi3d". 409 when Pixal3D cannot run here or is
         not installed, or when Hi3D's code is not part of this Spellcast3D."""
         hub.procman.check_available(paths.PIXAL3D)     # 409 when Pixal3D cannot run here, or is not installed

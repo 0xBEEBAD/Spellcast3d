@@ -15,7 +15,7 @@ from spellcast import paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.adapters.pixal3d import REFINE_IMPORTED, REFINE_NO_MODEL, Pixal3DAdapter
-from spellcast.projects import MADE_AGAIN, UNREFINED, ProjectStore
+from spellcast.projects import MADE_AGAIN, UNREFINED, UNSCULPTED, ProjectError, ProjectStore
 from test_core import PNG
 from test_sculpt_hub import MODEL, TRIANGLE, UP, glb_bytes, hub  # noqa: F401  (the fixture)
 
@@ -70,6 +70,9 @@ def test_a_refining_request_names_the_model_and_keeps_what_it_was_made_with(tmp_
     bare = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "textured": False, "stats": {"seed": None}})
     body = adapter._request(bare, {"seed": 5, "refine": 1}, folder).body
     assert (body["textured"], body["seed"], body["refine_passes"]) == (False, 5, 1)
+    # the job asks for the shape alone ("Without textures"): a textured model is refined without its texture
+    body = adapter._request(prop, {"refine": 1, "textured": False}, folder).body
+    assert body["textured"] is False and body["refine_passes"] == 1
     # nothing to refine
     imported = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "imported": {"materials": []}})
     with pytest.raises(StageError) as said:
@@ -130,6 +133,38 @@ def test_back_to_the_original(tmp_path: Path) -> None:
     assert (folder / MODEL).read_bytes() == MADE and not (folder / "mesh" / UNREFINED).exists()
     assert back.get("refined") is None and back.get("unrefined") is None
     assert back["stats"]["seconds"] == 200.0 and back["geometry"] == "pixal3d" and back["textured"] is True
+
+
+def test_back_to_the_original_takes_the_refined_models_sculpting_with_it(tmp_path: Path) -> None:
+    """The brushes changed the refined model: the copy kept for "Reset shape" is the refined model's, and goes with
+    it - the original has the shape it was made with, and nothing of another model lies beside it."""
+    store, pid, folder = a_prop(tmp_path)
+    refined_once(store, pid, folder)
+    (folder / "mesh" / UNSCULPTED).write_bytes(REFINED)
+    with store._editing("P") as project:
+        mesh = next(p for p in project["props"] if p["id"] == pid)["mesh"]
+        mesh.update(sculpted=1, unsculpted=f"mesh/{UNSCULPTED}")
+    back = store.unrefine("P", pid, MODEL)["mesh"]
+    assert back.get("sculpted") is None and back.get("unsculpted") is None
+    assert sorted(f.name for f in (folder / "mesh").iterdir()) == [Path(MODEL).name]
+
+
+def test_the_tick_beside_a_prop_is_a_setting_of_its_own_that_no_job_takes_for_the_passes(tmp_path: Path) -> None:
+    """mesh.settings.refine_chosen: false at first, saved by the page, never inherited by the next prop - and not
+    "refine", which a 3D job reads from the prop's settings under its own parameters."""
+    store, pid, folder = a_prop(tmp_path)
+    assert store.get_prop("P", pid)["mesh"]["settings"]["refine_chosen"] is False
+    ticked = store.patch_prop("P", pid, {"mesh": {"settings": {"refine_chosen": True}}})
+    assert ticked["mesh"]["settings"]["refine_chosen"] is True
+    assert ProjectStore(tmp_path / "projects").get_prop("P", pid)["mesh"]["settings"]["refine_chosen"] is True
+    with pytest.raises(ProjectError, match="chosen for 3D-Refine or not"):
+        store.patch_prop("P", pid, {"mesh": {"settings": {"refine_chosen": "yes"}}})
+    assert store.add_prop("P", "Next")["mesh"]["settings"]["refine_chosen"] is False
+    # a job made of the ticked prop's settings alone makes its model; only the job's own "refine" refines it
+    settings = store.get_prop("P", pid)["mesh"]["settings"]
+    adapter = Pixal3DAdapter()
+    adapter.check_settings("mesh", settings)
+    assert "refine_from" not in adapter._request(store.get_prop("P", pid), dict(settings), folder).body
 
 
 def test_api_back_to_the_original_not_under_a_job(hub: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811

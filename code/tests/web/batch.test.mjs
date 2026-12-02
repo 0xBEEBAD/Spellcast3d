@@ -1228,7 +1228,7 @@ test('a stage clicked in the header: back to any, on to a later one as far as no
   const asked = [];
   const gateOf = (stage) => { asked.push(stage); return gates[stage]; };
   assert.equal(heldOnTheWay('images', 'retopo', gateOf), null, 'up to the stage that holds them');
-  assert.deepEqual(asked, ['images', 'mesh', 'omnitexture'], 'only the stages left behind are asked');
+  assert.deepEqual(asked, ['images', 'mesh', 'refine', 'omnitexture'], 'only the stages left behind are asked');
   assert.deepEqual(heldOnTheWay('images', 'projection', gateOf), { stage: 'retopo', hint: 'Every prop needs a picked clean mesh first.' });
   assert.deepEqual(heldOnTheWay('retopo', 'rig', gateOf), { stage: 'retopo', hint: 'Every prop needs a picked clean mesh first.' });
   assert.equal(heldOnTheWay('projection', 'rig', gateOf), null, 'a stage with work to do holds nothing back');
@@ -1282,7 +1282,7 @@ test('a skipped stage is passed over: the stage after, the stage before, what ho
   assert.deepEqual(skippedStages(), ['omnitexture', 'projection']);
   assert.equal(nextStage('mesh'), 'refine');
   store.settings = null;
-  assert.deepEqual(skippedStages(), ['refine'], 'until the settings are read: as a new installation has it');
+  assert.deepEqual(skippedStages(), [], 'until the settings are read: every stage is on the way, as in a new installation');
   // A skipped stage holds nothing back.
   const held = { enabled: false, blocked: true, hint: 'Pick them first.' };
   const gateOf = (stage) => (stage === 'retopo' ? held : { enabled: true });
@@ -1370,64 +1370,5 @@ test('the header: a "Skip" button under each stage that may be skipped; a skippe
   } finally {
     globalThis.fetch = fetchWas;
     store.settings = null;
-  }
-});
-
-test('3D-Refine: which models can be refined, what a tile says, and its buttons ask the 3D stage for a job with the passes', async () => {
-  const { default: REFINE, PASSES, cannotRefine, passesOf, toRefine } = await load('stages/refine.js');
-  const made = prop(1, true);
-  const refined = prop(2, true);
-  refined.mesh.refined = { passes: 2 };
-  refined.mesh.unrefined = 'mesh/unrefined.glb';
-  const none = prop(3);
-  const own = prop(4, true);
-  own.mesh.imported = { materials: [] };
-  const texture = prop(5, true);
-  texture.images.settings = { tileable: true };
-  reset({ props: [made, refined, none, own, texture] });
-  assert.deepEqual([made, refined, none, own, texture].map((p) => cannotRefine(p)), ['', '',
-    'No 3D model yet: it is made in 3D first', 'Your own 3D model: one is refined by the picture it was made from',
-    'A tileable texture: it has no 3D model']);
-  assert.deepEqual([made, refined, none, own].map((p) => REFINE.status(p)), [
-    { state: 'idle', message: 'Not refined' }, { state: 'done', message: 'Refined (2 passes)' },
-    { state: 'unreachable', message: 'No 3D model yet: it is made in 3D first' },
-    { state: 'unreachable', message: 'Your own 3D model: one is refined by the picture it was made from' }]);
-  assert.deepEqual(toRefine(store.project.props).map((p) => p.id), ['p_1'], 'every model that can be refined and was not yet');
-  // The passes are the project's, as picked last; anything else is one pass.
-  assert.deepEqual([PASSES, passesOf()], [[1, 2], 1]);
-  store.project.ui.refine_passes = 2;
-  assert.equal(passesOf(), 2);
-  store.project.ui.refine_passes = 7;
-  assert.equal(passesOf(), 1);
-  // The stage's own button: the models still to refine, unless it is only the one on the workbench.
-  const more = prop(6, true);
-  store.project.props.push(more);
-  const row = REFINE.rowAction();
-  assert.equal(row.label, '3D-Refine 2 props');
-  // It asks for a 3D job with the passes - once Hi3D's models are on this PC.
-  const sent = [];
-  const fetchWas = globalThis.fetch;
-  const timers = holdSlowTimers();        // (the page's poll of the job it started never runs here)
-  globalThis.fetch = async (path, init = {}) => {
-    if (init.method === 'POST') sent.push([path, JSON.parse(init.body)]);
-    return { status: 200, text: async () => JSON.stringify(path === '/api/jobs' ? hubJob({ id: 'j9', stage: 'mesh', tool: 'pixal3d', status: 'queued', prop_ids: ['p_1', 'p_6'], progress: {} }) : []) };
-  };
-  try {
-    store.status.hi3d = { available: true, code: true };
-    store.project.ui.refine_passes = 2;
-    await row.run();
-    assert.deepEqual(sent.filter(([path]) => path === '/api/jobs'), [['/api/jobs', { stage: 'mesh', project: 'Props', prop_ids: ['p_1', 'p_6'], params: { refine: 2 } }]]);
-    // A model in a 3D job is being made: nothing leads on meanwhile, and it is not asked for again.
-    assert.deepEqual(toRefine(store.project.props).map((p) => p.id), []);
-    assert.equal(REFINE.rowAction(), null);
-    assert.deepEqual(REFINE.ctaEnabled(), { enabled: false, blocked: true, hint: 'The 3D models are being made. Wait until they are done.' });
-    store.jobs = [];
-    assert.deepEqual(REFINE.ctaEnabled(), { enabled: true });
-    assert.deepEqual([REFINE.enter.label, typeof REFINE.enter.run], ['3D-Refine', 'undefined'], 'the way in queues nothing');
-  } finally {
-    await timers.tick();
-    timers.release();
-    globalThis.fetch = fetchWas;
-    store.jobs = [];
   }
 });
