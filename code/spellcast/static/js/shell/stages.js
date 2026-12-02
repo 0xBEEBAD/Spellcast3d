@@ -14,6 +14,10 @@ import { STAGES, emit, store } from '../store.js';
 export const STAGE_INFO = {
   images: { title: 'Images', heading: 'All Images', tip: 'Give every prop its picture: import one, or generate it from your words' },
   mesh: { title: '3D', heading: 'All 3D', tip: 'Every picture becomes a 3D model' },
+  refine: {
+    title: '3D-Refine', heading: '3D-Refine All',
+    tip: 'Hi3D goes over the 3D models once more by their pictures: cleaner surfaces and crisper edges',
+  },
   omnitexture: {
     title: 'Omni-Texture', heading: 'Omni-Texture All',
     tip: 'A new, sharper colour texture for the props you choose, painted by the image generator from a few sides',
@@ -25,10 +29,16 @@ export const STAGE_INFO = {
 
 // The stages an artist may skip (the header's "Skip"; the hub's paths.SKIPPABLE_STAGES): the buttons that lead from
 // stage to stage pass over a skipped one. It is still there: a click on it in the header goes to it.
-export const SKIPPABLE = ['omnitexture', 'retopo', 'projection'];
+export const SKIPPABLE = ['refine', 'omnitexture', 'retopo', 'projection'];
+// Skipped until the hub's settings are read, as in a new installation (defaults.json): 3D-Refine, which needs Hi3D's
+// models - a download of its own -, is taken in on purpose.
+const SKIPPED_AT_FIRST = ['refine'];
 
 /** The stages skipped now (the setting "skip_stages": the artist's way of working, in every project). */
-export const skippedStages = () => SKIPPABLE.filter((stage) => store.settings?.skip_stages?.includes(stage));
+export const skippedStages = () => {
+  const skipped = store.settings?.skip_stages || SKIPPED_AT_FIRST;
+  return SKIPPABLE.filter((stage) => skipped.includes(stage));
+};
 
 /** Skips `stage` from now on (on), or takes it into the way again. */
 export async function skipStage(stage, on) {

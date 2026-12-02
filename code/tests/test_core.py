@@ -264,14 +264,15 @@ def test_the_stages_the_page_passes_over_are_a_setting(tmp_path: Path) -> None:
     import re
 
     s = make_settings(tmp_path)
-    assert s.get()["skip_stages"] == []
+    assert s.get()["skip_stages"] == ["refine"]       # (3D-Refine needs a download of its own: taken in on purpose)
     assert s.patch({"skip_stages": ["retopo", "projection"]})["skip_stages"] == ["retopo", "projection"]
     assert make_settings(tmp_path).get()["skip_stages"] == ["retopo", "projection"]         # read again from the file
     assert s.patch({"skip_stages": []})["skip_stages"] == []
     for refused in (["images"], ["rig"], ["mesh", "retopo"], "retopo", [3]):
         with pytest.raises(SettingsError, match="skip_stages"):
             s.patch({"skip_stages": refused})
-    assert set(paths.SKIPPABLE_STAGES) < set(paths.STAGE_TOOLS) and "rig" not in paths.SKIPPABLE_STAGES
+    assert set(paths.SKIPPABLE_STAGES) < set(paths.PAGE_STAGES) and "rig" not in paths.SKIPPABLE_STAGES
+    assert [s for s in paths.PAGE_STAGES if s != "refine"] == list(paths.STAGE_TOOLS)
     page = (paths.PACKAGE / "static" / "js" / "shell" / "stages.js").read_text(encoding="utf-8")
     listed = re.search(r"export const SKIPPABLE = \[([^\]]*)\];", page)
     assert listed and tuple(re.findall(r"'(\w+)'", listed.group(1))) == paths.SKIPPABLE_STAGES

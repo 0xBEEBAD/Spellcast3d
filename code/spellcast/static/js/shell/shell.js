@@ -6,7 +6,7 @@
 
 import { api } from '../api.js';
 import { h, isTyping } from '../dom.js';
-import { STAGES, boxesOf, draftOf, emit, on, stageTool, store } from '../store.js';
+import { STAGES, boxesOf, draftOf, emit, on, stageTool, store, workStage } from '../store.js';
 import { updateUi, warmTool } from '../actions.js';
 import { warmAsk } from '../stages/rules.js';
 import { spinner } from '../controls.js';
@@ -114,7 +114,7 @@ function renderNow() {
   const shown = shownId();
   list.render(ctx, view, shown);
   column.render(view, ctx, shown, guard(() => callToAction(state.views, state.stage, makeCtx)) || null);
-  statusLine.render(state.stage, shown);
+  statusLine.render(workStage(state.stage), shown);
   // The tiles' small pictures (and the views' snapshots) are made in the background.
   syncThumbs(state.stage, state.settled);
 }

@@ -307,6 +307,9 @@ BAKED_AGAIN = "This prop was baked again meanwhile, so the painting on the old t
 # as it was made is kept beside it the first time (UNSCULPTED), for "Reset shape".
 MAX_SHAPE_VERTICES = 4_000_000
 UNSCULPTED = "unsculpted.glb"
+# A model that Hi3D refined (a 3D job with the parameter "refine") replaces the prop's; the model as it was before the
+# first refinement is kept beside it (mesh.unrefined), for "Back to the original" (ProjectStore.unrefine).
+UNREFINED = "unrefined.glb"
 MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of the old one was not saved."
 MODEL_IN_USE = "The 3D model's file is held by another program just now. The shape is saved once it is free."
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
@@ -1284,7 +1287,7 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
     data.setdefault("updated", data["created"])
     ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
     stage = ui.get("stage")
-    if stage not in STAGE_IDS:
+    if stage not in paths.PAGE_STAGES:
         row = ui.get("active_row")
         old = isinstance(row, int) and not isinstance(row, bool) and 0 <= row < len(_OLD_UI_ROWS)
         stage = _OLD_UI_ROWS[row] if old else DEFAULT_UI["stage"]
@@ -1991,6 +1994,10 @@ class ProjectStore:
                 block.pop("sculpted", None)
                 if block.pop("unsculpted", None):       # the model before this one, as IT was made
                     _unlink_quietly(self.prop_dir(project, prop_id) / PurePosixPath(patch["glb"] or "x").parent / UNSCULPTED)
+                if not patch.get("refined"):            # a model made anew: nothing of an earlier refinement is its
+                    block.pop("refined", None)
+                    if block.pop("unrefined", None):
+                        _unlink_quietly(self.prop_dir(project, prop_id) / "mesh" / UNREFINED)
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D
@@ -2323,6 +2330,31 @@ class ProjectStore:
             if not prop["mesh"].get("unsculpted") or not original.is_file():
                 raise ProjectError("This 3D model has the shape it was made with.", 404)
             self._write_model(model, original.read_bytes())
+            _shape_changed(prop, sculpted=False)
+            out = copy.deepcopy(prop)
+        _unlink_quietly(original)
+        return out
+
+    def unrefine(self, project: str, prop_id: str, glb: Any) -> dict[str, Any]:
+        """The prop's 3D model `glb` is again the one it was before Hi3D refined it (mesh.unrefined) -> the prop,
+        without mesh.refined, its numbers those of the model that is back. What was made from the refined model is
+        of an older one now. 404 / 409 as _sculpted_model; 404 when it was never refined or the kept file is gone;
+        423 when the file cannot be written just now."""
+        model = self._sculpted_model(project, prop_id, glb)
+        with self._editing(project) as proj:
+            prop = _find_prop(proj, prop_id, copy_=False)
+            block = prop["mesh"]
+            if block.get("glb") != glb:
+                raise ProjectError(MADE_AGAIN, 409)
+            original = self.prop_dir(project, prop_id) / PurePosixPath(str(block.get("unrefined") or "x"))
+            if not block.get("unrefined") or not original.is_file():
+                raise ProjectError("This 3D model is as it was made: nothing refined it.", 404)
+            self._write_model(model, original.read_bytes())
+            before = (block.pop("refined", None) or {}).get("before") or {}
+            block.pop("unrefined", None)
+            for key in ("stats", "geometry", "textured"):
+                if key in before:
+                    block[key] = before[key]
             _shape_changed(prop, sculpted=False)
             out = copy.deepcopy(prop)
         _unlink_quietly(original)

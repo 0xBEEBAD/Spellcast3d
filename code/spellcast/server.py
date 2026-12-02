@@ -1099,6 +1099,15 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                 hub.check_sculpt(project, prop_id)
                 return await asyncio.to_thread(hub.store.unsculpt, project, prop_id, glb)
 
+    @app.post("/api/projects/{project}/props/{prop_id}/mesh/unrefine")
+    async def unrefine_model(project: str, prop_id: str, glb: str) -> dict[str, Any]:
+        """The prop's 3D model (?glb=) is again the one it was before Hi3D refined it -> the prop, without
+        mesh.refined (ProjectStore.unrefine). 404 never refined, 409 and 423 as PUT .../mesh/shape."""
+        async with hub.export_lock:
+            with hub.importing_into(project):
+                hub.check_sculpt(project, prop_id)
+                return await asyncio.to_thread(hub.store.unrefine, project, prop_id, glb)
+
     @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/mask")
     async def put_omnitexture_mask(project: str, prop_id: str, request: Request, glb: str) -> dict[str, Any]:
         """Body: what the artist masked on the prop's OmniTextured model (?glb=: the one on the page), a PNG of

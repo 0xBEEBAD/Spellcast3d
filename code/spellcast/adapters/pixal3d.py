@@ -45,8 +45,8 @@ import httpx
 
 from .. import gpu, paths
 from ..install import models
-from ..projects import (GEOMETRIES, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views, mesh_geometry, mesh_source,
-                        tileable_prop)
+from ..projects import (GEOMETRIES, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views, mesh_geometry,
+                        mesh_source, tileable_prop)
 from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, BatchItem, LaunchSpec, StageError,
                    ToolAdapter, ToolNeedsRestart)
 
@@ -90,6 +90,14 @@ HI3D_MISSING = ("Hi3D’s AI models are not on this PC yet, so this prop could n
                 "3D stage, press “Download” (or wait for the download to finish), or pick Pixal3D.")
 OUT_OF_VIDEO_MEMORY = "This prop needs more video memory than the card has free."
 CLOSE_GPU_PROGRAMS = "Close other programs that use the graphics card"
+# A 3D job's parameter "refine": Hi3D's last passes, this many, run on the prop's 3D model (launchers/pixal3d_server.py
+# REFINE_PASSES), at Hi3D's finest grid whatever the model was made at. Only a model made here lies where its picture's
+# conditioning expects it.
+REFINE_PASSES = (1, 2)
+REFINE_RESOLUTION = 1536
+REFINE_NO_MODEL = "This prop has no 3D model to refine yet: make it in 3D first."
+REFINE_IMPORTED = ("This 3D model is your own imported one. A model is refined by the picture it was made from, which "
+                   "an imported model has not.")
 NO_GLB = ("Pixal3D reported success but no GLB file appeared. Check the Pixal3D log (Settings > Debugging) and "
           "try again.")
 
@@ -138,6 +146,9 @@ class Pixal3DAdapter(ToolAdapter):
         """The geometry a job asks for must be one there is (a prop's own is repaired when its project is read)."""
         if "geometry" in settings and settings["geometry"] not in GEOMETRIES:
             raise StageError("The shape must be made by Hi3D or Pixal3D. Pick it again under Shape in 3D.")
+        asked = settings.get("refine")
+        if asked is not None and (isinstance(asked, bool) or asked not in REFINE_PASSES):
+            raise StageError("A 3D model is refined in one pass or two. Pick it again in 3D-Refine.")
 
     # ---- process lifecycle ----------------------------------------------
     def launch_spec(self, port: int, settings: dict[str, Any]) -> LaunchSpec:
@@ -273,6 +284,8 @@ class Pixal3DAdapter(ToolAdapter):
         except (TypeError, ValueError):
             raise StageError("A mesh setting is not a number. Check seed, quality, detail and "
                              "texture size of this prop in 3D.") from None
+        if params.get("refine"):
+            body.update(self._refining(prop, params, prop_dir))
         out = prop_dir / "mesh" / "mesh.glb"
         out.parent.mkdir(parents=True, exist_ok=True)
         for stale in out.parent.glob("mesh.*.partial.glb"):   # left over if the hub was closed mid-run
@@ -281,6 +294,23 @@ class Pixal3DAdapter(ToolAdapter):
         partial = out.with_name(f"mesh.{uuid.uuid4().hex[:8]}.partial.glb")
         body["out_path"] = str(partial.resolve())
         return _Request(body, out, partial, warning)
+
+    @staticmethod
+    def _refining(prop: dict[str, Any], params: dict[str, Any], prop_dir: Path) -> dict[str, Any]:
+        """What a request that refines the prop's 3D model says over one that makes it (the parameter "refine": Hi3D's
+        last passes, that many): the model's file, Hi3D at its finest grid, the texture as the model has it, and the
+        model's own seed where it is known, so that its texture is drawn as before. StageError where there is no
+        model made here."""
+        made = prop.get("mesh") or {}
+        if made.get("imported"):
+            raise StageError(REFINE_IMPORTED)
+        model = prop_dir / str(made.get("glb") or "missing")
+        if not made.get("glb") or not model.is_file():
+            raise StageError(REFINE_NO_MODEL)
+        seed = (made.get("stats") or {}).get("seed")
+        return {"geometry": "hi3d", "resolution": REFINE_RESOLUTION, "textured": made.get("textured") is not False,
+                "refine_from": str(model.resolve()), "refine_passes": int(params["refine"]),
+                **({"seed": seed} if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else {})}
 
     def _result(self, prop: dict[str, Any], request: _Request, result: dict[str, Any]) -> dict[str, Any]:
         """The patch of a prop Pixal3D made (`result`: its entry's "result" in the batch). Everything the
@@ -297,10 +327,20 @@ class Pixal3DAdapter(ToolAdapter):
                  "mode": result["mode"] if result.get("mode") in MODES else "multi" if used > 1 else "single",
                  "warning": " ".join(warnings) or None,
                  "ss_retries": _count(result.get("ss_retries"), 0)}
-        return {"glb": f"mesh/{request.out.name}", "source": mesh_source(prop.get("images") or {}), "stats": stats,
-                "geometry": request.body["geometry"],
-                # (as Pixal3D says it made it: one that knows no such choice made the texture)
-                "textured": result.get("textured") is not False}
+        patch = {"glb": f"mesh/{request.out.name}", "source": mesh_source(prop.get("images") or {}), "stats": stats,
+                 "geometry": request.body["geometry"],
+                 # (as Pixal3D says it made it: one that knows no such choice made the texture)
+                 "textured": result.get("textured") is not False}
+        if request.body.get("refine_from"):
+            # The model stays the one its geometry made, refined: how often, and what the model said of itself
+            # before the first time (projects.ProjectStore.unrefine gives that back with the model kept beside it).
+            was = prop.get("mesh") or {}
+            earlier = was.get("refined") if isinstance(was.get("refined"), dict) else {}
+            before = earlier.get("before") or {key: was.get(key) for key in ("stats", "geometry", "textured")}
+            patch.update(geometry=was.get("geometry"), unrefined=f"mesh/{UNREFINED}",
+                         refined={"passes": int(earlier.get("passes") or 0) + request.body["refine_passes"],
+                                  "before": before})
+        return patch
 
     async def _start(self, ctx: BatchContext, requests: dict[str, _Request]) -> None:
         """POST /spellcast/batch. Raises ToolNeedsRestart when Pixal3D cannot take it now (no answer, or it
@@ -492,6 +532,8 @@ class Pixal3DAdapter(ToolAdapter):
                     return
                 raise StageError(NO_GLB)
             try:
+                if request.body.get("refine_from") and not (request.out.with_name(UNREFINED)).is_file():
+                    shutil.copy2(request.out, request.out.with_name(UNREFINED))     # the model as it was, kept once
                 os.replace(request.partial, request.out)
             except OSError:
                 raise StageError(f"Could not save mesh/{request.out.name}: it may be open in another program. "

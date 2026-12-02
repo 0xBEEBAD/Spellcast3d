@@ -74,6 +74,7 @@ START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcas
 ATTN_BACKENDS = ("flash_attn", "sdpa", "xformers")
 RESOLUTIONS = (1024, 1536)
 GEOMETRIES = ("pixal3d", "hi3d")    # whose networks make a prop's shape; the texture is Pixal3D's either way
+REFINE_PASSES = (1, 2)              # Hi3D's last passes a refined model goes through: the finest, or the two finest
 FIRST_JOBS = {"single": "sv", "multi": "mv"}   # --first-job (adapters/pixal3d.py MODES) -> pixal3d_mv's mode
 
 # Progress session id of hub generations in app.py's file-based progress store.
@@ -195,6 +196,10 @@ class GenerateRequest(BaseModel):
     views_dir: str | None = None          # where to save the views the model saw (<n>_<view>.png)
     geometry: str = "pixal3d"             # GEOMETRIES (a batch only; /spellcast/generate is Pixal3D's own)
     textured: bool = True                 # False: the shape alone, flat maps on its UVs (a batch only: glb_steps)
+    # A 3D model that exists, refined (a batch only, geometry "hi3d"): its file - a GLB this launcher wrote, whose
+    # points are the engine's own (mesh_to_refine) -, and how many of Hi3D's last passes run on it (REFINE_PASSES)
+    refine_from: str | None = None
+    refine_passes: int = 1
 
 
 class BatchItem(GenerateRequest):
@@ -1250,6 +1255,12 @@ def validate(req: GenerateRequest, projects_root: Path | None = None, work_dir: 
         return f"Quality must be 1024 or 1536 (got {req.resolution})."
     if req.geometry not in GEOMETRIES:
         return f"The geometry must be Pixal3D or Hi3D (got {req.geometry})."
+    if req.refine_from is not None:
+        if req.geometry != "hi3d" or req.refine_passes not in REFINE_PASSES:
+            return (f"A 3D model is refined by Hi3D, in {' or '.join(map(str, REFINE_PASSES))} passes "
+                    f"(got {req.geometry}, {req.refine_passes}).")
+        if not Path(req.refine_from).is_file():
+            return f"The 3D model to refine was not found: {req.refine_from}. Make it again and retry."
     if req.decimation_target < 1000:
         return f"Detail must be at least 1000 faces (got {req.decimation_target})."
     if not 256 <= req.texture_size <= 8192:
@@ -1710,7 +1721,7 @@ class BatchHooks:
         if payload is not None and pixal3d_mv.prop_gone(payload.out_path):
             raise staged_module().PropFailed(pixal3d_mv.PROP_DELETED, "input")
 
-    def prepare(self, req: Any, matte: Callable[[Any], Any]) -> Any:
+    def pictures(self, req: Any, matte: Callable[[Any], Any]) -> Any:
         """The prop's picture, cut out and framed as the models take it: one RGB picture on black, or for a
         prop made from several views its framed RGBA views, the front one first. `matte` removes a
         background with the engine's model. The views are saved to the request's views_dir. The pictures come from
@@ -1740,6 +1751,16 @@ class BatchHooks:
         if cutout:
             return types.Prepared(images=[image], meta={}, cutout=cutout[0])
         return types.Prepared(images=[image], meta={})
+
+    def prepare(self, req: Any, matte: Callable[[Any], Any]) -> Any:
+        """The prop's picture(s) as the models take them (pictures), and for a model that is refined its mesh."""
+        prepared = self.pictures(req, matte)
+        if getattr(req.payload, "refine_from", None):
+            try:
+                prepared.mesh = mesh_to_refine(req.payload.refine_from)
+            except Exception as exc:
+                raise staged_module().PropFailed(f"The 3D model to refine could not be read ({exc}).", "input") from None
+        return prepared
 
     def camera(self, req: Any, image: Any, moge: Any) -> dict[str, float]:
         """The camera of a prop made from one picture, estimated by `moge` (on the card) from the prepared
@@ -2080,7 +2101,7 @@ class BatchRunner:
                 id=prop_id, seed=seed, resolution=payload.resolution, multi=multi,
                 sampler_params=samplers, max_num_tokens=tokens,
                 request_hash=fingerprint(payload, seed, multi, samplers, tokens), payload=payload, **geometry,
-                **(without_texture(payload) or {})))
+                **(without_texture(payload) or {}), **refining(payload)))
         ahead = getattr(self.hooks, "ahead", None)
 
         def on_event(event: Any) -> None:
@@ -2147,9 +2168,41 @@ def fingerprint(payload: BatchItem, seed: int, multi: bool, samplers: dict[str, 
             size = changed = None
         pictures.append({"size": size, "changed": changed, "rect": rect, "azimuth": azimuth})
     geometry = {"geometry": payload.geometry} if payload.geometry != "pixal3d" else {}
+    refined = {}
+    if getattr(payload, "refine_from", None):       # the model refined is part of what the result is made from
+        try:
+            stat = os.stat(payload.refine_from)
+            refined = {"refine": {"size": stat.st_size, "changed": stat.st_mtime_ns, **refining(payload)}}
+        except OSError:
+            refined = {"refine": {"size": None, "changed": None, **refining(payload)}}
     return pixal3d_batch.request_hash(seed=seed, resolution=payload.resolution, multi=multi, sampler_params=samplers,
                                       max_num_tokens=max_num_tokens, pictures=pictures, **geometry,
-                                      **(without_texture(payload) or {}))
+                                      **(without_texture(payload) or {}), **refined)
+
+
+def refining(payload: Any) -> dict[str, int]:
+    """{"refine_passes": n} for a request that refines a model that exists (the engine's PropRequest.refine_passes),
+    else {}."""
+    return {"refine_passes": int(payload.refine_passes)} if getattr(payload, "refine_from", None) else {}
+
+
+def mesh_to_refine(path: str) -> tuple[Any, Any]:
+    """The mesh of a GLB this launcher wrote, for the engine to refine: (points [V, 3] float32, faces [F, 3] int32).
+    The file's points are the engine's own: the turn the GLB step gives a mesh (y and z swapped, y turned over) and
+    GLB_ROTATION undo each other, and nothing scales or moves it - so the refined shape lies where the pictures'
+    conditioning expects it. A point past the engine's cube says the file is not one of ours."""
+    import numpy as np
+    import trimesh
+
+    mesh = trimesh.load(path, force="mesh", process=False)
+    points = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
+    faces = np.ascontiguousarray(mesh.faces, dtype=np.int32)
+    if len(faces) == 0:
+        raise ValueError("it has no faces")
+    furthest = float(np.abs(points).max())
+    if furthest > 0.55:
+        raise ValueError(f"it is not a model made here: it reaches {furthest:.2f} from its middle, past the 0.5 of one")
+    return points, faces
 
 
 def without_texture(payload: Any) -> dict[str, bool] | None:

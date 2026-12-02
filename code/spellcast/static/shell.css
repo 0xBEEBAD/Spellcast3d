@@ -277,7 +277,7 @@ pre.log {
 .st-skip:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.28); }
 .st-link { flex: 0 1 26px; min-width: 6px; height: 2px; border-radius: 1px; background: var(--line-2); }
 .st-link.past { background: var(--accent); opacity: 0.7; }
-@media (max-width: 1199px) {
+@media (max-width: 1299px) {
   .st-step:not(.on) > .st-name { display: none; }
   .st-step:not(.on) { padding: 0 6px; }
 }

@@ -1191,26 +1191,26 @@ test('the header shows where the artist is among the stages, and a stage clicked
   const host = new FakeEl('header');
   mountHeader(host);
   const steps = () => host.byClass('st-step');
-  assert.deepEqual(steps().map((s) => s.byClass('st-name')[0].textContent), ['Images', '3D', 'Omni-Texture', 'Retopo', 'Projection', 'Export']);
-  assert.deepEqual(steps().map((s) => s.byClass('st-n')[0].textContent), ['1', '2', '3', '4', '5', '6']);
+  assert.deepEqual(steps().map((s) => s.byClass('st-name')[0].textContent), ['Images', '3D', '3D-Refine', 'Omni-Texture', 'Retopo', 'Projection', 'Export']);
+  assert.deepEqual(steps().map((s) => s.byClass('st-n')[0].textContent), ['1', '2', '3', '4', '5', '6', '7']);
   const marks = () => steps().map((s) => (s.classList.contains('on') ? 'on' : s.classList.contains('past') ? 'past' : '')).join(',');
-  assert.equal(marks(), 'past,past,on,,,');
-  assert.deepEqual(steps().map((s) => s.getAttribute('aria-current')), [null, null, 'step', null, null, null]);
-  assert.deepEqual(host.byClass('st-link').map((l) => l.classList.contains('past')), [true, true, false, false, false], 'the line is lit as far as the artist is');
+  assert.equal(marks(), 'past,past,past,on,,,');
+  assert.deepEqual(steps().map((s) => s.getAttribute('aria-current')), [null, null, null, 'step', null, null, null]);
+  assert.deepEqual(host.byClass('st-link').map((l) => l.classList.contains('past')), [true, true, true, false, false, false], 'the line is lit as far as the artist is');
   assert.equal(host.byClass('tagline').length, 0);
   // A click asks; the shell moves the page and says where it is.
   const asked = [];
   on('goto-stage', (stage) => asked.push(stage));
-  steps()[4].click();
+  steps()[5].click();
   steps()[0].click();
   assert.deepEqual(asked, ['projection', 'images']);
-  assert.equal(marks(), 'past,past,on,,,', 'not there until the shell says so');
+  assert.equal(marks(), 'past,past,past,on,,,', 'not there until the shell says so');
   store.project.ui.stage = 'images';
   emit('stage', 'images');
-  assert.equal(marks(), 'on,,,,,');
+  assert.equal(marks(), 'on,,,,,,');
   store.project.ui.stage = STAGES.at(-1);
   emit('stage', STAGES.at(-1));
-  assert.equal(marks(), 'past,past,past,past,past,on');
+  assert.equal(marks(), 'past,past,past,past,past,past,on');
   // No project open: no stages.
   const open = store.project;
   store.project = null;
@@ -1268,24 +1268,27 @@ test('arriving at a stage with number boxes on the tiles: a ring out of each box
 
 test('a skipped stage is passed over: the stage after, the stage before, what holds the props back, and the call to action', async () => {
   const { callToAction, heldOnTheWay, nextStage, prevStage, skippedStages, SKIPPABLE } = await load('shell/stages.js');
-  assert.deepEqual(SKIPPABLE, ['omnitexture', 'retopo', 'projection'], 'never the first two stages, nor the last');
+  assert.deepEqual(SKIPPABLE, ['refine', 'omnitexture', 'retopo', 'projection'], 'never the first two stages, nor the last');
   const way = (skip) => ['images', 'mesh', 'omnitexture', 'retopo', 'projection', 'rig'].map((s) => `${prevStage(s, skip) || '-'}<${s}>${nextStage(s, skip) || '-'}`);
-  assert.deepEqual(way([]), ['-<images>mesh', 'images<mesh>omnitexture', 'mesh<omnitexture>retopo', 'omnitexture<retopo>projection',
+  assert.deepEqual(way(['refine']), ['-<images>mesh', 'images<mesh>omnitexture', 'mesh<omnitexture>retopo', 'omnitexture<retopo>projection',
     'retopo<projection>rig', 'projection<rig>-']);
-  assert.deepEqual(way(['omnitexture', 'retopo', 'projection']), ['-<images>mesh', 'images<mesh>rig', 'mesh<omnitexture>rig',
+  assert.deepEqual([nextStage('mesh', []), prevStage('omnitexture', []), prevStage('refine', []), nextStage('refine', [])],
+    ['refine', 'refine', 'mesh', 'omnitexture'], '3D-Refine taken in: between 3D and Omni-Texture');
+  assert.deepEqual(way(['refine', 'omnitexture', 'retopo', 'projection']), ['-<images>mesh', 'images<mesh>rig', 'mesh<omnitexture>rig',
     'mesh<retopo>rig', 'mesh<projection>rig', 'mesh<rig>-'], 'from a skipped stage too, should the artist have gone there');
-  assert.deepEqual(way(['retopo']).slice(2, 5), ['mesh<omnitexture>projection', 'omnitexture<retopo>projection', 'omnitexture<projection>rig']);
+  assert.deepEqual(way(['refine', 'retopo']).slice(2, 5), ['mesh<omnitexture>projection', 'omnitexture<retopo>projection', 'omnitexture<projection>rig']);
   // The setting is read as the stages that may be skipped, whatever else a file holds.
   store.settings = { skip_stages: ['projection', 'images', 'omnitexture', 'nonsense'] };
   assert.deepEqual(skippedStages(), ['omnitexture', 'projection']);
-  assert.equal(nextStage('mesh'), 'retopo');
+  assert.equal(nextStage('mesh'), 'refine');
   store.settings = null;
-  assert.deepEqual(skippedStages(), []);
+  assert.deepEqual(skippedStages(), ['refine'], 'until the settings are read: as a new installation has it');
   // A skipped stage holds nothing back.
   const held = { enabled: false, blocked: true, hint: 'Pick them first.' };
   const gateOf = (stage) => (stage === 'retopo' ? held : { enabled: true });
   assert.deepEqual(heldOnTheWay('mesh', 'rig', gateOf, []), { stage: 'retopo', hint: 'Pick them first.' });
   assert.equal(heldOnTheWay('mesh', 'rig', gateOf, ['retopo']), null);
+  const R = ['refine'];       // (the views below are those of the stages without 3D-Refine)
   // The call to action is the entered stage's: its words, its explanation, its work; the stage left says whether
   // its props may go, and the entered one whether it takes them.
   const ran = [];
@@ -1299,14 +1302,14 @@ test('a skipped stage is passed over: the stage after, the stage before, what ho
   };
   const asked = [];
   const call = (stage, skip) => callToAction(views, stage, (s) => { asked.push(s); return {}; }, skip);
-  assert.deepEqual(call('mesh', []), { next: 'omnitexture', label: 'Omni-Texture', hover: 'Paint some.', gate: { enabled: true } });
-  assert.deepEqual(call('omnitexture', []), { next: 'retopo', label: 'Retopo', hover: 'Clean meshes.', gate: { enabled: false, hint: 'Models first.' } });
+  assert.deepEqual(call('mesh', R), { next: 'omnitexture', label: 'Omni-Texture', hover: 'Paint some.', gate: { enabled: true } });
+  assert.deepEqual(call('omnitexture', R), { next: 'retopo', label: 'Retopo', hover: 'Clean meshes.', gate: { enabled: false, hint: 'Models first.' } });
   assert.deepEqual(asked, ['mesh', 'omnitexture', 'retopo', 'retopo'], 'each view is asked with its own context');
-  assert.deepEqual(call('retopo', []), { next: 'projection', label: 'Project textures', hover: 'Pick them first.', gate: held },
+  assert.deepEqual(call('retopo', R), { next: 'projection', label: 'Project textures', hover: 'Pick them first.', gate: held },
     'held back: the hover says why, whatever the next stage would explain');
-  assert.deepEqual(call('mesh', ['omnitexture', 'retopo', 'projection']), { next: 'rig', label: 'Export all', hover: 'Save.', gate: { enabled: true } });
-  assert.deepEqual(call('mesh', ['omnitexture']).label, 'Retopo');
-  assert.equal(call('rig', []), null, 'the last stage has none');
+  assert.deepEqual(call('mesh', [...R, 'omnitexture', 'retopo', 'projection']), { next: 'rig', label: 'Export all', hover: 'Save.', gate: { enabled: true } });
+  assert.deepEqual(call('mesh', [...R, 'omnitexture']).label, 'Retopo');
+  assert.equal(call('rig', R), null, 'the last stage has none');
   assert.deepEqual(ran, [], 'asking never does the work');
 });
 
@@ -1315,9 +1318,10 @@ test('the stages as they are: every call to action is the next stage\'s, and wit
   const views = await loadViews();
   reset({ props: [prop(1)] });
   const label = (stage, skip = []) => callToAction(views, stage, () => ctxOf(), skip)?.label ?? null;
-  assert.deepEqual(['images', 'mesh', 'omnitexture', 'retopo', 'projection', 'rig'].map((s) => label(s)),
-    ['Generate 3D', 'Omni-Texture', 'Retopo', 'Project textures', 'Export all', null]);
-  const skip = ['omnitexture', 'retopo', 'projection'];
+  assert.deepEqual(['images', 'mesh', 'refine', 'omnitexture', 'retopo', 'projection', 'rig'].map((s) => label(s)),
+    ['Generate 3D', '3D-Refine', 'Omni-Texture', 'Retopo', 'Project textures', 'Export all', null]);
+  assert.equal(label('mesh', ['refine']), 'Omni-Texture', 'as a new installation has it: 3D-Refine passed over');
+  const skip = ['refine', 'omnitexture', 'retopo', 'projection'];
   assert.deepEqual([label('images', skip), label('mesh', skip)], ['Generate 3D', 'Export all']);
   for (const view of Object.values(views)) assert.equal('onCta' in view || 'ctaLabel' in view || 'ctaHover' in view, false, view.id);
 });
@@ -1341,7 +1345,7 @@ test('the header: a "Skip" button under each stage that may be skipped; a skippe
     mountHeader(host);
     const cells = host.byClass('st-cell');
     const name = (cell) => cell.byClass('st-name')[0].textContent;
-    assert.deepEqual(cells.filter((c) => c.byClass('st-skip').length).map(name), ['Omni-Texture', 'Retopo', 'Projection']);
+    assert.deepEqual(cells.filter((c) => c.byClass('st-skip').length).map(name), ['3D-Refine', 'Omni-Texture', 'Retopo', 'Projection']);
     const retopo = cells.find((c) => name(c) === 'Retopo');
     const [step] = retopo.byClass('st-step');
     const [skip] = retopo.byClass('st-skip');
@@ -1362,9 +1366,68 @@ test('the header: a "Skip" button under each stage that may be skipped; a skippe
     // The setting changed elsewhere: the header follows.
     store.settings = { skip_stages: ['projection'] };
     emit('settings');
-    assert.deepEqual(host.byClass('st-step').map((s) => s.classList.contains('skipped')), [false, false, false, false, true, false]);
+    assert.deepEqual(host.byClass('st-step').map((s) => s.classList.contains('skipped')), [false, false, false, false, false, true, false]);
   } finally {
     globalThis.fetch = fetchWas;
     store.settings = null;
+  }
+});
+
+test('3D-Refine: which models can be refined, what a tile says, and its buttons ask the 3D stage for a job with the passes', async () => {
+  const { default: REFINE, PASSES, cannotRefine, passesOf, toRefine } = await load('stages/refine.js');
+  const made = prop(1, true);
+  const refined = prop(2, true);
+  refined.mesh.refined = { passes: 2 };
+  refined.mesh.unrefined = 'mesh/unrefined.glb';
+  const none = prop(3);
+  const own = prop(4, true);
+  own.mesh.imported = { materials: [] };
+  const texture = prop(5, true);
+  texture.images.settings = { tileable: true };
+  reset({ props: [made, refined, none, own, texture] });
+  assert.deepEqual([made, refined, none, own, texture].map((p) => cannotRefine(p)), ['', '',
+    'No 3D model yet: it is made in 3D first', 'Your own 3D model: one is refined by the picture it was made from',
+    'A tileable texture: it has no 3D model']);
+  assert.deepEqual([made, refined, none, own].map((p) => REFINE.status(p)), [
+    { state: 'idle', message: 'Not refined' }, { state: 'done', message: 'Refined (2 passes)' },
+    { state: 'unreachable', message: 'No 3D model yet: it is made in 3D first' },
+    { state: 'unreachable', message: 'Your own 3D model: one is refined by the picture it was made from' }]);
+  assert.deepEqual(toRefine(store.project.props).map((p) => p.id), ['p_1'], 'every model that can be refined and was not yet');
+  // The passes are the project's, as picked last; anything else is one pass.
+  assert.deepEqual([PASSES, passesOf()], [[1, 2], 1]);
+  store.project.ui.refine_passes = 2;
+  assert.equal(passesOf(), 2);
+  store.project.ui.refine_passes = 7;
+  assert.equal(passesOf(), 1);
+  // The stage's own button: the models still to refine, unless it is only the one on the workbench.
+  const more = prop(6, true);
+  store.project.props.push(more);
+  const row = REFINE.rowAction();
+  assert.equal(row.label, '3D-Refine 2 props');
+  // It asks for a 3D job with the passes - once Hi3D's models are on this PC.
+  const sent = [];
+  const fetchWas = globalThis.fetch;
+  const timers = holdSlowTimers();        // (the page's poll of the job it started never runs here)
+  globalThis.fetch = async (path, init = {}) => {
+    if (init.method === 'POST') sent.push([path, JSON.parse(init.body)]);
+    return { status: 200, text: async () => JSON.stringify(path === '/api/jobs' ? hubJob({ id: 'j9', stage: 'mesh', tool: 'pixal3d', status: 'queued', prop_ids: ['p_1', 'p_6'], progress: {} }) : []) };
+  };
+  try {
+    store.status.hi3d = { available: true, code: true };
+    store.project.ui.refine_passes = 2;
+    await row.run();
+    assert.deepEqual(sent.filter(([path]) => path === '/api/jobs'), [['/api/jobs', { stage: 'mesh', project: 'Props', prop_ids: ['p_1', 'p_6'], params: { refine: 2 } }]]);
+    // A model in a 3D job is being made: nothing leads on meanwhile, and it is not asked for again.
+    assert.deepEqual(toRefine(store.project.props).map((p) => p.id), []);
+    assert.equal(REFINE.rowAction(), null);
+    assert.deepEqual(REFINE.ctaEnabled(), { enabled: false, blocked: true, hint: 'The 3D models are being made. Wait until they are done.' });
+    store.jobs = [];
+    assert.deepEqual(REFINE.ctaEnabled(), { enabled: true });
+    assert.deepEqual([REFINE.enter.label, typeof REFINE.enter.run], ['3D-Refine', 'undefined'], 'the way in queues nothing');
+  } finally {
+    await timers.tick();
+    timers.release();
+    globalThis.fetch = fetchWas;
+    store.jobs = [];
   }
 });
