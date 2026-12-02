@@ -243,6 +243,44 @@ def test_api_status_says_whether_hi3d_is_on_this_pc(tmp_path: Path, monkeypatch:
         assert refused.status_code == 409 and "not part of this Spellcast3D" in refused.json()["detail"]
 
 
+def test_the_hub_fetches_hi3d_after_the_installer_only_where_it_was_started_to(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """create_app(fetch_hi3d=True), the real hub's choice: /api/status says Hi3D's models wait for the installer,
+    then the download is started. Without the choice (every other test's hub) an installer starts no download."""
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<h1>Spellcast3D</h1>", encoding="utf-8")
+    started: list[str] = []
+    monkeypatch.setattr(model_downloads.BackgroundDownload, "start", lambda self: started.append(self.model))
+    go = tmp_path / "go"
+
+    def hub(name: str, **choice: Any) -> Any:
+        script = f"import pathlib, time\nwhile not pathlib.Path({str(go)!r}).exists():\n    time.sleep(0.05)\n"
+        installer = BackgroundInstall([sys.executable, "-c", script], progress_file=tmp_path / f"{name}.json",
+                                      lock_file=tmp_path / f"{name}.lock")
+        return create_app({"pixal3d": FakeAdapter("pixal3d", "mesh", True, tmp_path)}, settings=make_settings(tmp_path),
+                          store=ProjectStore(tmp_path / name), static_dir=static, logs_dir=tmp_path / "logs",
+                          installer=installer, **choice)
+
+    def hi3d(client: TestClient) -> dict[str, Any]:
+        return client.get("/api/status").json()["hi3d"]
+
+    with TestClient(hub("chosen", fetch_hi3d=True), base_url="http://127.0.0.1") as chosen, \
+            TestClient(hub("plain"), base_url="http://127.0.0.1") as plain:
+        waiting = hi3d(chosen)
+        assert (waiting["downloading"], waiting["waiting"], waiting["available"]) == (True, True, False)
+        assert hi3d(plain)["downloading"] is False and started == []
+        go.write_text("", encoding="utf-8")
+        deadline = time.monotonic() + 20
+        while started != ["hi3d"] or chosen.get("/api/status").json()["install"]["running"] \
+                or plain.get("/api/status").json()["install"]["running"]:
+            assert time.monotonic() < deadline, started
+            time.sleep(0.05)
+        time.sleep(0.3)
+        assert started == ["hi3d"], "the hub that was not started to fetch it starts no download"
+        assert hi3d(chosen)["waiting"] is False
+
+
 FAKE_HI3D_DOWNLOAD = r'''
 import json, sys, time
 from pathlib import Path

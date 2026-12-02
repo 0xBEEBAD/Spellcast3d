@@ -171,7 +171,8 @@ def main(argv: list[str] | None = None) -> int:
     # The .bat installed only the hub: the tools are installed (or updated) now, while the page is open.
     installer = None if args.no_install else BackgroundInstall(
         installer_argv(), echo=console_echo if hub_has_console() else None, page_url=url)
-    app = create_app(settings=settings, hub_port=port, allow_remote=allow_remote, installer=installer)
+    app = create_app(settings=settings, hub_port=port, allow_remote=allow_remote, installer=installer,
+                     fetch_hi3d=installer is not None)
     config = uvicorn.Config(app, host=args.host, port=port, log_config=None, access_log=False,
                             timeout_graceful_shutdown=5)
     server = uvicorn.Server(config)

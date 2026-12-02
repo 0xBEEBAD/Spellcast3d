@@ -163,6 +163,7 @@ class Hub:
     qwen_full_download: model_downloads.BackgroundDownload | None = None    # the full Qwen-Image 2.1, on request
     flux3_download: model_downloads.BackgroundDownload | None = None        # FLUX.3 Image Klein, on request
     hi3d_download: model_downloads.BackgroundDownload | None = None         # Hi3D's AI models, with the installation
+    hi3d_fetch: "asyncio.Task[None] | None" = None    # ... its start by the hub itself, waiting for the installer
     config: dict[str, Any] = field(default_factory=dict)              # config_status() when the hub started
     config_watch: ConfigWatch | None = None
     # stage -> the registered tools that run it (paths.STAGE_TOOLS order): the Images stage has the one image
@@ -564,6 +565,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                qwen_full_download: model_downloads.BackgroundDownload | None = None,
                flux3_download: model_downloads.BackgroundDownload | None = None,
                hi3d_download: model_downloads.BackgroundDownload | None = None,
+               fetch_hi3d: bool = False,
                show_in_explorer: Callable[[Path, bool], bool] = exports.show_in_explorer,
                converter: exports.Converter = exports.run_export_worker,
                repainter: exports.Repainter = exports.run_repaint_worker,
@@ -581,6 +583,9 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     qwen_full_download: the same for the full Qwen-Image 2.1 of the size the config file picks (default: into
     models/qwen-image, waiting for `installer` to finish with Qwen-Image; tests pass one of their own).
     flux3_download: the same for FLUX.3 Image Klein of that size (default: into models/flux3-klein; tests pass one).
+    hi3d_download: the same for Hi3D's AI models (into models/hi3d). fetch_hi3d: the hub starts that download by itself
+    once `installer` is through (model_downloads.hi3d_with_the_installation): the real hub's choice, never a test's
+    by default.
     show_in_explorer(path, select) opens File Explorer after a save; converter makes the FBX and OBJ
     files, repainter saves a painting into a bake (exports.py). Tests pass stand-ins. prompt_library: the prompt
     library's file (paths.PROMPT_LIBRARY).
@@ -642,10 +647,10 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         await hub.procman.startup()
         hub.jobs = JobQueue(hub.procman, hub.store, hub.settings, hub.adapters, hub.client)
         hub.jobs.start()
-        hi3d_fetch = None
         if hub.install is not None:     # the card is the calibration's alone while the installer measures it
             hub.install.on_tick = lambda: hub.procman.free_card_for_calibration(hub.jobs.tools_at_work())
-            hi3d_fetch = asyncio.create_task(model_downloads.hi3d_with_the_installation(
+        if fetch_hi3d and hub.install is not None:
+            hub.hi3d_fetch = asyncio.create_task(model_downloads.hi3d_with_the_installation(
                 hub.hi3d_download, hub.install, hi3d_usable), name="hi3d-with-the-installation")
         hub.exporter = exports.Exporter(hub.store, converter, hub.can_convert)
         await asyncio.to_thread(hub.store.tidy_untitled)     # empty untitled projects of earlier sessions
@@ -659,8 +664,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
             await hub.procman.stop_all()
             from .adapters import omnitexture
             await asyncio.to_thread(omnitexture.close_fades)         # the edge fade's kept worker
-            if hi3d_fetch is not None:
-                hi3d_fetch.cancel()
+            if hub.hi3d_fetch is not None:
+                hub.hi3d_fetch.cancel()
             if hub.install is not None:
                 await hub.install.close()
             if hub.multiview_download is not None:
@@ -782,10 +787,14 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         """Hi3D's AI models, a download of their own (model_downloads "hi3d"): its snapshot ({"available",
         "downloading", "waiting", "done_bytes", "total_bytes", "error", "finishing": the files are there and Hi3D's
         convolutions are being measured}), "available" only with Hi3D's code here as well, and "code": whether it is
-        (without it no download makes Hi3D work: the page then says Hi3D is not part of this Spellcast3D)."""
+        (without it no download makes Hi3D work: the page then says Hi3D is not part of this Spellcast3D). While the
+        hub's own start of the download still waits for the installer, it is "downloading" and "waiting"."""
         assert hub.hi3d_download is not None
         code = paths.hi3d_code_here()
         state = hub.hi3d_download.snapshot()
+        awaited = hub.hi3d_fetch is not None and not hub.hi3d_fetch.done()
+        if awaited and not state["available"] and not state["downloading"]:
+            state = {**state, "downloading": True, "waiting": True}
         return {**state, "available": state["available"] and code, "code": code}
 
     def flux3_status() -> dict[str, Any]:
