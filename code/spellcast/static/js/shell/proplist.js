@@ -590,20 +590,14 @@ export function createPropList(handlers) {
       ring(tileOf(id), 2);
     },
     /**
-     * "Look here": the number boxes of every tile in view swell a little and a ring goes out of them, twice - the
-     * artist has just come to the stage that has them, and a size is set there, on the tiles, not in the stage's
-     * panel.
+     * "Look here": one ring out of the number boxes of every tile in view - the artist has just come to the stage
+     * that has them, and a size is set there, on the tiles, not in the stage's panel.
      */
     beckonSizes() {
       const view = scroller.getBoundingClientRect();
       for (const t of tiles.values()) {
         const box = t.sizes.getBoundingClientRect();
-        if (t.sizes.hidden || box.bottom <= view.top || box.top >= view.bottom) continue;
-        ripple(t.sizes, { spread: 16, times: 2 });
-        if (fullMotion()) {
-          t.sizes.animate([{ transform: 'none' }, { transform: 'scale(1.06)', offset: 0.4 }, { transform: 'none' }],
-            { duration: 450, easing: 'ease-out', iterations: 2 });
-        }
+        if (!t.sizes.hidden && box.bottom > view.top && box.top < view.bottom) ripple(t.sizes, { spread: 16, times: 1 });
       }
     },
     /** Scrolls the list so the tile shows. */

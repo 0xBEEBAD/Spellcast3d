@@ -1252,8 +1252,16 @@ test('arriving at a stage with number boxes on the tiles: a ring out of each box
   sizes(3).getBoundingClientRect = box(900);       // (scrolled out of the list)
   const rings = () => document.body.children.filter((e) => e.className === 'ripple');
   const before = rings().length;
-  list.beckonSizes();
+  const played = [];
+  const { animate } = FakeEl.prototype;
+  FakeEl.prototype.animate = function (frames, timing) { played.push([this.className, timing?.iterations]); return animate.call(this); };
+  try {
+    list.beckonSizes();
+  } finally {
+    FakeEl.prototype.animate = animate;
+  }
   const made = rings().slice(before);
   assert.equal(made.length, 1);
   assert.match(made[0].style.cssText, /left: 10px; top: 300px; width: 200px; height: 30px/);
+  assert.deepEqual(played, [['ripple', 1]], 'one ring, once; the boxes themselves do not move');
 });
