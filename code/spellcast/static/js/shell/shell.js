@@ -6,13 +6,13 @@
 
 import { api } from '../api.js';
 import { h, isTyping } from '../dom.js';
-import { STAGES, boxesOf, draftOf, on, stageTool, store } from '../store.js';
+import { STAGES, boxesOf, draftOf, emit, on, stageTool, store } from '../store.js';
 import { updateUi, warmTool } from '../actions.js';
 import { warmAsk } from '../stages/rules.js';
 import { spinner } from '../controls.js';
 import { ShellRefusal, dialogOpen, toast, toastError } from '../ui.js';
 import { syncThumbs } from '../stages/thumbs.js';
-import { loadViews, nextStage } from './stages.js';
+import { heldOnTheWay, loadViews, nextStage } from './stages.js';
 import { createPropList } from './proplist.js';
 import { createColumn } from './column.js';
 import { createBench } from './bench.js';
@@ -143,14 +143,19 @@ function enterProject() {
   mountView(state.stage);
   renderNow();
   arrive();
+  list.beckonSizes();
 }
 
 // ---- the stage's tool, started early ----------------------------------------------------------------
 
-/** The artist has arrived at a stage (or the page opened on one): its tool is asked to start early, once. */
+/**
+ * The artist has arrived at a stage (or the page opened on one): its tool is asked to start early, once, and the
+ * header shows where they are.
+ */
 function arrive() {
   warmDue = true;
   warmStage();
+  emit('stage', state.stage);
 }
 
 /**
@@ -249,6 +254,7 @@ async function goto(target, opts = {}) {
     arrive();
     if (state.selectedId) list.reveal(state.selectedId);
     await swipe(frozen, page, down);
+    list.beckonSizes();     // (Retopo's sizes are set on the tiles, where an artist new to the stage does not look)
   } catch (e) {
     console.error(e);
   } finally {
@@ -262,6 +268,19 @@ async function goto(target, opts = {}) {
     queued = null;
     goto(t, o);
   }
+}
+
+/**
+ * The artist clicked a stage in the header: the page goes there at once - back to any stage, and on to a later one
+ * unless a stage on the way holds its props back: the page then stops at that one, whose button says why.
+ */
+async function jump(target) {
+  if (!state.views || !store.project || state.moving || !STAGES.includes(target)) return;
+  const held = heldOnTheWay(state.stage, target, (stage) => guard(() => state.views[stage].ctaEnabled(makeCtx(stage))));
+  await goto(held ? held.stage : target);
+  if (!held) return;
+  column.refuse('cta');                                       // (the button that would lead on shakes ...)
+  emit('stage-held', { stage: target, hint: held.hint });     // ... and the stage clicked says why, where the artist looks
 }
 
 // ---- the "+", the stage's own button and the call to action ---------------------------------------------
@@ -391,6 +410,7 @@ export async function mountShell(host) {
   });
   // Asked for from outside the stages (the settings' Omni-Texture test): go to a stage, a prop selected there.
   on('goto', ({ stage, select: id } = {}) => goto(stage, id === undefined ? {} : { select: id }));
+  on('goto-stage', jump);       // (the header's stages)
   if (store.project) enterProject();
 }
 
