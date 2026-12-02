@@ -159,6 +159,7 @@ const { default: PROJECTION } = await load('stages/projection.js');
 const { licenseOf, nonCommercial } = await load('licenses.js');
 const { default: RETOPO, methodFollowers, pickMethod, settingsChanged, waitingHint } = await load('stages/retopo.js');
 const { default: EXPORT } = await load('stages/rig.js');
+const { callToAction } = await load('shell/stages.js');
 const { default: MESH } = await load('stages/mesh.js');
 const { placementOrNone } = await load('stages/placebar.js');
 const { toastSaved } = await load('stages/preview.js');
@@ -529,14 +530,17 @@ test('the call to action goes on to Projection only once every prop has a picked
   const gate = RETOPO.ctaEnabled();
   assert.deepEqual(gate, { enabled: false, blocked: true, hint: 'Every prop needs a picked clean mesh first: 1 prop needs a '
     + 'pick (click a size under the model), 1 prop needs its clean meshes (Retopo All).' });
-  assert.equal(RETOPO.ctaHover(), gate.hint, 'its hover says why');
+  const callTo = () => callToAction({ retopo: RETOPO, projection: PROJECTION, rig: EXPORT }, 'retopo', () => ({}), []);
+  assert.deepEqual([callTo().next, callTo().label, callTo().gate], ['projection', 'Project textures', gate]);
+  assert.equal(callTo().hover, gate.hint, 'its hover says why');
   made(none, 'triflow', { 2: 2100 }, { picked: 2 });
   pick.retopo.accepted = true;
   store.jobs = [hubJob({ id: 'j1', stage: 'retopo', tool: 'triflow', status: 'queued', prop_ids: ['c'], progress: {} })];
   assert.match(RETOPO.ctaEnabled().hint, /1 prop is being retopologized\.$/);
   store.jobs = [];
   assert.deepEqual(RETOPO.ctaEnabled(), { enabled: true });
-  assert.match(RETOPO.ctaHover(), /^Bakes the detail and colours/);
+  assert.match(callTo().hover, /^Bakes the detail and colours/);
+  assert.deepEqual(callTo().gate, { enabled: true });
   assert.equal(waitingHint([]), '', 'no props: nothing holds the call to action');
   // The props the stage is about hold it back: one without a 3D model has nothing to make clean - unless its 3D model
   // is being made -, and a tileable texture never has.

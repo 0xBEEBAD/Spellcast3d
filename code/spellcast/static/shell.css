@@ -231,25 +231,50 @@ pre.log {
 .input.pm-edit { width: 320px; height: 36px; padding-top: 0; padding-bottom: 0; }
 .topbar.offline .install-slot, .topbar.offline .project-menu { opacity: 0.4; pointer-events: none; }
 /* Where the artist is among the stages (header.js): the stages in a row, a line from each to the next, each a
-   button that goes there. The one they are in stands out; those before it are lit, those to come dim. It gives
-   way first when the header runs short of room: a narrow window keeps the numbers, and the name of the stage the
-   artist is in. */
-.stage-trail { flex: 0 100 auto; min-width: 0; display: flex; align-items: center; margin-left: 10px; overflow: hidden; }
+   button that goes there, with a gray line under it. The one they are in stands out; those before it are lit, those
+   to come dim, a skipped one is struck through. Under a hovered stage that may be skipped hangs its "Skip" button
+   (below the header: the row is cut off at its sides only). It gives way first when the header runs short of room:
+   a narrow window keeps the numbers, and the name of the stage the artist is in. */
+.stage-trail {
+  flex: 0 100 auto; min-width: 0; display: flex; align-items: center; margin-left: 32px;
+  overflow-x: clip; overflow-y: visible;
+}
 .stage-trail[hidden] { display: none; }
+.st-cell { position: relative; flex: 0 0 auto; display: flex; }
 .st-step {
-  flex: 0 0 auto; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px 0 6px; cursor: pointer;
+  position: relative; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px 0 6px; cursor: pointer;
   border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-3);
-  font: 600 13px/1 var(--font); white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s;
+  font: 600 13px/1 var(--font); white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+}
+.st-step::after {
+  content: ''; position: absolute; left: 7px; right: 7px; bottom: -6px; height: 2px; border-radius: 1px;
+  background: rgba(255, 255, 255, 0.16); transition: background 0.15s;
 }
 .st-step:hover { color: var(--text); background: var(--surface-2); }
+.st-step:hover::after { background: rgba(255, 255, 255, 0.4); }
 .st-n {
-  width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line-2);
-  font-size: 11.5px; font-variant-numeric: tabular-nums; transition: background 0.15s, border-color 0.15s, color 0.15s;
+  width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: rgba(255, 255, 255, 0.09);
+  font-size: 11.5px; font-variant-numeric: tabular-nums; transition: background 0.15s, color 0.15s;
 }
 .st-step.past { color: var(--text-2); }
-.st-step.past > .st-n { border-color: var(--accent); color: var(--accent-2); }
+.st-step.past > .st-n { background: rgba(139, 125, 255, 0.2); color: var(--accent-2); }
 .st-step.on { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
-.st-step.on > .st-n { border-color: var(--accent); background: var(--accent); color: #fff; }
+.st-step.on > .st-n { background: var(--accent); color: #fff; }
+.st-step.on::after { background: var(--accent); }
+.st-step.skipped { opacity: 0.5; }
+.st-step.skipped > .st-name { text-decoration: line-through; }
+.st-step.skipped::after { background: transparent; }
+.st-skip {
+  position: absolute; z-index: 1; top: calc(100% + 12px); left: 50%; transform: translateX(-50%);
+  height: 26px; padding: 0 11px; border-radius: 9px; border: 1px solid var(--line-2); background: var(--surface-3);
+  color: var(--text-2); font: 600 12px/1 var(--font); white-space: nowrap; cursor: pointer;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  opacity: 0; visibility: hidden; transition: opacity 0.12s, visibility 0s 0.12s, color 0.15s, border-color 0.15s;
+}
+/* (the way from the stage down to its button: the pointer does not leave the pair on it) */
+.st-skip::before { content: ''; position: absolute; left: -10px; right: -10px; top: -14px; height: 14px; }
+.st-cell:hover > .st-skip, .st-cell:focus-within > .st-skip { opacity: 1; visibility: visible; transition-delay: 0s; }
+.st-skip:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.28); }
 .st-link { flex: 0 1 26px; min-width: 6px; height: 2px; border-radius: 1px; background: var(--line-2); }
 .st-link.past { background: var(--accent); opacity: 0.7; }
 @media (max-width: 1199px) {

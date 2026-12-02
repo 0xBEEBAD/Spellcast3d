@@ -259,6 +259,24 @@ def test_settings_patch_and_validation(tmp_path: Path) -> None:
         s.patch(["not", "a", "dict"])  # type: ignore[arg-type]
 
 
+def test_the_stages_the_page_passes_over_are_a_setting(tmp_path: Path) -> None:
+    """The header's "Skip": kept for every project, only stages that may be skipped, and the page knows the same."""
+    import re
+
+    s = make_settings(tmp_path)
+    assert s.get()["skip_stages"] == []
+    assert s.patch({"skip_stages": ["retopo", "projection"]})["skip_stages"] == ["retopo", "projection"]
+    assert make_settings(tmp_path).get()["skip_stages"] == ["retopo", "projection"]         # read again from the file
+    assert s.patch({"skip_stages": []})["skip_stages"] == []
+    for refused in (["images"], ["rig"], ["mesh", "retopo"], "retopo", [3]):
+        with pytest.raises(SettingsError, match="skip_stages"):
+            s.patch({"skip_stages": refused})
+    assert set(paths.SKIPPABLE_STAGES) < set(paths.STAGE_TOOLS) and "rig" not in paths.SKIPPABLE_STAGES
+    page = (paths.PACKAGE / "static" / "js" / "shell" / "stages.js").read_text(encoding="utf-8")
+    listed = re.search(r"export const SKIPPABLE = \[([^\]]*)\];", page)
+    assert listed and tuple(re.findall(r"'(\w+)'", listed.group(1))) == paths.SKIPPABLE_STAGES
+
+
 def test_settings_warn_about_missing_model_folder(tmp_path: Path) -> None:
     s = make_settings(tmp_path)
     s.patch({"forge": {"ckpt_dirs": [str(tmp_path), str(tmp_path / "typo")]}})

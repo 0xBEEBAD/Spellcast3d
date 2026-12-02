@@ -426,7 +426,7 @@ test('the call to action leads down even with nothing to make, unless its stage 
     { go() {}, cta() {}, plus() {}, row() {} });
   const cta = column.el.byClass('cta')[0];
   const draw = (gate, hover = 'What it does.') => {
-    column.render({ ...RETOPO, ctaEnabled: () => gate, ctaHover: hover }, { ...ctxOf(), stageId: 'retopo' });
+    column.render(RETOPO, { ...ctxOf(), stageId: 'retopo' }, null, { next: 'projection', label: 'Project textures', hover, gate });
     return [cta.classList.contains('disabled'), cta.getAttribute('aria-disabled'), column.el.byClass('sr-only')[0].textContent];
   };
   assert.deepEqual(draw({ enabled: true }), [false, 'false', 'What it does.']);
@@ -1264,4 +1264,107 @@ test('arriving at a stage with number boxes on the tiles: a ring out of each box
   assert.equal(made.length, 1);
   assert.match(made[0].style.cssText, /left: 10px; top: 300px; width: 200px; height: 30px/);
   assert.deepEqual(played, [['ripple', 1]], 'one ring, once; the boxes themselves do not move');
+});
+
+test('a skipped stage is passed over: the stage after, the stage before, what holds the props back, and the call to action', async () => {
+  const { callToAction, heldOnTheWay, nextStage, prevStage, skippedStages, SKIPPABLE } = await load('shell/stages.js');
+  assert.deepEqual(SKIPPABLE, ['omnitexture', 'retopo', 'projection'], 'never the first two stages, nor the last');
+  const way = (skip) => ['images', 'mesh', 'omnitexture', 'retopo', 'projection', 'rig'].map((s) => `${prevStage(s, skip) || '-'}<${s}>${nextStage(s, skip) || '-'}`);
+  assert.deepEqual(way([]), ['-<images>mesh', 'images<mesh>omnitexture', 'mesh<omnitexture>retopo', 'omnitexture<retopo>projection',
+    'retopo<projection>rig', 'projection<rig>-']);
+  assert.deepEqual(way(['omnitexture', 'retopo', 'projection']), ['-<images>mesh', 'images<mesh>rig', 'mesh<omnitexture>rig',
+    'mesh<retopo>rig', 'mesh<projection>rig', 'mesh<rig>-'], 'from a skipped stage too, should the artist have gone there');
+  assert.deepEqual(way(['retopo']).slice(2, 5), ['mesh<omnitexture>projection', 'omnitexture<retopo>projection', 'omnitexture<projection>rig']);
+  // The setting is read as the stages that may be skipped, whatever else a file holds.
+  store.settings = { skip_stages: ['projection', 'images', 'omnitexture', 'nonsense'] };
+  assert.deepEqual(skippedStages(), ['omnitexture', 'projection']);
+  assert.equal(nextStage('mesh'), 'retopo');
+  store.settings = null;
+  assert.deepEqual(skippedStages(), []);
+  // A skipped stage holds nothing back.
+  const held = { enabled: false, blocked: true, hint: 'Pick them first.' };
+  const gateOf = (stage) => (stage === 'retopo' ? held : { enabled: true });
+  assert.deepEqual(heldOnTheWay('mesh', 'rig', gateOf, []), { stage: 'retopo', hint: 'Pick them first.' });
+  assert.equal(heldOnTheWay('mesh', 'rig', gateOf, ['retopo']), null);
+  // The call to action is the entered stage's: its words, its explanation, its work; the stage left says whether
+  // its props may go, and the entered one whether it takes them.
+  const ran = [];
+  const views = {
+    mesh: { ctaEnabled: () => ({ enabled: true }) },
+    omnitexture: { enter: { label: 'Omni-Texture', hover: 'Paint some.' }, ctaEnabled: () => ({ enabled: true }) },
+    retopo: { enter: { label: 'Retopo', hover: () => 'Clean meshes.', gate: () => ({ enabled: false, hint: 'Models first.' }), run: () => ran.push('retopo') },
+      ctaEnabled: () => held },
+    projection: { enter: { label: 'Project textures', hover: 'Bake.' }, ctaEnabled: () => ({ enabled: true }) },
+    rig: { enter: { label: 'Export all', hover: 'Save.', gate: () => ({ enabled: true }) } },
+  };
+  const asked = [];
+  const call = (stage, skip) => callToAction(views, stage, (s) => { asked.push(s); return {}; }, skip);
+  assert.deepEqual(call('mesh', []), { next: 'omnitexture', label: 'Omni-Texture', hover: 'Paint some.', gate: { enabled: true } });
+  assert.deepEqual(call('omnitexture', []), { next: 'retopo', label: 'Retopo', hover: 'Clean meshes.', gate: { enabled: false, hint: 'Models first.' } });
+  assert.deepEqual(asked, ['mesh', 'omnitexture', 'retopo', 'retopo'], 'each view is asked with its own context');
+  assert.deepEqual(call('retopo', []), { next: 'projection', label: 'Project textures', hover: 'Pick them first.', gate: held },
+    'held back: the hover says why, whatever the next stage would explain');
+  assert.deepEqual(call('mesh', ['omnitexture', 'retopo', 'projection']), { next: 'rig', label: 'Export all', hover: 'Save.', gate: { enabled: true } });
+  assert.deepEqual(call('mesh', ['omnitexture']).label, 'Retopo');
+  assert.equal(call('rig', []), null, 'the last stage has none');
+  assert.deepEqual(ran, [], 'asking never does the work');
+});
+
+test('the stages as they are: every call to action is the next stage\'s, and with the three in the middle skipped 3D leads to Export', async () => {
+  const { callToAction, loadViews } = await load('shell/stages.js');
+  const views = await loadViews();
+  reset({ props: [prop(1)] });
+  const label = (stage, skip = []) => callToAction(views, stage, () => ctxOf(), skip)?.label ?? null;
+  assert.deepEqual(['images', 'mesh', 'omnitexture', 'retopo', 'projection', 'rig'].map((s) => label(s)),
+    ['Generate 3D', 'Omni-Texture', 'Retopo', 'Project textures', 'Export all', null]);
+  const skip = ['omnitexture', 'retopo', 'projection'];
+  assert.deepEqual([label('images', skip), label('mesh', skip)], ['Generate 3D', 'Export all']);
+  for (const view of Object.values(views)) assert.equal('onCta' in view || 'ctaLabel' in view || 'ctaHover' in view, false, view.id);
+});
+
+test('the header: a "Skip" button under each stage that may be skipped; a skipped stage is struck through and can be taken in again', async () => {
+  const { mountHeader } = await load('shell/header.js');
+  const { emit } = await load('store.js');
+  reset({ props: [prop(1)] });
+  store.projects = [];
+  store.project.ui = { stage: 'mesh' };
+  store.settings = { skip_stages: [] };
+  const sent = [];
+  const fetchWas = globalThis.fetch;
+  globalThis.fetch = async (path, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (init.method === 'PATCH') sent.push([path, body]);
+    return { status: 200, text: async () => JSON.stringify({ ...store.settings, ...body }) };
+  };
+  try {
+    const host = new FakeEl('header');
+    mountHeader(host);
+    const cells = host.byClass('st-cell');
+    const name = (cell) => cell.byClass('st-name')[0].textContent;
+    assert.deepEqual(cells.filter((c) => c.byClass('st-skip').length).map(name), ['Omni-Texture', 'Retopo', 'Projection']);
+    const retopo = cells.find((c) => name(c) === 'Retopo');
+    const [step] = retopo.byClass('st-step');
+    const [skip] = retopo.byClass('st-skip');
+    assert.deepEqual([skip.textContent, step.classList.contains('skipped'), step.getAttribute('title')], ['Skip', false, null]);
+    assert.match(cells[0].byClass('st-step')[0].getAttribute('title'), /^Give every prop its picture/, 'the others keep their tooltip');
+    const settled = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
+    skip.click();
+    await settled();
+    assert.deepEqual(sent, [['/api/settings', { skip_stages: ['retopo'] }]]);
+    assert.deepEqual([skip.textContent, step.classList.contains('skipped')], ['Don’t skip', true]);
+    // Another is added in the stages' order; the first is taken in again.
+    cells.find((c) => name(c) === 'Omni-Texture').byClass('st-skip')[0].click();
+    await settled();
+    skip.click();
+    await settled();
+    assert.deepEqual(sent.slice(1), [['/api/settings', { skip_stages: ['omnitexture', 'retopo'] }], ['/api/settings', { skip_stages: ['omnitexture'] }]]);
+    assert.deepEqual([skip.textContent, step.classList.contains('skipped')], ['Skip', false]);
+    // The setting changed elsewhere: the header follows.
+    store.settings = { skip_stages: ['projection'] };
+    emit('settings');
+    assert.deepEqual(host.byClass('st-step').map((s) => s.classList.contains('skipped')), [false, false, false, false, true, false]);
+  } finally {
+    globalThis.fetch = fetchWas;
+    store.settings = null;
+  }
 });

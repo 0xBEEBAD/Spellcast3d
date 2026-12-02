@@ -30,7 +30,7 @@ import { queueSettings, replaceProp, startJob } from '../actions.js';
 import { field, segmented, spinner } from '../controls.js';
 import { attempt, confirmDialog, modal, toast, toastError } from '../ui.js';
 import {
-  INPUTS_KEY, afterMove, boxFile, boxHeading, busyLayer, canCarry, carryDown, donateCorner, emptyState, errorLine, fadeIn,
+  INPUTS_KEY, afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn,
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
@@ -1001,10 +1001,12 @@ function render() {
 export default {
   id: 'omnitexture',
   title: 'Omni-Texture',
-  ctaLabel: 'Retopo',
-  ctaHover: 'Goes on to Retopo, where every 3D model gets clean polygons and UVs in the sizes you ask for. Nothing '
-    + 'starts by itself there either: its “Retopo All” does. It paints nothing: Omni-Texture only starts from '
-    + '“Omni-Texture the chosen”.',
+  // The call to action that leads here; it queues nothing.
+  enter: {
+    label: 'Omni-Texture',
+    hover: 'Goes on to Omni-Texture, where you may choose props whose colour texture is painted anew. Nothing starts '
+      + 'by itself there: props you do not choose keep their own texture.',
+  },
   plus: null,
 
   mount(el, c) {
@@ -1063,17 +1065,9 @@ export default {
   /** The prop the workbench shows. */
   shownId: () => shownId,
 
-  ctaEnabled() {
-    if (canCarry('retopo')) return { enabled: true };
-    return {
-      enabled: false,
-      hint: boxesOf().length ? 'Make the 3D models first.' : 'Make some props in Images first, or import a 3D model of your own.',
-    };
-  },
+  /** Nothing is held back here: the stage is optional. */
+  ctaEnabled: () => ({ enabled: true }),
 
-  /** Makes the missing 3D models, then retopologizes every prop. Never an Omni-Texture: that is its own button's. */
-  async onCta() {
-    await view?.flush?.();   // the hand paint still on its way into its files gets there before any job
-    await carryDown('retopo');
-  },
+  /** Before the call to action's work: the hand paint still on its way into its files gets there before any job. */
+  leave: () => view?.flush?.(),
 };

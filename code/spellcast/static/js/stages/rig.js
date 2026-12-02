@@ -3,16 +3,16 @@
 // same viewer and navigation as 3D and Projection) where it stands in its saved files, with the Move / Rotate handles
 // that put it there (placebar.js), and says where the exported props are.
 
-import { api } from '../api.js';
-import { h } from '../dom.js';
+import { api, projectApi } from '../api.js';
+import { h, plural } from '../dom.js';
 import { icon } from '../icons.js';
-import { getProp, projectId } from '../store.js';
+import { boxesOf, getProp, projectId } from '../store.js';
 import { savePlacement } from '../actions.js';
 import { attempt } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, discordCorner, donateCorner, emptyState, fadeIn, focusBox, thumbUrl,
 } from './common.js';
-import { DEFAULT_VIEW, modelPane } from './preview.js';
+import { DEFAULT_VIEW, modelPane, toastSaved } from './preview.js';
 import { omnitextureUsed, retopoSkipped } from './rules.js';
 
 const EXPORTED = '“Export all” in Projection saves every finished prop into its own folder in the project’s exports '
@@ -111,7 +111,19 @@ function render() {
 export default {
   id: 'rig',
   title: 'Export',
-  ctaLabel: null,
+  // The call to action that leads here saves every prop's best result (the bake, else the clean mesh, else the 3D
+  // model) into the project's export folder, each prop in its own folder there; the hub opens the project's folder
+  // in File Explorer. A failure reaches the shell, which toasts it.
+  enter: {
+    label: 'Export all',
+    hover: 'Saves every prop’s finished model, each prop in its own folder of the project’s exports folder, ready to drag into your game engine.',
+    gate: () => (boxesOf().some((b) => b.projection?.glb || b.retopo?.obj || b.mesh?.glb) ? { enabled: true }
+      : { enabled: false, hint: 'Nothing to export yet: make a 3D model first.' }),
+    async run() {
+      const answer = await api('POST', `${projectApi(projectId())}/export-all`, {});
+      toastSaved(plural(answer?.props ?? boxesOf().length, 'prop'), answer);
+    },
+  },
   plus: null,
 
   mount(el, c) {
@@ -138,6 +150,4 @@ export default {
   shownId: () => shownId,
 
   ctaEnabled: () => ({ enabled: false, hint: 'This is the last stage.' }),
-
-  async onCta() {},
 };

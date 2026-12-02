@@ -197,6 +197,9 @@ STAGE_TOOLS: dict[str, tuple[str, ...]] = {
     "projection": (IMESH,),
     "rig": (),
 }
+# The stages an artist may have the page pass over (the setting "skip_stages", the header's "Skip"): the page's
+# buttons that lead from stage to stage go round them. The hub makes nothing of it: every stage's work can be asked for.
+SKIPPABLE_STAGES: tuple[str, ...] = ("omnitexture", "retopo", "projection")
 
 
 def venv_dir(venv_id: str) -> Path:

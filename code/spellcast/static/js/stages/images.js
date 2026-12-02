@@ -2063,8 +2063,6 @@ function render() {
 export default {
   id: 'images',
   title: 'Images',
-  ctaLabel: 'Generate 3D',
-  ctaHover: 'Loads 3D-generation neural nets, so you can create 3D models for all the images in one pass.',
   plus: 'new',
   warmWish: () => warmWish(),
 
@@ -2109,12 +2107,6 @@ export default {
     const making = [draftOf(), ...boxesOf()].some((p) => p && jobFor('images', p.id));
     return { enabled: false, hint: making ? ON_ITS_WAY : NO_IMAGE };
   },
-
-  /**
-   * Queues nothing: the shell goes down to 3D, which loads the 3D generator, and the artist starts the models there
-   * - with their texture or without (the stage's own buttons).
-   */
-  async onCta() {},
 
   /**
    * "+ New prop": the draft, the next prop (an empty one offers the three ways again). Already on screen:

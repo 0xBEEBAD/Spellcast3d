@@ -646,9 +646,12 @@ function render() {
 export default {
   id: 'mesh',
   title: '3D',
-  ctaLabel: 'Omni-Texture',
-  ctaHover: 'Goes on to Omni-Texture, where you may choose props whose colour texture is painted anew. Nothing starts '
-    + 'by itself there: props you do not choose keep their own texture.',
+  // The call to action that leads here. It queues nothing: this stage loads the 3D generator, and the artist starts
+  // the models here - with their texture or without (the stage's own buttons).
+  enter: {
+    label: 'Generate 3D',
+    hover: 'Loads 3D-generation neural nets, so you can create 3D models for all the images in one pass.',
+  },
   plus: 'import',
 
   mount(el, c) {
@@ -687,8 +690,6 @@ export default {
     const missing = meshMissing(boxesOf()).length;
     return missing ? { enabled: false, blocked: true, hint: missingHint(missing) } : { enabled: true };
   },
-
-  async onCta() {},
 
   /** Imports the artist's own 3D model (its files, or a .zip) as a new prop. */
   async onPlus() {
