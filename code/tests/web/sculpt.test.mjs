@@ -5,7 +5,7 @@
 // (code/tests/test_web.py runs every code/tests/web/*.test.mjs when Node.js is installed)
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dome, offBy, random, roof, roundedRoof, sheet, strokeAlong, zigzag } from './sculpt_shapes.mjs';
+import { dome, offBy, random, rippleOn, rod, roof, roundedRoof, sheet, strokeAlong, zigzag } from './sculpt_shapes.mjs';
 
 const { SculptMesh } = await import(new URL('../../spellcast/static/js/sculpt.js', import.meta.url));
 
@@ -99,18 +99,29 @@ test('the ray tree follows the vertices the brushes move', () => {
   assert.ok(hits > 200);
 });
 
+/** Every box of the mesh's ray tree as fitting it anew from the vertices gives it. */
+function boxesAnew(m) {
+  const tree = m.tree;
+  const kept = tree.box.slice();
+  for (let leaf = 0; leaf < tree.leaves; leaf++) tree.fitLeaf(leaf);
+  for (let node = tree.leaves - 2; node >= 0; node--) tree.fitNode(node);
+  const anew = tree.box.slice();
+  tree.box.set(kept);
+  return anew;
+}
+
+const facets = (x, y) => dome(1.5)(x, y) + zigzag(0.25, 0.02)(x);
+const inMiddle = (x, y) => Math.hypot(x, y) < 0.2;
+
 test('Smooth rounds facets off and keeps the dome they lie on', () => {
-  const shape = (x, y) => dome(1.5)(x, y) + zigzag(0.25, 0.02)(x);
-  const level = (x, y) => dome(1.5)(x, y) + 0.01;                // the dome through the facets' middle height
-  const m = meshOf(sheet({ height: shape }));
+  const m = meshOf(sheet({ height: facets }));
   const start = m.P.slice();
-  const middle = (x, y) => Math.hypot(x, y) < 0.2;
-  const before = offBy(m, level, middle);
-  assert.ok(before.mean > 4e-3);
-  strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: shape, radius: 0.4, times: 3 });
-  const after = offBy(m, level, middle);
-  assert.ok(after.mean < before.mean * 0.5, `the facets: ${before.mean} -> ${after.mean}`);
-  assert.ok(Math.abs(after.signed) < 2.5e-3, `the dome's level moved by ${after.signed}`);
+  const before = rippleOn(m, dome(1.5), inMiddle);
+  strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: facets, radius: 0.4, strength: 0, times: 3 });
+  const after = rippleOn(m, dome(1.5), inMiddle);
+  assert.ok(after.ripple < before.ripple * 0.6, `the facets: ${before.ripple} -> ${after.ripple}`);
+  // the dome under the brush is 0.053 high: its level stays within a tenth of that
+  assert.ok(Math.abs(after.level - before.level) < 5e-3, `the dome's level moved by ${after.level - before.level}`);
   // outside the brush nothing moved
   for (let u = 0; u < m.count; u++) {
     if (Math.abs(start[u * 3 + 1]) < 0.45 && Math.abs(start[u * 3]) < 0.75) continue;
@@ -120,24 +131,169 @@ test('Smooth rounds facets off and keeps the dome they lie on', () => {
 
 test('Smooth on a plain dome leaves it where it is (smoothing alone would sink it)', () => {
   const m = meshOf(sheet({ height: dome(1.45) }));
-  const moved = strokeAlong(m, 'smooth', { from: [-0.2, 0], to: [0.2, 0], on: dome(1.45), radius: 0.3, times: 4 });
+  const moved = strokeAlong(m, 'smooth', { from: [-0.2, 0], to: [0.2, 0], on: dome(1.45), radius: 0.3, strength: 0, times: 4 });
   assert.ok(moved > 1000);
-  assert.ok(offBy(m, dome(1.45), (x, y) => Math.hypot(x, y) < 0.2).worst < 5e-3);
+  assert.ok(offBy(m, dome(1.45), inMiddle).worst < 4e-3);       // (the dome is 0.031 high under the brush)
 });
 
-test('a weaker Smooth does less, and none at all does nothing', () => {
-  const shape = (x, y) => dome(1.5)(x, y) + zigzag(0.25, 0.02)(x);
-  const level = (x, y) => dome(1.5)(x, y) + 0.01;
-  const left = (strength) => {
-    const m = meshOf(sheet({ height: shape }));
-    const moved = strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: shape, radius: 0.4, strength, times: 2 });
-    return [offBy(m, level, (x, y) => Math.hypot(x, y) < 0.2).mean, moved];
+test('a stronger Smooth does more, and the least strength is no small thing', () => {
+  const after = (strength) => {
+    const m = meshOf(sheet({ height: facets }));
+    const start = m.P.slice();
+    strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: facets, radius: 0.4, strength });
+    let moved = 0;
+    for (let k = 0; k < start.length; k++) moved += Math.abs(m.P[k] - start[k]);
+    return [rippleOn(m, dome(1.5), inMiddle).ripple, moved];
   };
-  const [strong] = left(1);
-  const [weak] = left(0.2);
-  const [none, moved] = left(0);
-  assert.ok(strong < weak && weak < none, `${strong} < ${weak} < ${none}`);
-  assert.equal(moved, 0);
+  const [least, leastMoved] = after(0);
+  const [half, halfMoved] = after(0.5);
+  const [, mostMoved] = after(1);
+  const untouched = rippleOn(meshOf(sheet({ height: facets })), dome(1.5), inMiddle).ripple;
+  assert.ok(least < untouched * 0.8, `one stroke at the least strength: ${untouched} -> ${least}`);
+  assert.ok(half < least * 0.9, `${half} < ${least}`);
+  assert.ok(leastMoved * 1.1 < halfMoved && halfMoved * 1.1 < mostMoved, `${leastMoved} < ${halfMoved} < ${mostMoved}`);
+});
+
+test('gone over again and again, Smooth never raises a horn: a rod stays a rod', () => {
+  const tube = rod({ radius: 0.06 });
+  const m = meshOf(tube);
+  for (let scrub = 0; scrub < 20; scrub++) {
+    for (let y = -0.3; y <= 0.3; y += 0.025) m.smooth([0.06, y, 0], 0.1, 1);
+  }
+  let furthest = 0;
+  for (let u = 0; u < m.count; u++) furthest = Math.max(furthest, Math.hypot(m.P[u * 3], m.P[u * 3 + 2]));
+  assert.ok(furthest < 0.06 * 1.06, `a vertex ended ${furthest / 0.06} radii from the rod's axis`);
+  // what a dab worked with is left empty for the next (outside a dab its neighbours count as still)
+  for (const terms of [m.termA, m.termB, m.termC]) assert.ok(terms.every((v) => v === 0));
+});
+
+test('a Smooth dab only evens out: the edges under it never get longer', () => {
+  const bumpy = (x, y) => dome(1.5)(x, y) + zigzag(0.25, 0.04)(x) + zigzag(0.13, 0.02)(y);
+  const m = meshOf(sheet({ height: bumpy }));
+  const rnd = random(4);
+  const edges = (ids) => {
+    let sum = 0;
+    for (const u of ids) {
+      for (let k = m.near.start[u]; k < m.near.start[u + 1]; k++) {
+        const w = m.near.list[k] * 3;
+        sum += (m.P[w] - m.P[u * 3]) ** 2 + (m.P[w + 1] - m.P[u * 3 + 1]) ** 2 + (m.P[w + 2] - m.P[u * 3 + 2]) ** 2;
+      }
+    }
+    return sum;
+  };
+  for (let dab = 0; dab < 60; dab++) {
+    const [x, y] = [rnd() * 1.2 - 0.6, rnd() * 1.2 - 0.6];
+    const at = [x, y, bumpy(x, y)];
+    const radius = 0.15 + rnd() * 0.3;
+    const ids = Array.from(m.ids.subarray(0, m.region(at, radius)));
+    const before = edges(ids);
+    m.smooth(at, radius, rnd());
+    assert.ok(edges(ids) <= before * (1 + 1e-6), `dab ${dab}: ${before} -> ${edges(ids)}`);
+  }
+});
+
+test('the series a Smooth dab is worked out with is the function it stands for, cut to the work allowed', () => {
+  const m = meshOf(sheet({ height: flat, cells: 4 }));
+  for (const time of [0.5, 9, 60, 400]) {
+    const { terms, c } = m.series(time, 1e9);
+    let worst = 0;
+    let peak = 0;
+    for (let step = 0; step <= 2; step += 0.004) {
+      let a = 1, b = 1 - step, sum = c[0] + c[1] * b;
+      for (let j = 2; j <= terms; j++) {
+        [a, b] = [b, 2 * (1 - step) * b - a];
+        sum += c[j] * b;
+      }
+      const want = step ? (1 - Math.exp(-time * step)) ** 4 / step : 0;
+      worst = Math.max(worst, Math.abs(sum - want));
+      peak = Math.max(peak, want);
+    }
+    assert.ok(worst < peak * 0.04, `time ${time}: ${terms} terms, off by ${worst} of ${peak}`);
+    assert.ok(terms < 5 * Math.sqrt(time) + 14);                 // a reach of n edges costs about n steps
+  }
+  assert.ok(m.series(400, 20).terms <= 20);
+  assert.ok(m.series(400, 1e9).terms > 60);
+});
+
+test('the ray tree is exact after every dab and every undo', () => {
+  const m = meshOf(sheet({ height: facets }));
+  m.beginStroke();
+  strokeAlong(m, 'smooth', { from: [-0.5, 0], to: [0.5, 0], on: facets, radius: 0.4 });
+  assert.deepEqual(m.tree.box, boxesAnew(m));
+  strokeAlong(m, 'sharpen', { from: [0, -0.5], to: [0, 0.5], on: facets, radius: 0.3 });
+  assert.deepEqual(m.tree.box, boxesAnew(m));
+  const step = m.endStroke();
+  m.restore(step, 'before');
+  assert.deepEqual(m.tree.box, boxesAnew(m));
+});
+
+test('of surfaces one behind the other, the ray meets the nearest, from either end', () => {
+  // three sheets facing up and, just under each, one facing down
+  const layers = [0.3, 0.1, -0.2];
+  let model = null;
+  for (const z of layers) {
+    const pair = twoWalls(sheet({ height: () => z }), sheet({ height: () => z - 0.01 }));
+    if (!model) {
+      model = pair;
+      continue;
+    }
+    const position = new Float32Array(model.position.length + pair.position.length);
+    position.set(model.position);
+    position.set(pair.position, model.position.length);
+    const index = new Uint32Array(model.index.length + pair.index.length);
+    index.set(model.index);
+    index.set(pair.index.map((v) => v + model.position.length / 3), model.index.length);
+    model = { position, index };
+  }
+  const m = new SculptMesh(model.position, model.index);
+  for (const [x, y] of [[0.1, 0.2], [-0.6, 0.3], [0.45, -0.7], [0.02, -0.03]]) {
+    assert.ok(Math.abs(m.raycast([x, y, 5], [0, 0, -1]).point[2] - 0.3) < 1e-6);        // from above: the top one's front
+    assert.ok(Math.abs(m.raycast([x, y, -5], [0, 0, 1]).point[2] + 0.21) < 1e-6);       // from below: the lowest one's
+  }
+});
+
+test('a dab of thousands of vertices holds them all', () => {
+  const m = meshOf(sheet({ height: dome(1.5), cells: 72 }));
+  const size = m.region([0, 0, 0], 0.9);
+  let inside = 0;
+  for (let u = 0; u < m.count; u++) if (Math.hypot(m.P[u * 3], m.P[u * 3 + 1], m.P[u * 3 + 2]) < 0.9) inside++;
+  assert.ok(inside > 2500, `${inside}`);
+  assert.equal(size, inside);
+  assert.equal(new Set(m.ids.subarray(0, size)).size, size);
+  assert.equal(m.smooth([0, 0, 0], 0.9, 0.5), inside);
+});
+
+test('after a dab every vertex has the normal its triangles give it, its neighbours too', () => {
+  const s = sheet({ height: facets });
+  const m = meshOf(s);
+  strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: facets, radius: 0.3 });
+  m.sync();
+  const anew = new SculptMesh(s.position.slice(), s.index);
+  for (let k = 0; k < m.N.length; k++) assert.ok(Math.abs(m.N[k] - anew.N[k]) < 1e-5);
+});
+
+test('sync() names every render vertex that changed, in a few runs', () => {
+  const cut = unshared(sheet({ height: facets, cells: 96 }));
+  const m = new SculptMesh(cut.position, cut.index, cut.normal);
+  const was = cut.position.slice();
+  m.smooth([0.1, 0.3, facets(0.1, 0.3)], 0.15, 0.5);          // one dab: a short stretch of many rows of triangles
+  const { first, last, ranges } = m.sync();
+  assert.ok(ranges.length > 1 && ranges.length <= 24, `${ranges.length} runs`);
+  let changed = 0;
+  for (let v = 0; v < was.length / 3; v++) {
+    if (was[v * 3] === cut.position[v * 3] && was[v * 3 + 1] === cut.position[v * 3 + 1] && was[v * 3 + 2] === cut.position[v * 3 + 2]) continue;
+    changed++;
+    assert.ok(v >= first && v <= last);
+    assert.ok(ranges.some(([from, to]) => v >= from && v <= to), `vertex ${v} is in no run`);
+  }
+  assert.ok(changed > 300, `${changed}`);
+  for (const [from, to] of ranges) {
+    assert.ok(from >= first && to <= last && from <= to);
+    assert.ok(from === first || from % 256 === 0);               // whole blocks, but for the two ends
+    assert.ok(to === last || (to + 1) % 256 === 0);
+  }
+  // far fewer vertices are sent than the one run from the first to the last would send
+  assert.ok(ranges.reduce((n, [from, to]) => n + to - from + 1, 0) < (last - first + 1) * 0.8);
 });
 
 test('a model\'s inner wall moves with its surface: the surface never sinks through it', () => {
@@ -216,29 +372,120 @@ test('a vertex repeated on every seam stays one vertex: no seam opens', () => {
   assert.ok(moved > 500);
 });
 
-test('a stroke is taken back and brought back exactly', () => {
-  const shape = (x, y) => dome(1.5)(x, y) + zigzag(0.25, 0.02)(x);
-  const s = sheet({ height: shape });
+test('a stroke is taken back and brought back exactly, one stroke at a time', () => {
+  const s = sheet({ height: facets });
   const start = s.position.slice();
   const m = meshOf(s);
   m.beginStroke();
   assert.equal(m.endStroke(), null);                            // a stroke that met nothing
   m.beginStroke();
-  strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: shape, radius: 0.3 });
-  strokeAlong(m, 'sharpen', { from: [0, -0.3], to: [0, 0.3], on: shape, radius: 0.3 });
-  const step = m.endStroke();
+  strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: facets, radius: 0.3 });
+  const first = m.endStroke();
+  m.sync();
+  const afterFirst = s.position.slice();
+  m.beginStroke();
+  strokeAlong(m, 'sharpen', { from: [0, -0.3], to: [0, 0.3], on: facets, radius: 0.3 });
+  strokeAlong(m, 'smooth', { from: [0.1, -0.3], to: [0.1, 0.3], on: facets, radius: 0.2 });
+  const second = m.endStroke();
   m.sync();
   const done = s.position.slice();
-  assert.ok(step.ids.length > 300 && step.before.length === step.ids.length * 3);
-  assert.notDeepEqual(done, start);
+  assert.ok(first.ids.length > 300 && first.before.length === first.ids.length * 3 && second.ids.length > 100);
+  assert.notDeepEqual(done, afterFirst);
+  m.restore(second, 'before');                                  // the second stroke alone
+  m.sync();
+  assert.deepEqual(s.position, afterFirst);
+  m.restore(first, 'before');
+  m.sync();
+  assert.deepEqual(s.position, start);
+  m.restore(first, 'after');
+  m.restore(second, 'after');
+  m.sync();
+  assert.deepEqual(s.position, done);
+  assert.equal(m.raycast([0.1, 0.05, 3], [0, 0, -1]).distance, slowCast(m, [0.1, 0.05, 3], [0, 0, -1]));
+});
+
+test('Sharpen alone is taken back too', () => {
+  const rounded = roundedRoof(1, 0.1);
+  const s = sheet({ height: rounded });
+  const start = s.position.slice();
+  const m = meshOf(s);
+  m.beginStroke();
+  strokeAlong(m, 'sharpen', { from: [0, -0.5], to: [0, 0.5], on: rounded, radius: 0.35 });
+  const step = m.endStroke();
+  m.sync();
+  assert.notDeepEqual(s.position, start);
   m.restore(step, 'before');
   m.sync();
   assert.deepEqual(s.position, start);
-  m.restore(step, 'after');
+});
+
+test('a stroke taken back gives the file its own normals again', () => {
+  const s = sheet({ height: facets });
+  // the file's normals are its own business: here, each a little off what the triangles give
+  const mine = new SculptMesh(s.position.slice(), s.index).N;
+  const normal = mine.map((v, k) => v + (k % 3 === 0 ? 0.01 : 0));
+  const file = normal.slice();
+  const m = new SculptMesh(s.position, s.index, normal);
+  m.beginStroke();
+  strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: facets, radius: 0.3 });
+  const step = m.endStroke();
   m.sync();
-  assert.deepEqual(s.position, done);
-  // the ray tree went back and forth with them
-  assert.equal(m.raycast([0.1, 0.05, 3], [0, 0, -1]).distance, slowCast(m, [0.1, 0.05, 3], [0, 0, -1]));
+  assert.notDeepEqual(normal, file);
+  m.restore(step, 'before');
+  m.sync();
+  assert.deepEqual(normal, file);
+});
+
+test('Sharpen keeps a step a step: two faces of one direction are two faces', () => {
+  const step = (x) => -0.06 / (1 + Math.exp(-x / 0.02));
+  const m = meshOf(sheet({ height: step }));
+  strokeAlong(m, 'sharpen', { from: [0, -0.6], to: [0, 0.6], on: step, radius: 0.3, times: 4 });
+  const strip = (from, to) => (x, y) => x > from && x < to && Math.abs(y) < 0.4;
+  assert.ok(offBy(m, () => 0, strip(-0.3, -0.15)).mean < 1e-3);
+  assert.ok(offBy(m, () => -0.06, strip(0.15, 0.3)).mean < 1e-3);
+});
+
+test('however often one stroke of Sharpen goes over a place, it moves a vertex an edge or two at most', () => {
+  // a groove's flat banks, which every dab reads a little lower than the last left them
+  const groove = (x) => -0.08 / (1 + Math.exp((Math.abs(x) - 0.1) / 0.015));
+  const furthest = (strength, inStroke) => {
+    const m = meshOf(sheet({ height: groove, cells: 96 }));
+    const start = m.P.slice();
+    m.region([0, 0, groove(0)], 0.3);
+    const edge = m.edgeLength();
+    if (inStroke) m.beginStroke();
+    strokeAlong(m, 'sharpen', { from: [0, -0.6], to: [0, 0.6], on: groove, radius: 0.3, strength, times: 16 });
+    let far = 0;
+    for (let u = 0; u < m.count; u++) {
+      far = Math.max(far, Math.hypot(m.P[u * 3] - start[u * 3], m.P[u * 3 + 1] - start[u * 3 + 1], m.P[u * 3 + 2] - start[u * 3 + 2]));
+    }
+    return far / edge;
+  };
+  assert.ok(furthest(0, true) <= 1.02, `${furthest(0, true)} edges`);
+  assert.ok(furthest(0, false) > 1.3);                           // (dabs on their own, no stroke: nothing holds them)
+  assert.ok(furthest(1, true) <= 2.55 && furthest(1, true) > 1.5);
+});
+
+test('a stronger Sharpen closes a rounded edge further', () => {
+  const left = (strength) => {
+    const rounded = roundedRoof(1, 0.1);
+    const m = meshOf(sheet({ height: rounded }));
+    strokeAlong(m, 'sharpen', { from: [0, -0.7], to: [0, 0.7], on: rounded, radius: 0.35, strength });
+    return offBy(m, roof(1), (x, y) => Math.abs(x) < 0.07 && Math.abs(y) < 0.5).mean;
+  };
+  assert.ok(left(1) < left(0) * 0.8, `${left(1)} < ${left(0)}`);
+});
+
+test('a model with a triangle that is none still sculpts', () => {
+  const s = sheet({ height: facets, cells: 24 });
+  const index = new Uint32Array(s.index.length + 6);
+  index.set(s.index);
+  index.set([5, 5, 9, 7, 7, 7], s.index.length);
+  const m = new SculptMesh(s.position, index);
+  assert.ok(strokeAlong(m, 'smooth', { from: [-0.3, 0], to: [0.3, 0], on: facets, radius: 0.4 }) > 100);
+  strokeAlong(m, 'sharpen', { from: [0, -0.3], to: [0, 0.3], on: facets, radius: 0.3 });
+  m.sync();
+  assert.ok(s.position.every(Number.isFinite) && m.N.every(Number.isFinite));
 });
 
 // ---- saving (stages/sculptbar.js) -------------------------------------------------------------------------
@@ -308,6 +555,67 @@ test('a model made again meanwhile is given up, said once', async () => {
   assert.equal(asked, 1);
   assert.deepEqual(said, ['made again']);
   assert.equal(sculptingNow(), false);
+});
+
+test('a save refused for now - the prop at work, the hub away - is tried again by itself, and said once', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const session = { version: 1, saved: 0, shape: () => ({ vertices: 3, data: new Float32Array(18) }) };
+  const refusals = [new ApiError(423, 'This prop is being worked on'), new ApiError(0, 'the hub does not answer')];
+  const said = [];
+  let asked = 0;
+  const saver = createShapeSaver({
+    project: 'Demo', propId: 'p_1', glb: 'mesh/mesh.glb', session, say: (words) => said.push(words),
+    put: async () => {
+      asked++;
+      if (refusals.length) throw refusals.shift();
+      return null;
+    },
+  });
+  const quiet = console.warn;
+  console.warn = () => {};
+  try {
+    await saver.flush();
+    assert.equal(sculptingNow(), true);                          // still to save: the page asks before it closes
+    t.mock.timers.tick(2999);
+    await settle();
+    assert.equal(asked, 1);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(asked, 2);                                      // refused again: the next try waits twice as long
+    t.mock.timers.tick(5999);
+    await settle();
+    assert.equal(asked, 2);
+    t.mock.timers.tick(1);
+    await settle();
+  } finally {
+    console.warn = quiet;
+  }
+  assert.equal(asked, 3);
+  assert.deepEqual(said, ['This prop is being worked on']);
+  assert.equal(session.saved, 1);
+  assert.equal(sculptingNow(), false);
+});
+
+test('a job about to start has the shapes on their way saved first (pending.js)', async () => {
+  const { pending } = await import(new URL('../../spellcast/static/js/pending.js', import.meta.url));
+  const session = { version: 4, saved: 3, shape() { return { vertices: 3, data: new Float32Array(18), version: this.version }; } };
+  const sent = [];
+  const saver = createShapeSaver({
+    project: 'Demo', propId: 'p_1', glb: 'mesh/mesh.glb', session,
+    put: async (binding, shape) => { sent.push(shape.version); return null; },
+  });
+  saver.schedule();                                              // (it would wait 1.5 s)
+  assert.equal(pending.size, 1);
+  await pending.flushAll();
+  assert.deepEqual(sent, [4]);
+  assert.equal(pending.size, 0);
+  // a shape whose file went back to the one it was made with is never saved again
+  session.version = 5;
+  session.dead = true;
+  saver.schedule();
+  await saver.flush();
+  assert.deepEqual(sent, [4]);
 });
 
 test('each brush says how it is used', () => {

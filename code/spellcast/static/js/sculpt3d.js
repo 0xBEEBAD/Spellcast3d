@@ -15,7 +15,9 @@ import { SculptMesh } from './sculpt.js';
 import { undoStamp } from './undo.js';
 
 const SPACING = 0.25;        // dabs along a stroke: this share of the brush's radius apart (on the screen)
-const KEPT = 40;             // strokes a model can take back
+const KEPT = 40;             // strokes a model can take back, ...
+const KEPT_BYTES = 96e6;     // ... as far as their before-and-after places fit in this (28 bytes a moved vertex)
+const EVENT_MS = 24;         // a pointer event lays dabs this long; what is left of its path is skipped
 
 /** The one mesh of a model the brushes can move ({mesh}), or why not ({why}). */
 export function sculptable(views) {
@@ -44,6 +46,7 @@ class Session {
     this.redone = [];
     this.version = 0;        // grows with every change of the shape; `saved`: the one its file holds
     this.saved = 0;
+    this.dead = false;       // the file went back to the shape it was made with: this one is never saved again
   }
 
   /** What moved since the last call goes to the graphics card; the model's bounds follow when `whole`. */
@@ -52,7 +55,7 @@ class Session {
     if (range) {
       for (const attribute of [this.position, this.normal]) {
         if (!attribute) continue;
-        attribute.addUpdateRange(range.first * 3, (range.last - range.first + 1) * 3);
+        for (const [first, last] of range.ranges) attribute.addUpdateRange(first * 3, (last - first + 1) * 3);
         attribute.needsUpdate = true;
       }
     }
@@ -70,7 +73,8 @@ class Session {
 
   record(step) {
     this.undone.push({ ...step, stamp: undoStamp() });
-    if (this.undone.length > KEPT) this.undone.shift();
+    const bytes = (list) => list.reduce((n, s) => n + s.ids.byteLength + s.before.byteLength + s.after.byteLength, 0);
+    while (this.undone.length > 1 && (this.undone.length > KEPT || bytes(this.undone) > KEPT_BYTES)) this.undone.shift();
     this.redone.length = 0;
     this.version++;
   }
@@ -176,8 +180,23 @@ export function createSculptor(viewer, ui) {
 
   function move(e) {
     if (!stroke || e.pointerId !== stroke.id) return;
+    // The button is up and no "pointerup" said so (let go outside the window, or with another button held).
+    if (e.buttons !== undefined && !(e.buttons & 1)) {
+      finish(e);
+      return;
+    }
     const events = e.getCoalescedEvents?.() || [];
-    for (const one of events.length ? events : [e]) dabsTo(one.clientX, one.clientY);
+    const began = performance.now();
+    for (const one of events.length ? events : [e]) {
+      // A large brush on a dense model cannot lay every dab of a fast flick in time: the stroke goes on from
+      // where the pointer is, rather than fall behind it.
+      if (performance.now() - began > EVENT_MS) {
+        stroke.last = { x: e.clientX, y: e.clientY };
+        dab(e.clientX, e.clientY);
+        break;
+      }
+      dabsTo(one.clientX, one.clientY);
+    }
     if (stroke.session.upload()) viewer.redraw();
   }
 

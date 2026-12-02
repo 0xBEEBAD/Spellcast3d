@@ -390,12 +390,13 @@ class Hub:
             self.painting[(project, prop_id)] -= 1
 
     def check_sculpt(self, project: str, prop_id: str) -> None:
-        """409 while a job of the prop waits or runs that replaces its 3D model or reads it (3D, Omni-Texture,
-        retopology, the bake): the model's file must not change under it."""
+        """423 while a job of the prop waits or runs that replaces its 3D model or reads it (3D, Omni-Texture,
+        retopology, the bake): the model's file must not change under it. (423, not 409: the page keeps the shape
+        and sends it again once the job is over.)"""
         for stage in ("mesh", "omnitexture", "retopo", "projection"):
             if prop_id in self.jobs.active_props(project, stage):
-                raise ProjectError("This prop is being worked on, so its 3D model cannot change now. Wait until "
-                                   "it is done, then sculpt again.", 409)
+                raise ProjectError("This prop is being worked on, so its 3D model cannot change now. The shape "
+                                   "is saved once that is done.", 423)
 
     def check_paint(self, project: str, prop_id: str) -> None:
         """409 while a projection job of the prop waits or runs (its bake replaces the textures), or while the
@@ -1075,8 +1076,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         """Body: the shape the Smooth and Sharpen brushes gave the prop's 3D model (?glb=: the one on the page) -
         its `vertices` positions, then as many normals, each three little-endian float32 -> the prop, with
         mesh.sculpted a new stamp, no 3D thumbnail, and what was made from the model out of date
-        (ProjectStore.sculpt). 404 no model, 409 made again meanwhile or a job of the prop waiting or running, 413
-        too big, 422 the shape does not fit the model's file."""
+        (ProjectStore.sculpt). 404 no model, 409 made again meanwhile, 413 too big, 422 the shape does not fit the
+        model's file, 423 a job of the prop waiting or running, or the file held by another program (try again)."""
         if not 0 < vertices <= MAX_SHAPE_VERTICES:
             raise ProjectError("The model is too large to sculpt.", 413)
         hub.check_sculpt(project, prop_id)          # before the body is read
@@ -1092,7 +1093,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.delete("/api/projects/{project}/props/{prop_id}/mesh/shape")
     async def delete_shape(project: str, prop_id: str, glb: str) -> dict[str, Any]:
         """The prop's 3D model (?glb=) gets back the shape it was made with -> the prop, without mesh.sculpted
-        (ProjectStore.unsculpt). 404 never sculpted, 409 as PUT."""
+        (ProjectStore.unsculpt). 404 never sculpted, 409 and 423 as PUT."""
         async with hub.export_lock:
             with hub.importing_into(project):
                 hub.check_sculpt(project, prop_id)

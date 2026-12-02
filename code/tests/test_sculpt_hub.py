@@ -16,7 +16,8 @@ from fastapi.testclient import TestClient
 
 from spellcast import glbshape
 from spellcast import server as server_mod
-from spellcast.projects import MADE_AGAIN, UNSCULPTED, ProjectStore
+from spellcast import projects as projects_mod
+from spellcast.projects import MADE_AGAIN, MODEL_IN_USE, UNSCULPTED, ProjectStore
 from spellcast.server import create_app
 from test_core import FakeAdapter, make_settings
 
@@ -46,6 +47,15 @@ def glb_bytes(positions: list[float], normals: list[float] | None, extra: bytes 
     return b"".join((struct.pack("<III", glbshape.GLB_MAGIC, 2, 28 + len(text) + len(body)),
                      struct.pack("<II", len(text), glbshape.JSON_CHUNK), text,
                      struct.pack("<II", len(body), glbshape.BIN_CHUNK), body))
+
+
+def with_description(raw: bytes, doc: dict[str, Any]) -> bytes:
+    """The GLB `raw` with `doc` as its description (its data part as it is)."""
+    where = glbshape.layout(raw)
+    text = json.dumps(doc).encode("utf-8")
+    text += b" " * (-len(text) % 4)
+    return b"".join((struct.pack("<III", glbshape.GLB_MAGIC, 2, 0), struct.pack("<II", len(text), glbshape.JSON_CHUNK),
+                     text, raw[where.bin_start - 8:]))
 
 
 TRIANGLE = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
@@ -172,10 +182,90 @@ def test_api_sculpting_goes_into_the_model_and_back(hub: Any) -> None:
     assert file.read_bytes() == made and not (file.parent / UNSCULPTED).exists()
     assert client.delete(url, params={"glb": MODEL}).status_code == 404
 
-    # a new 3D model has no sculpting, whatever the one before it had
+    # a new 3D model has no sculpting, whatever the one before it had - nor that one's original beside it
     put_shape(client, pid, shape)
+    assert (file.parent / UNSCULPTED).exists()
     store.apply_stage_patch("Demo", pid, "mesh", {"glb": MODEL})
     assert not {"sculpted", "unsculpted"} & set(store.get_prop("Demo", pid)["mesh"])
+    assert not (file.parent / UNSCULPTED).exists()
+
+
+def test_the_model_as_it_was_made_survives_a_save_or_a_reset_that_failed_half_way(hub: Any,
+                                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    app, client, pid = hub
+    store = app.state.hub.store
+    made = glb_bytes(TRIANGLE, UP)
+    file = give_model(store, pid, made)
+    kept = file.parent / UNSCULPTED
+    shape = floats([0.0, 0.0, 0.2, *TRIANGLE[3:]]) + floats(UP)
+    real = projects_mod._shape_changed
+    fail = {"left": 1}
+
+    def breaks_once(prop: dict[str, Any], sculpted: bool) -> None:
+        if fail["left"]:
+            fail["left"] -= 1
+            raise RuntimeError("the hub stopped here")
+        real(prop, sculpted)
+
+    monkeypatch.setattr(projects_mod, "_shape_changed", breaks_once)
+    # a save that dies after the model's file is written: the original is kept AND recorded, so the save asked
+    # again does not take the sculpted file for the original
+    with pytest.raises(RuntimeError):
+        put_shape(client, pid, shape)
+    assert file.read_bytes() != made and kept.read_bytes() == made
+    assert store.get_prop("Demo", pid)["mesh"]["unsculpted"] == f"mesh/{UNSCULPTED}"
+    assert put_shape(client, pid, shape).status_code == 200
+    assert kept.read_bytes() == made
+    # a reset that dies after the model's file is back: asked again, it finishes
+    fail["left"] = 1
+    url = f"/api/projects/Demo/props/{pid}/mesh/shape"
+    with pytest.raises(RuntimeError):
+        client.delete(url, params={"glb": MODEL})
+    assert kept.exists() and store.get_prop("Demo", pid)["mesh"].get("unsculpted")
+    back = client.delete(url, params={"glb": MODEL})
+    assert back.status_code == 200 and file.read_bytes() == made and not kept.exists()
+    assert "unsculpted" not in back.json()["mesh"]
+
+
+def test_a_model_file_another_program_holds_is_tried_again_later(hub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, client, pid = hub
+    made = glb_bytes(TRIANGLE, UP)
+    file = give_model(app.state.hub.store, pid, made)
+
+    def held(path: Path, data: bytes) -> None:
+        raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+
+    monkeypatch.setattr(projects_mod, "_write_bytes_atomic", held)
+    answer = put_shape(client, pid, floats([0.0, 0.0, 0.2, *TRIANGLE[3:]]) + floats(UP))
+    assert answer.status_code == 423 and answer.json()["detail"] == MODEL_IN_USE and file.read_bytes() == made
+
+
+def test_a_model_file_that_does_not_hold_together_is_refused_not_a_crash(hub: Any) -> None:
+    app, client, pid = hub
+    raw = glb_bytes(TRIANGLE, UP)
+    doc = glbshape.layout(raw).doc
+    shape = floats(TRIANGLE) + floats(UP)
+    for broken in ({"accessors": []}, {"bufferViews": "none"}, {"meshes": [{"primitives": [{}]}]},
+                   {"buffers": [{"byteLength": 1, "uri": "elsewhere.bin"}]}):
+        give_model(app.state.hub.store, pid, with_description(raw, {**doc, **broken}))
+        answer = put_shape(client, pid, shape)
+        assert answer.status_code == 422, (broken, answer.text)
+    # one accessor for both the places and the normals is no layout to write two things into
+    shared = json.loads(json.dumps(doc))
+    shared["meshes"][0]["primitives"][0]["attributes"]["NORMAL"] = 0
+    with pytest.raises(glbshape.ShapeError):
+        glbshape.layout(with_description(raw, shared))
+
+
+def test_bounds_a_file_gives_its_normals_follow_them() -> None:
+    raw = glb_bytes(TRIANGLE, UP)
+    doc = json.loads(json.dumps(glbshape.layout(raw).doc))
+    doc["accessors"][1]["min"], doc["accessors"][1]["max"] = [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]
+    turned = floats([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+    out = glbshape.layout(glbshape.reshaped(with_description(raw, doc), floats(TRIANGLE), turned))
+    assert out.doc["accessors"][1]["min"] == [0.0, 0.0, 0.0] and out.doc["accessors"][1]["max"] == [1.0, 1.0, 1.0]
+    # ... and a file that gives none still has none
+    assert "min" not in glbshape.layout(glbshape.reshaped(raw, floats(TRIANGLE), floats(UP))).doc["accessors"][1]
 
 
 def test_api_no_sculpting_under_a_job_of_the_prop(hub: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,7 +275,8 @@ def test_api_no_sculpting_under_a_job_of_the_prop(hub: Any, monkeypatch: pytest.
     before = file.read_bytes()
     monkeypatch.setattr(state.jobs, "active_props", lambda project, stage: {pid} if stage == "retopo" else set())
     busy = put_shape(client, pid, floats(TRIANGLE) + floats(UP))
-    assert busy.status_code == 409 and "being worked on" in busy.json()["detail"] and file.read_bytes() == before
-    assert client.delete(f"/api/projects/Demo/props/{pid}/mesh/shape", params={"glb": MODEL}).status_code == 409
+    # 423, not 409: the page keeps the shape and sends it again once the job is over
+    assert busy.status_code == 423 and "being worked on" in busy.json()["detail"] and file.read_bytes() == before
+    assert client.delete(f"/api/projects/Demo/props/{pid}/mesh/shape", params={"glb": MODEL}).status_code == 423
     monkeypatch.setattr(server_mod, "MAX_SHAPE_VERTICES", 2)
     assert put_shape(client, pid, floats(TRIANGLE) + floats(UP)).status_code == 413

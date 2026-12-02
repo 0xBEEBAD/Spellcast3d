@@ -300,8 +300,11 @@ function buildProp(prop) {
   const convertText = h('div', { class: 'sv-busy-text' });
   const converting = h('div', { class: 'sv-busy', hidden: true }, spinner(), convertText);
   const go = goButtons();
-  // The brushes wait while the prop's 3D model is being made (it is replaced) or converted.
-  const sculpt = createSculptBar({ busy: () => !!jobFor('mesh', id) || !converting.hidden });
+  // The brushes wait while a job of the prop replaces its 3D model or reads it (the hub would refuse the shape:
+  // server.py check_sculpt), and while the model is converted.
+  const sculpt = createSculptBar({
+    busy: () => ['mesh', 'omnitexture', 'retopo', 'projection'].some((stage) => !!jobFor(stage, id)) || !converting.hidden,
+  });
   pane.stage.append(busy, converting, go, sculpt.el);
   const media = h('div', { class: 'sv-media' }, pane.el);
 

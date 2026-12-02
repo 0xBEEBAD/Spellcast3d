@@ -1,6 +1,7 @@
 // Everything that talks to the hub and updates the store: projects, props (and the draft),
 // settings autosave, jobs (with polling), tools and the status poll.
 
+import { pending as savesOnTheirWay } from './pending.js';
 import { api, projectApi, propApi, uploadFiles } from './api.js';
 import { ACTIVE_JOB, PROP_ENDED, RUNNING, bump, emit, getProp, projectId, store, toolName, toolStatus } from './store.js';
 import { confirmDialog, toast } from './ui.js';
@@ -582,6 +583,7 @@ function finishJob(job, shown = new Set(), taken = new Set()) {
  */
 export async function startJob(stage, propIds, { tool = null, params = null } = {}) {
   await flushSettings();
+  await savesOnTheirWay.flushAll();     // a shape sculpted a moment ago is in its file before the job reads it
   if (hasUnsaved()) throw new Error(`${UNSAVED} Nothing was started.`);
   const body = { stage, project: projectId(), prop_ids: propIds };
   if (tool) body.tool = tool;

@@ -39,10 +39,18 @@ class Layout:
     position: tuple[int, int]       # (offset in the file, byte length)
     normal: tuple[int, int] | None
     position_accessor: int
+    normal_accessor: int | None
 
 
 def layout(raw: bytes) -> Layout:
-    """Where `raw` (a GLB's bytes) keeps its shape. ShapeError when it is not laid out plainly."""
+    """Where `raw` (a GLB's bytes) keeps its shape. ShapeError when it is not laid out plainly, or not rightly."""
+    try:
+        return _layout(raw)
+    except (KeyError, IndexError, TypeError, AttributeError, struct.error) as e:
+        raise ShapeError("The model file's description does not hold together.") from e
+
+
+def _layout(raw: bytes) -> Layout:
     if len(raw) < 28 or struct.unpack_from("<I", raw, 0)[0] != GLB_MAGIC:
         raise ShapeError("The model file is not a GLB.")
     json_length, json_kind = struct.unpack_from("<II", raw, 12)
@@ -68,7 +76,8 @@ def layout(raw: bytes) -> Layout:
         accessor = doc["accessors"][attributes[name]]
         view = doc["bufferViews"][accessor.get("bufferView", -1)] if "bufferView" in accessor else None
         plain = view is not None and accessor.get("componentType") == FLOAT and accessor.get("type") == "VEC3" \
-            and "sparse" not in accessor and view.get("byteStride") in (None, 12) and view.get("buffer", 0) == 0
+            and "sparse" not in accessor and view.get("byteStride") in (None, 12) and view.get("buffer", 0) == 0 \
+            and "extensions" not in view and "uri" not in doc["buffers"][0]
         if not plain:
             raise ShapeError(f"The model keeps its {name.lower()}s in a way that cannot be rewritten here.")
         offset = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
@@ -80,10 +89,10 @@ def layout(raw: bytes) -> Layout:
     if position is None:
         raise ShapeError("The model has no vertices.")
     normal = floats("NORMAL")
-    if normal is not None and normal[2] != position[2]:
+    if normal is not None and (normal[2] != position[2] or normal[0] == position[0]):
         raise ShapeError("The model's normals do not match its vertices.")
     return Layout(doc, bin_start, bin_length, position[2], (position[1], position[2] * 12),
-                  (normal[1], normal[2] * 12) if normal else None, position[0])
+                  (normal[1], normal[2] * 12) if normal else None, position[0], normal[0] if normal else None)
 
 
 def reshaped(raw: bytes, positions: bytes, normals: bytes | None) -> bytes:
@@ -113,8 +122,14 @@ def reshaped(raw: bytes, positions: bytes, normals: bytes | None) -> bytes:
     if where.normal is not None:
         normal_values = array("f")
         normal_values.frombytes(normals or b"")
+        if struct.pack("<f", 1.0) != struct.pack("=f", 1.0):
+            normal_values.byteswap()
         if not math.isfinite(sum(normal_values)):
             raise ShapeError("The shape sent holds normals that are not numbers.")
+        declared = where.doc["accessors"][where.normal_accessor]
+        if "min" in declared or "max" in declared:      # (bounds a file gives its normals follow them)
+            declared["min"] = [min(normal_values[axis::3]) for axis in range(3)]
+            declared["max"] = [max(normal_values[axis::3]) for axis in range(3)]
     accessor["min"], accessor["max"] = low, high
     body = bytearray(raw[where.bin_start:where.bin_start + where.bin_length])
     start = where.position[0] - where.bin_start

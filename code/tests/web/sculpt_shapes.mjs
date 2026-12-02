@@ -83,3 +83,45 @@ export function offBy(mesh, want, keep = () => true) {
   }
   return { mean: sum / (n || 1), worst, signed: signed / (n || 1), count: n };
 }
+
+/** Over the welded vertices `keep(x, y)` picks, of z - base(x, y): its mean (level) and how far it spreads round that (ripple). */
+export function rippleOn(mesh, base, keep = () => true) {
+  const { P } = mesh;
+  let sum = 0, squares = 0, n = 0;
+  for (let u = 0; u < mesh.count; u++) {
+    if (!keep(P[u * 3], P[u * 3 + 1])) continue;
+    const d = P[u * 3 + 2] - base(P[u * 3], P[u * 3 + 1]);
+    sum += d;
+    squares += d * d;
+    n++;
+  }
+  const level = sum / (n || 1);
+  return { level, ripple: Math.sqrt(Math.max(0, squares / (n || 1) - level * level)), count: n };
+}
+
+/**
+ * A rod along y: a tube of `radius` from y = -half to half, `around` vertices round it and `along` rings, its
+ * vertices nudged about on the tube -> {position, index, cell}. Its fronts face outward.
+ */
+export function rod({ radius = 0.06, half = 0.5, around = 24, along = 64, jitter = 0.3, seed = 1 }) {
+  const rnd = random(seed);
+  const position = new Float32Array(around * (along + 1) * 3);
+  for (let j = 0; j <= along; j++) {
+    for (let i = 0; i < around; i++) {
+      const inner = j > 0 && j < along;
+      const angle = ((i + (inner ? (rnd() - 0.5) * 2 * jitter : 0)) / around) * Math.PI * 2;
+      const y = -half + ((j + (inner ? (rnd() - 0.5) * 2 * jitter : 0)) / along) * 2 * half;
+      position.set([Math.cos(angle) * radius, y, Math.sin(angle) * radius], (j * around + i) * 3);
+    }
+  }
+  const index = new Uint32Array(around * along * 6);
+  let k = 0;
+  for (let j = 0; j < along; j++) {
+    for (let i = 0; i < around; i++) {
+      const a = j * around + i, b = j * around + ((i + 1) % around), c = a + around, d = b + around;
+      index.set([a, c, b, b, c, d], k);
+      k += 6;
+    }
+  }
+  return { position, index, cell: (2 * half) / along };
+}

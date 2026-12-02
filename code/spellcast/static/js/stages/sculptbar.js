@@ -11,6 +11,7 @@ import { ApiError, api, propApi, putBytes } from '../api.js';
 import { replaceProp } from '../actions.js';
 import { h, isTextField } from '../dom.js';
 import { icon } from '../icons.js';
+import { pending } from '../pending.js';
 import { bump, projectId } from '../store.js';
 import { confirmDialog, dialogOpen, toast } from '../ui.js';
 import { isNewest, isUndoKey, undoList } from '../undo.js';
@@ -19,6 +20,8 @@ import { DEFAULT_SIZE, posToSize, sizeToPos } from './paintstroke.js';
 import { undoKey } from './strokes.js';
 
 const SAVE_DELAY = 1500;         // ms of quiet after a change before the shape is saved
+const RETRY = [3000, 30000];     // a save refused for now (the prop at work, the hub away) is tried again: first after, at most every
+const FOR_NOW = (e) => e instanceof ApiError && (e.status === 423 || e.status === 0 || e.status >= 500);
 const MAX_CURSOR = 120;          // browsers draw a cursor up to 128 px; a bigger brush gets a drawn ring
 const NAV = ['Orbit: middle or left drag · Pan: right drag', 'Zoom: wheel · F: frame'];
 const KEYS = 'Alt + drag or middle drag: orbit · Ctrl+Z: undo · Esc: put it down';
@@ -31,29 +34,30 @@ const RESET = 'Reset shape: the model gets back the shape it was made with';
 // The brush as the artist set it, kept from prop to prop while the page is open.
 const brush = { tool: null, size: DEFAULT_SIZE * 2, strength: 0.5 };
 
-// Saves under way, and models with changes still to save: closing the page then asks first.
+// Saves under way, and (pending.js) models with changes still to save: closing the page then asks first.
 const saving = new Set();
-const waiting = new Set();
 globalThis.addEventListener?.('beforeunload', (e) => {
-  if (!saving.size && !waiting.size) return;
-  for (const flush of waiting) flush();
+  if (!saving.size && !pending.size) return;
+  pending.flushAll();
   e.preventDefault();
 });
 
 /** A stroke is being saved or waits to be: no moment to load a whole model beside it (thumbs.js). */
-export const sculptingNow = () => saving.size > 0 || waiting.size > 0;
+export const sculptingNow = () => saving.size > 0 || pending.size > 0;
 
 /**
  * Saves one model's shape: a moment after each change (schedule), or at once (flush). One save at a time; a model
- * made again meanwhile, or gone, is given up (the hub says so once). Exported for the tests.
+ * made again meanwhile, or gone, is given up (the hub says so once); a save refused only for now - a job of the prop
+ * at work, the hub not answering - is tried again by itself, said once. Exported for the tests.
  * put({project, propId, glb}, shape) -> the prop as the hub has it after the save; say(words): a save that failed.
  */
 export function createShapeSaver({ project, propId, glb, session, put = putShape, say = (words) => toast(words, 'error') }) {
   let timer = 0;
   let running = null;
   let gaveUp = false;
+  let wait = 0;                       // ms until the next try of a save refused for now (0: none was)
   const saver = { done: null };       // done(): called after each save, for whoever shows "Saving..."
-  const dirty = () => !gaveUp && session.version !== session.saved;
+  const dirty = () => !gaveUp && !session.dead && session.version !== session.saved;
 
   async function save() {
     while (dirty()) {
@@ -61,15 +65,22 @@ export function createShapeSaver({ project, propId, glb, session, put = putShape
       try {
         const prop = await put({ project, propId, glb }, session.shape());
         session.saved = version;
+        wait = 0;
         if (prop && projectId() === project) replaceProp(prop);
       } catch (e) {
         console.warn(e);
-        if (e instanceof ApiError && [404, 409, 413, 422].includes(e.status)) gaveUp = true;
-        say(e?.message || String(e));
-        break;                      // tried again with the next change, or when the page closes
+        if (!FOR_NOW(e)) gaveUp = true;
+        if (gaveUp || !wait) say(e?.message || String(e));
+        if (!gaveUp) {
+          pending.add(flush);       // still to save, however the save was asked for
+          wait = Math.min(RETRY[1], wait ? wait * 2 : RETRY[0]);
+          clearTimeout(timer);
+          timer = setTimeout(flush, wait);
+        }
+        break;
       }
     }
-    if (!dirty()) waiting.delete(flush);
+    if (!dirty()) pending.delete(flush);
     saver.done?.();
   }
 
@@ -88,7 +99,7 @@ export function createShapeSaver({ project, propId, glb, session, put = putShape
 
   saver.schedule = () => {
     if (!dirty()) return;
-    waiting.add(flush);
+    pending.add(flush);
     clearTimeout(timer);
     timer = setTimeout(flush, SAVE_DELAY);
   };
@@ -113,6 +124,7 @@ export function createSculptBar({ busy = () => false } = {}) {
   let loading = null;       // sculpt3d.js on its way
   let pointer = null;       // the pointer over the model (client px), for the drawn ring
   let cursorSize = 0;
+  let resetting = false;    // "Reset shape" is on its way: no stroke, no Ctrl+Z until the model is shown anew
 
   const slider = (key, toPos, fromPos, title, text) => {
     const input = h('input', { type: 'range', class: 'range pt-size', min: 0, max: 1000, value: toPos(brush[key]), title, 'aria-label': title.split(':')[0] });
@@ -131,7 +143,7 @@ export function createSculptBar({ busy = () => false } = {}) {
     return show;
   };
   const showSize = slider('size', sizeToPos, posToSize, 'Brush size', (v) => `${v} pixels`);
-  const showStrength = slider('strength', (v) => Math.round(v * 1000), (pos) => Math.max(0.05, pos / 1000),
+  const showStrength = slider('strength', (v) => Math.round(v * 1000), (pos) => pos / 1000,
     'Strength: how much one pass of the brush does', (v) => `${Math.round(v * 100)} percent`);
   const status = h('span', { class: 'pt-status', hidden: true }, 'Saving…');
   const reset = h('button', { type: 'button', class: 'pt-flag sc-reset', hidden: true, title: RESET, 'aria-label': RESET, onclick: () => resetShape() },
@@ -181,7 +193,7 @@ export function createSculptBar({ busy = () => false } = {}) {
       const { createSculptor } = await loading;
       if (viewer !== mine || sculptor) return sync();
       sculptor = createSculptor(viewer, {
-        tool: () => toolUp(), size: () => brush.size, strength: () => brush.strength, busy,
+        tool: () => toolUp(), size: () => brush.size, strength: () => brush.strength, busy: () => busy() || resetting,
         strokeStart: () => el.classList.add('working'), strokeEnd: () => el.classList.remove('working'), changed,
       });
     }
@@ -247,7 +259,7 @@ export function createSculptBar({ busy = () => false } = {}) {
     }
     const which = isUndoKey(e) ? 'undo' : undoKey(e) === 'redo' ? 'redo' : null;
     const s = session();
-    if (!which || !s || sculptor.sculpting() || busy()) return;
+    if (!which || !s || sculptor.sculpting() || busy() || resetting) return;
     if (which === 'undo' ? !isNewest(s.newest()) : !s.redone.length) return;
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -259,18 +271,22 @@ export function createSculptBar({ busy = () => false } = {}) {
 
   async function resetShape() {
     const mine = binding;
-    if (!mine || busy() || sculptor?.sculpting()) return;
+    if (!mine || busy() || resetting || sculptor?.sculpting()) return;
     if (!(await confirmDialog({
       title: 'Give the model back the shape it was made with?', ok: 'Reset shape',
       message: 'Everything the Smooth and Sharpen brushes did to this model goes.',
     })) || binding !== mine) return;
+    resetting = true;
+    const s = session();
     try {
       // What the brushes did last goes into the file first: the hub then has the shape it was made with beside it.
-      await session()?.saver?.flush();
+      await s?.saver?.flush();
       const prop = await api('DELETE', `${propApi(mine.project, mine.propId)}/mesh/shape?glb=${encodeURIComponent(mine.glb)}`);
-      bump('mesh', mine.propId);      // the model on screen holds the sculpted shape: the stage loads the file anew
+      if (s) s.dead = true;           // the model on screen holds the sculpted shape: it is never saved again, ...
+      bump('mesh', mine.propId);      // ... and the stage loads the file anew (bind() ends the reset)
       if (prop && projectId() === mine.project) replaceProp(prop);
     } catch (e) {
+      resetting = false;
       toast(e?.message || String(e), 'error');
     }
   }
@@ -287,6 +303,7 @@ export function createSculptBar({ busy = () => false } = {}) {
       if (viewer && viewer !== v) this.unbind();
       viewer = v;
       binding = rest;
+      resetting = false;
       el.hidden = false;
       if (brush.tool && !sculptor) pick(brush.tool);      // the brush kept from the prop before
       else if (brush.tool && sculptor && !sculptor.session(true)) brush.tool = null;

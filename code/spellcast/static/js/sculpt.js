@@ -6,28 +6,32 @@
 // brush's sphere, whatever it is joined to: a generated model is often a shell with an inner wall just under its
 // surface, and a surface moved alone would sink through it. Each vertex is still moved by its own neighbours only.
 //
-// Smooth is the surface's own diffusion. A vertex moves along one line only - its normal, evened out with the
-// surface as the dab goes - so it never slides over the surface (the texture stays where it is) and neighbours do
-// not fold over each other at a crease; and a dab is put together so that what bulges keeps its size while the
-// creases on it go. How long it runs follows the brush's size in edges, so a brush smooths creases of its own scale
-// on a dense and on a light mesh alike.
+// Smooth is the surface's own diffusion: every vertex of the dab goes towards the mean of its neighbours, the
+// further the stronger the brush, and a dab is put together so that what bulges keeps its size while the creases on
+// it go (smooth). Nothing holds a vertex to a line: held to its normal, neighbours cross at creases and triangles
+// fold over, and what little a vertex slides over the surface instead (a fraction of an edge) the texture does not
+// show. How far a dab smooths follows the brush's size, on a dense and on a light mesh alike.
 // Sharpen finds the sides of the edge under the brush - the directions its normals gather round - and lays each
-// side flat on its own plane: flat sides, a crisp edge between them, no raised lip along it. Where the normals do
-// not gather (a dome, a flat) it finds no edge and moves nothing.
+// face of a side flat on its own plane: flat faces, a crisp edge between them, no raised lip along it. Where the
+// normals do not gather (a dome, a flat) it finds no edge and moves nothing.
 //
 // The pointer finds the surface with a tree of boxes over the triangles (RayTree), kept exact after every dab.
 
 const LEAF = 8;                 // triangles per leaf of the ray tree
-const SMOOTH_STEP = 0.6;        // of the way to the neighbours' mean, per pass
-const SMOOTH_REACH = 0.2;       // at full strength a dab smooths over this share of the brush's radius ...
-const SMOOTH_PASSES = 64;       // ... in at most this many passes (and as many again: see smooth), ...
-const SMOOTH_WORK = 80_000;     // ... and at most this many vertices times passes (a few milliseconds)
+const BLOCK = 256;              // sync() tells which render vertices changed in runs of blocks this long, ...
+const RANGES = 24;              // ... in at most this many runs (more: one run from the first to the last)
+const SMOOTH_REACH = [0.3, 0.6]; // a dab smooths over this share of the brush's radius: at the least strength, at the most
+const SMOOTH_KEEPS = 4;         // how sharply a dab tells what is narrower than that (it goes) from what is wider (it stays)
+const SMOOTH_WORK = 1_000_000;  // ... as far as this many vertices times terms of its series allow (about 35 ms)
+const SMOOTH_TERMS = 160;       // the most terms of the series, and where it is cut: at terms under ...
+const SMOOTH_EXACT = 1e-3;      // ... this share of its largest
 const SIDES = 6;                // the most sides a dab tells apart (a corner's three, and their inner walls)
 const SIDE_APART = 0.2;         // two sides' normals differ by at least this (the length of their difference: 11 degrees)
 const SIDE_SHARE = 0.3;         // ... and a side holds at least this much of what the largest holds
 const SIDE_OWN = 0.12;          // a triangle whose normal is this far from its side's counts little for it
-const SIDE_PULL = 0.5;          // how much of the way to its planes a dab takes a vertex at full strength, ...
-const SIDE_STEP = 0.35;         // ... and never further than this share of an edge: triangles must not turn over
+const SIDE_PULL = [0.5, 1];     // how much of the way to its planes a dab takes a vertex (least strength, most), ...
+const SIDE_STEP = [0.35, 0.7];  // ... never further in one dab than this share of an edge (triangles must not turn over), ...
+const SIDE_STROKE = [1, 2.5];   // ... nor in one stroke than this many edges
 const SIDE_FLAT = 0.35;         // how much of the way a vertex goes whose triangles lay in their side already
 const SIDE_ROUNDS = 4;          // times the sides are gathered anew, ...
 const SIDE_STRICTER = 0.7;      // ... each time with this much of the last time's SIDE_OWN
@@ -103,6 +107,7 @@ class RayTree {
     this.round = 0;                                   // refit()'s call, and what it fitted anew in that call:
     this.refitted = new Uint32Array(leaves);          // the leaves ...
     this.above = new Uint32Array(leaves);             // ... and the boxes above them
+    this.climb = new Uint32Array(256);                // the boxes fitted last, whose parents are next
     for (let leaf = 0; leaf < leaves; leaf++) this.fitLeaf(leaf);
     for (let node = leaves - 2; node >= 0; node--) this.fitNode(node);
   }
@@ -138,23 +143,29 @@ class RayTree {
 
   /** The boxes of the triangles `triangles[0 .. count]`, after their vertices moved. */
   refit(triangles, count) {
-    const { placeOf, leaves, refitted } = this;
+    const { placeOf, leaves, refitted, above } = this;
     const round = ++this.round;
+    let climb = this.climb;
+    let n = 0;
     for (let i = 0; i < count; i++) {
       const leaf = Math.floor(placeOf[triangles[i]] / LEAF);
       if (refitted[leaf] === round) continue;
       refitted[leaf] = round;
       this.fitLeaf(leaf);
+      climb = this.climb = grownCopy(climb, n + 1, n);
+      climb[n++] = leaves - 1 + leaf;
     }
-    // The boxes above, level by level from the leaves' parents up: each once, after both its children.
-    for (let node = leaves - 2; node >= 0; node--) {
-      const left = node * 2 + 1;
-      const below = left >= leaves - 1
-        ? refitted[left - (leaves - 1)] === round || refitted[left + 1 - (leaves - 1)] === round
-        : this.above[left] === round || this.above[left + 1] === round;
-      if (!below) continue;
-      this.above[node] = round;
-      this.fitNode(node);
+    // The boxes above, a level at a time: each once, after everything under it.
+    while (n && climb[0] > 0) {
+      let parents = 0;
+      for (let i = 0; i < n; i++) {
+        const parent = (climb[i] - 1) >> 1;
+        if (above[parent] === round) continue;
+        above[parent] = round;
+        this.fitNode(parent);
+        climb[parents++] = parent;
+      }
+      n = parents;
     }
   }
 
@@ -304,7 +315,9 @@ export class SculptMesh {
     this.strokeOld = null;
     this.strokeCount = 0;
     this.inStroke = new Uint32Array(count);
+    this.strokeAt = new Uint32Array(count);       // ... and where in strokeOld each of them is
     this.sideMean = new Float32Array(SIDES * 3);  // sharpen's sides: their normals, and their sums (normal, place, weight)
+    this.facesHere = new Float64Array(SIDES * 3); // ... and the faces at one vertex: which, and how much of it lies on each
     this.sideSum = new Float64Array(SIDES * 7);
     this.sidePart = new Float64Array(SIDES);      // ... and how much of a vertex's triangles lies on each
     this.strokeStamp = 0;
@@ -313,6 +326,11 @@ export class SculptMesh {
     this.renormal(all, count);
     this.tree = new RayTree(this.P, tri);
     this.hit = { t: 0 };
+    // The file's own places and normals: a vertex whose surroundings are back where the file has them (a stroke
+    // taken back) gets the file's normal again, not one worked out here.
+    this.made = this.P.slice();
+    this.madeNormal = normal ? normal.slice() : null;
+    this.blocks = new Uint8Array(Math.ceil(position.length / 3 / BLOCK) + 1);
   }
 
   /** Unit normals of the vertices ids[0 .. n], from their triangles as they are now (larger ones count more). */
@@ -411,6 +429,7 @@ export class SculptMesh {
         old.set(this.strokeOld);
         this.strokeOld = old;
       }
+      this.strokeAt[u] = this.strokeCount;
       this.strokeIds[this.strokeCount] = u;
       this.strokeOld.set(P.subarray(u * 3, u * 3 + 3), this.strokeCount++ * 3);
     }
@@ -452,37 +471,55 @@ export class SculptMesh {
   }
 
   /**
-   * Writes what moved since the last call into the model's own arrays -> {first, last}: the render vertices to
-   * send to the graphics card (inclusive), or null when nothing moved. A vertex listed twice is written twice.
+   * Writes what moved since the last call into the model's own arrays -> {first, last, ranges}: the render
+   * vertices to send to the graphics card (inclusive; ranges: the same as a few runs [first, last], for a card that
+   * takes them), or null when nothing moved.
    */
   sync() {
-    const { P, N, position, normal, moved } = this;
+    const { P, N, made, madeNormal, position, normal, moved, blocks } = this;
     const { start, list } = this.copies;
+    const near = this.near;
     if (!this.movedCount) return null;
     let first = Infinity;
     let last = -1;
     for (let i = 0; i < this.movedCount; i++) {
-      const u = moved[i] * 3;
-      for (let k = start[moved[i]]; k < start[moved[i] + 1]; k++) {
-        const v = list[k];
-        position[v * 3] = P[u];
-        position[v * 3 + 1] = P[u + 1];
-        position[v * 3 + 2] = P[u + 2];
+      const id = moved[i];
+      const u = id * 3;
+      // As the file has it, with every neighbour as the file has it: the file's own normals.
+      let asMade = !!madeNormal && P[u] === made[u] && P[u + 1] === made[u + 1] && P[u + 2] === made[u + 2];
+      for (let k = near.start[id]; asMade && k < near.start[id + 1]; k++) {
+        const w = near.list[k] * 3;
+        asMade = P[w] === made[w] && P[w + 1] === made[w + 1] && P[w + 2] === made[w + 2];
+      }
+      for (let k = start[id]; k < start[id + 1]; k++) {
+        const v = list[k] * 3;
+        position[v] = P[u];
+        position[v + 1] = P[u + 1];
+        position[v + 2] = P[u + 2];
         if (normal) {
-          normal[v * 3] = N[u];
-          normal[v * 3 + 1] = N[u + 1];
-          normal[v * 3 + 2] = N[u + 2];
+          normal[v] = asMade ? madeNormal[v] : N[u];
+          normal[v + 1] = asMade ? madeNormal[v + 1] : N[u + 1];
+          normal[v + 2] = asMade ? madeNormal[v + 2] : N[u + 2];
         }
-        if (v < first) first = v;
-        if (v > last) last = v;
+        blocks[Math.floor(list[k] / BLOCK)] = 1;
+        if (list[k] < first) first = list[k];
+        if (list[k] > last) last = list[k];
       }
     }
     this.movedCount = 0;
-    return { first, last };
+    const ranges = [];
+    const end = position.length / 3 - 1;
+    for (let b = Math.floor(first / BLOCK), to = Math.floor(last / BLOCK); b <= to; b++) {
+      if (!blocks[b]) continue;
+      const from = b;
+      while (b <= to && blocks[b]) blocks[b++] = 0;
+      ranges.push([Math.max(first, from * BLOCK), Math.min(last, end, b * BLOCK - 1)]);
+    }
+    return { first, last, ranges: ranges.length > RANGES ? [[first, last]] : ranges };
   }
 
-  /** The mean edge length around the dab's vertices, squared. */
-  edgeSquared() {
+  /** The mean edge length around the dab's vertices. */
+  edgeLength() {
     const { P, ids, size } = this;
     const { start, list } = this.near;
     let sum = 0;
@@ -491,7 +528,7 @@ export class SculptMesh {
       const u = ids[i];
       for (let k = start[u]; k < start[u + 1]; k++) {
         const w = list[k] * 3;
-        sum += (P[w] - P[u * 3]) ** 2 + (P[w + 1] - P[u * 3 + 1]) ** 2 + (P[w + 2] - P[u * 3 + 2]) ** 2;
+        sum += Math.hypot(P[w] - P[u * 3], P[w + 1] - P[u * 3 + 1], P[w + 2] - P[u * 3 + 2]);
       }
       edges += start[u + 1] - start[u];
     }
@@ -499,79 +536,110 @@ export class SculptMesh {
   }
 
   /**
-   * One dab of the Smooth brush: -> how many vertices it moved.
-   * strength 0..1: how far over the surface it evens things out (SMOOTH_REACH of the radius at 1).
+   * One dab of the Smooth brush: -> how many vertices it moved. strength 0..1: how far over the surface it evens
+   * things out, from SMOOTH_REACH[0] of the brush's radius to SMOOTH_REACH[1].
+   *
+   * Smoothing for a time t takes every vertex towards its neighbours' mean, again and again; it also shrinks
+   * whatever bulges, a pauldron as much as a crease on it. So a dab keeps of every ripple 1 - (1 - e)^SMOOTH_KEEPS,
+   * with e what smoothing for t leaves of it: of a crease, which goes at once, nothing; of a bulge wider than the
+   * reach, which a little smoothing moves in step with its length, nearly all. That is one fixed function of the
+   * "towards the neighbours' mean" step, and it is worked out as a short series in that step (Chebyshev's) instead
+   * of pass by pass: a reach of n edges costs about n steps, not n squared. Because the step is the same for every
+   * vertex and never looks at the shape, a dab only ever takes ripples away, however often a place is gone over.
    */
   smooth(centre, radius, strength) {
     const size = this.region(centre, radius);
-    const edge2 = this.edgeSquared();
-    if (size < 4 || !(edge2 > 0) || !(strength > 0)) return 0;
-    const far = SMOOTH_REACH * radius * Math.sqrt(Math.min(1, strength));
-    // A pass spreads a vertex over about edge * sqrt(SMOOTH_STEP / 2); passes add up as a random walk's steps.
-    // ... but a dab's work stays bounded: a very large brush on a very dense mesh smooths less far each dab, and
-    // the stroke stays under the pointer.
-    const passes = Math.max(1, Math.min(SMOOTH_PASSES, Math.floor(SMOOTH_WORK / size),
-      Math.round((2 * far * far) / (SMOOTH_STEP * edge2))));
+    const edge = this.edgeLength();
+    if (!size || !(edge > 0)) return 0;
+    const share = SMOOTH_REACH[0] * (SMOOTH_REACH[1] / SMOOTH_REACH[0]) ** Math.min(1, Math.max(0, strength));
+    // t, in whole steps to the neighbours' mean: a step spreads a vertex over about an edge / sqrt(2). (In
+    // sixteenths of a doubling: a stroke's dabs then share one series.)
+    const time = 2 ** (Math.round(Math.log2(2 * ((share * radius) / edge) ** 2) * 16) / 16);
+    const { terms, c } = this.series(time, Math.floor(2 ** (Math.floor(Math.log2(SMOOTH_WORK / size) * 4) / 4)));
     this.remember();
-    const { P, N, ids, weight } = this;
+    const { P, ids, weight } = this;
     const { start, list } = this.near;
-    // Each vertex moves along a line of its own, never over the surface: its normal at first, evened out with the
-    // surface pass by pass. Neighbours' own normals cross at a crease, and vertices sent along them fold over each
-    // other there; along the evened lines they move side by side.
-    const D = this.along || (this.along = new Float32Array(this.count * 3));
+    const all = this.count * 3;
+    // The series' three running terms, for every vertex of the model: zero outside the dab, and left zero.
+    let a = this.termA || (this.termA = new Float32Array(all));
+    let b = this.termB || (this.termB = new Float32Array(all));
+    let next = this.termC || (this.termC = new Float32Array(all));
+    const sum = this.next = grown(this.next, size * 3);
+    // What one step would move each vertex by (its neighbours outside the dab stay where they are) ...
     for (let i = 0; i < size; i++) {
-      const u = ids[i];
-      D[u * 3] = N[u * 3]; D[u * 3 + 1] = N[u * 3 + 1]; D[u * 3 + 2] = N[u * 3 + 2];
-      for (let k = start[u]; k < start[u + 1]; k++) {
+      const u = ids[i] * 3;
+      const from = start[ids[i]], to = start[ids[i] + 1];
+      let x = 0, y = 0, z = 0;
+      for (let k = from; k < to; k++) {
         const w = list[k] * 3;
-        D[w] = N[w]; D[w + 1] = N[w + 1]; D[w + 2] = N[w + 2];
+        x += P[w]; y += P[w + 1]; z += P[w + 2];
       }
+      const n = to - from;
+      const by = n ? weight[i] : 0;
+      a[u] = (P[u] - x / n || 0) * by; a[u + 1] = (P[u + 1] - y / n || 0) * by; a[u + 2] = (P[u + 2] - z / n || 0) * by;
+      sum[i * 3] = c[0] * a[u]; sum[i * 3 + 1] = c[0] * a[u + 1]; sum[i * 3 + 2] = c[0] * a[u + 2];
     }
-    const next = this.next = grown(this.next, size * 6);
-    const once = this.once = grown(this.once || new Float32Array(3 * 1024), size * 3);
-    // Smoothing alone also shrinks whatever bulges, a pauldron as much as a crease on it. So it is done twice as
-    // long, and the vertices put at twice the first half's places less the second's: what a little smoothing
-    // moves in step with its length (the bulge) stays, and what goes at once (the crease) is still gone.
-    for (let pass = 0; pass < passes * 2; pass++) {
-      if (pass === passes) {
-        for (let i = 0; i < size; i++) {
-          const u = ids[i] * 3;
-          once[i * 3] = P[u]; once[i * 3 + 1] = P[u + 1]; once[i * 3 + 2] = P[u + 2];
-        }
-      }
+    // ... and the series in the step itself, taken of that: term j is twice the step of term j - 1, less term j - 2.
+    for (let j = 1; j <= terms; j++) {
+      const twice = j === 1 ? 1 : 2;
       for (let i = 0; i < size; i++) {
         const u = ids[i] * 3;
         const from = start[ids[i]], to = start[ids[i] + 1];
-        let x = 0, y = 0, z = 0, dx = 0, dy = 0, dz = 0;
+        let x = 0, y = 0, z = 0;
         for (let k = from; k < to; k++) {
           const w = list[k] * 3;
-          x += P[w]; y += P[w + 1]; z += P[w + 2];
-          dx += D[w]; dy += D[w + 1]; dz += D[w + 2];
+          x += a[w]; y += a[w + 1]; z += a[w + 2];
         }
         const n = to - from || 1;
-        const step = SMOOTH_STEP * weight[i];
-        const move = ((x / n - P[u]) * D[u] + (y / n - P[u + 1]) * D[u + 1] + (z / n - P[u + 2]) * D[u + 2]) * step;
-        next[i * 6] = P[u] + D[u] * move;
-        next[i * 6 + 1] = P[u + 1] + D[u + 1] * move;
-        next[i * 6 + 2] = P[u + 2] + D[u + 2] * move;
-        dx = D[u] + (dx / n - D[u]) * step;
-        dy = D[u + 1] + (dy / n - D[u + 1]) * step;
-        dz = D[u + 2] + (dz / n - D[u + 2]) * step;
-        const length = Math.hypot(dx, dy, dz) || 1;
-        next[i * 6 + 3] = dx / length; next[i * 6 + 4] = dy / length; next[i * 6 + 5] = dz / length;
+        const by = weight[i];
+        const tx = (a[u] - (a[u] - x / n) * by) * twice - (j === 1 ? 0 : b[u]);
+        const ty = (a[u + 1] - (a[u + 1] - y / n) * by) * twice - (j === 1 ? 0 : b[u + 1]);
+        const tz = (a[u + 2] - (a[u + 2] - z / n) * by) * twice - (j === 1 ? 0 : b[u + 2]);
+        next[u] = tx; next[u + 1] = ty; next[u + 2] = tz;
+        sum[i * 3] += c[j] * tx; sum[i * 3 + 1] += c[j] * ty; sum[i * 3 + 2] += c[j] * tz;
       }
-      for (let i = 0; i < size; i++) {
-        const u = ids[i] * 3;
-        P[u] = next[i * 6]; P[u + 1] = next[i * 6 + 1]; P[u + 2] = next[i * 6 + 2];
-        D[u] = next[i * 6 + 3]; D[u + 1] = next[i * 6 + 4]; D[u + 2] = next[i * 6 + 5];
-      }
+      [b, a, next] = [a, next, b];
     }
     for (let i = 0; i < size; i++) {
       const u = ids[i] * 3;
-      P[u] = 2 * once[i * 3] - P[u]; P[u + 1] = 2 * once[i * 3 + 1] - P[u + 1]; P[u + 2] = 2 * once[i * 3 + 2] - P[u + 2];
+      P[u] -= sum[i * 3]; P[u + 1] -= sum[i * 3 + 1]; P[u + 2] -= sum[i * 3 + 2];
+      a[u] = a[u + 1] = a[u + 2] = b[u] = b[u + 1] = b[u + 2] = next[u] = next[u + 1] = next[u + 2] = 0;
     }
     this.touch(ids, size);
     return size;
+  }
+
+  /**
+   * The series of smooth(), for a smoothing time `time` (in steps) cut down until it has at most `most` terms:
+   * {terms, c: its coefficients c[0 .. terms]}. With "step" a number L between 0 and 2 (how strongly a ripple is
+   * pulled flat by one step), a dab moves the ripple by (1 - exp(-time * L))^SMOOTH_KEEPS / L of what one step
+   * would: that function, as Chebyshev polynomials in 1 - L.
+   */
+  series(time, most) {
+    const kept = this.seriesKept || (this.seriesKept = { time: -1, most: -1, terms: 0, c: new Float64Array(SMOOTH_TERMS + 1) });
+    if (kept.time === time && kept.most === most) return kept;
+    kept.time = time;
+    kept.most = most;
+    const value = new Float64Array(SMOOTH_TERMS + 1);
+    for (let t = time; ; ) {
+      const points = Math.min(SMOOTH_TERMS, Math.ceil(4 * Math.sqrt(t)) + 12);
+      for (let m = 0; m < points; m++) {
+        const step = 1 - Math.cos((Math.PI * (m + 0.5)) / points);
+        value[m] = step > 1e-12 ? (-Math.expm1(-t * step)) ** SMOOTH_KEEPS / step : 0;
+      }
+      let largest = 0;
+      for (let j = 0; j < points; j++) {
+        let x = 0;
+        for (let m = 0; m < points; m++) x += value[m] * Math.cos((Math.PI * j * (m + 0.5)) / points);
+        kept.c[j] = (x * (j ? 2 : 1)) / points;
+        largest = Math.max(largest, Math.abs(kept.c[j]));
+      }
+      let terms = points - 1;
+      while (terms > 0 && Math.abs(kept.c[terms]) < SMOOTH_EXACT * largest) terms--;
+      kept.terms = terms;
+      if (terms <= Math.max(1, most)) return kept;
+      t *= Math.min(0.8, (Math.max(1, most) / terms) ** 2);      // too long for this dab: a shorter time
+    }
   }
 
   /**
@@ -580,7 +648,7 @@ export class SculptMesh {
    */
   sharpen(centre, radius, strength) {
     const size = this.region(centre, radius);
-    if (size < 4 || !(strength > 0)) return 0;
+    if (size < 4) return 0;
     const { P, tri, ids, weight, fresh } = this;
     const faces = this.faces;
     const inDab = this.stamp;                       // region() marked the dab's vertices with it
@@ -720,38 +788,101 @@ export class SculptMesh {
     const edge = Math.min(1, Math.max(0, (SIDE_LOOSE - loose) / (SIDE_LOOSE - SIDE_TIGHT)));
     if (!(edge > 0)) return done(0);
     this.remember();
-    // Each vertex goes onto the plane of every side it has triangles on (a vertex of the edge: onto both). All
-    // the way where the surface was rounded, part of it on a side that was nearly flat already.
-    const pull = SIDE_PULL * Math.min(1, strength) * edge;
-    const limit = SIDE_STEP * Math.sqrt(this.edgeSquared());
+    // A side's triangles in one piece are one face of the model. The same direction met again elsewhere in the dab
+    // - the far bank of a groove, the next step of a stair, the next pleat - is another face, with a plane of its
+    // own: laid on one plane, they would be pulled onto each other.
+    const face = this.face = grown(this.face || new Int32Array(2048), count);
+    for (let j = 0; j < count; j++) face[j] = j;
+    const whole = (j) => {
+      while (face[j] !== j) j = face[j] = face[face[j]];
+      return j;
+    };
+    for (let i = 0; i < size; i++) {
+      const from = faces.start[ids[i]], to = faces.start[ids[i] + 1];
+      for (let k = from; k < to; k++) {
+        const one = slot[faces.list[k]];
+        for (let m = k + 1; m < to; m++) {
+          const other = slot[faces.list[m]];
+          if (side[one] === side[other] && whole(one) !== whole(other)) face[whole(one)] = whole(other);
+        }
+      }
+    }
+    const strict = SIDE_OWN * SIDE_STRICTER ** (SIDE_ROUNDS - 1);
+    const plane = this.plane = grown(this.plane || new Float64Array(7 * 2048), count * 7).fill(0, 0, count * 7);
+    for (let j = 0; j < count; j++) {
+      const o = j * 7;
+      const b = whole(j) * 7;
+      const w = fn[o + 6] * Math.exp(-far[j] / (2 * strict * strict));
+      for (let k = 0; k < 6; k++) plane[b + k] += fn[o + k] * w;
+      plane[b + 6] += w;
+    }
+    for (let j = 0; j < count; j++) {
+      const b = j * 7;
+      const length = Math.hypot(plane[b], plane[b + 1], plane[b + 2]);
+      if (face[j] !== j || !(length > 0)) continue;
+      for (let k = 0; k < 3; k++) {
+        plane[b + k] /= length;
+        plane[b + 3 + k] /= plane[b + 6];
+      }
+    }
+    // Each vertex goes onto the plane of every face it has triangles on (a vertex of the edge: onto both). All
+    // the way where the surface was rounded, part of it on a face that was nearly flat already.
+    const firm = Math.min(1, Math.max(0, strength));
+    const pull = (SIDE_PULL[0] + (SIDE_PULL[1] - SIDE_PULL[0]) * firm) * edge;
+    const edgeLength = this.edgeLength();
+    const limit = (SIDE_STEP[0] + (SIDE_STEP[1] - SIDE_STEP[0]) * firm) * edgeLength;
+    const most = (SIDE_STROKE[0] + (SIDE_STROKE[1] - SIDE_STROKE[0]) * firm) * edgeLength;
+    const began = this.strokeOld;                  // (null outside a stroke: a dab on its own has the step limit alone)
+    const strokeAt = this.strokeAt;
+    const here = this.facesHere;
     for (let i = 0; i < size; i++) {
       const u = ids[i];
       const v = u * 3;
-      part.fill(0);
+      let faceCount = 0;
       let area = 0;
       let rounded = 0;
       for (let k = faces.start[u]; k < faces.start[u + 1]; k++) {
         const j = slot[faces.list[k]];
         const w = fn[j * 7 + 6] + 1e-30;
-        part[side[j]] += w;
+        const f = whole(j);
+        let at = 0;
+        while (at < faceCount && here[at * 2] !== f) at++;
+        if (at === faceCount) {
+          if (faceCount === SIDES * 3 / 2) continue;
+          here[at * 2] = f;
+          here[at * 2 + 1] = 0;
+          faceCount++;
+        }
+        here[at * 2 + 1] += w;
         area += w;
         rounded = Math.max(rounded, far[j]);
       }
-      let sidesHere = 0;
-      for (let k = 0; k < sides; k++) if (part[k] > 0.25 * area) sidesHere++;
-      const bent = sidesHere > 1 ? 1 : Math.min(1, Math.sqrt(rounded) / SIDE_OWN);
-      const reach = weight[i] * pull * (SIDE_FLAT + (1 - SIDE_FLAT) * bent);
       let x = 0, y = 0, z = 0;
-      for (let k = 0; k < sides; k++) {
-        if (!(part[k] > 0.25 * area) || !(sum[k * 7 + 6] > 0)) continue;
-        const b = k * 7;
-        const out = (P[v] - sum[b + 3] / sum[b + 6]) * mean[k * 3] + (P[v + 1] - sum[b + 4] / sum[b + 6]) * mean[k * 3 + 1]
-          + (P[v + 2] - sum[b + 5] / sum[b + 6]) * mean[k * 3 + 2];
-        x -= mean[k * 3] * out; y -= mean[k * 3 + 1] * out; z -= mean[k * 3 + 2] * out;
+      let facesHere = 0;
+      for (let k = 0; k < faceCount; k++) {
+        const b = here[k * 2] * 7;
+        if (!(here[k * 2 + 1] > 0.25 * area) || !(plane[b + 6] > 0)) continue;
+        facesHere++;
+        const out = (P[v] - plane[b + 3]) * plane[b] + (P[v + 1] - plane[b + 4]) * plane[b + 1] + (P[v + 2] - plane[b + 5]) * plane[b + 2];
+        x -= plane[b] * out; y -= plane[b + 1] * out; z -= plane[b + 2] * out;
       }
+      const bent = facesHere > 1 ? 1 : Math.min(1, Math.sqrt(rounded) / SIDE_OWN);
+      const reach = weight[i] * pull * (SIDE_FLAT + (1 - SIDE_FLAT) * bent);
       const length = Math.hypot(x, y, z) * reach;
       const by = length > limit ? limit / (length / reach) : reach;
-      P[v] += x * by; P[v + 1] += y * by; P[v + 2] += z * by;
+      x = P[v] + x * by; y = P[v + 1] + y * by; z = P[v + 2] + z * by;
+      // ... and in one stroke no further than SIDE_STROKE edges from where the stroke found it: each dab reads
+      // the sides anew from what the last one left, and going over a place again and again must not walk it away.
+      if (began) {
+        const o = strokeAt[u] * 3;
+        const gone = Math.hypot(x - began[o], y - began[o + 1], z - began[o + 2]);
+        if (gone > most) {
+          x = began[o] + ((x - began[o]) * most) / gone;
+          y = began[o + 1] + ((y - began[o + 1]) * most) / gone;
+          z = began[o + 2] + ((z - began[o + 2]) * most) / gone;
+        }
+      }
+      P[v] = x; P[v + 1] = y; P[v + 2] = z;
     }
     done(0);
     this.touch(ids, size);
