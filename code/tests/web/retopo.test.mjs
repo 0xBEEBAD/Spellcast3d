@@ -511,7 +511,6 @@ test('a prop picked shows its Low side with the edges on again, whatever was cho
     await settle();
   };
   await settle();
-  assert.equal(viewer.lightReach, 1.95, 'Retopo\'s clay lit by the same lights from further');
   assert.equal(wire().getAttribute('aria-pressed'), 'true');
   wire().click();
   assert.equal(wire().getAttribute('aria-pressed'), 'false', 'the artist turned it off');

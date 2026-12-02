@@ -5,7 +5,6 @@
 import { StandInRenderer, standInCamera, standInModel } from './standin_card.mjs';
 
 export const TEX = 64;
-export const ORBIT_REACH_WIDE = 1.95;
 const models = new Map();       // url -> standInModel
 
 export const viewer = {
@@ -26,8 +25,6 @@ export const viewer = {
     this.lightTurn.at = turn ? [...turn] : [0, 0, 0, 1];
   },
   setPerspective(amount) { this.camera.perspective = amount; },
-  lightReach: undefined,        // as the last stage asked (setLightReach: none given, the usual)
-  setLightReach(reach) { this.lightReach = reach; },
   groundLights: false,          // as the last stage asked (setGroundLights: Export's lights that hold still)
   setGroundLights(on) { this.groundLights = !!on; },
   shown: [],                    // the URLs shown, in order

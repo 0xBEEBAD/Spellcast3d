@@ -605,7 +605,7 @@ class Viewer {
 
   /**
    * A model in its "all" view - the lit render with every map, or the clay of a model without maps (Retopo's clean
-   * mesh) - is lit by point lights going round it from every side (OrbitLights), so the artist sees the light move
+   * mesh) - is lit by far lights going round it from every side (OrbitLights), so the artist sees the light move
    * over its top, bottom and sides instead of baked shading; the studio's key and rim lights go dark and the
    * ambience drops. Off in the map views (unlit anyway) and in "none": the studio light, as in the thumbnails.
    * Lights are darkened, never taken out, so every view has the same lights and a switch compiles no shaders.
@@ -663,14 +663,6 @@ class Viewer {
     if (this.grounded === !!on) return;
     this.grounded = !!on;
     this.orbitLight(this.lit);
-  }
-
-  /** How far the lights of "all" reach, in model radii (ORBIT_REACH_WIDE for Retopo; none given: the usual). */
-  setLightReach(reach = ORBIT_REACH) {
-    if (this.orbit.reach === reach) return;
-    this.orbit.reach = reach;
-    this.orbit.power();
-    this.dirty = true;
   }
 
   /**
@@ -1263,31 +1255,26 @@ const jobWorks = () => (store.jobs || []).some((j) => j.status === 'running' || 
 
 // ---- the lights of "all" ------------------------------------------------------------------------
 
-// Six point lights start on the corners of an octahedron round the model, each a quarter turn from its four
-// neighbours, and go round it in pairs: the two of a pair opposite each other on a great circle of their own, the
-// three circles at right angles. So no two ever come closer than 60 degrees (lights on circles drawn at random soon
-// pass through each other, and a side goes dark), and in a turn a light passes within 35 degrees of every side of
-// the model. One circle goes over the top and under the bottom, the other two lean at 45 degrees (ORBIT_FRAME, the
-// octahedron's axes); the way the circles face and the way each pair goes are drawn from ORBIT_SEED, the same every
-// time.
+// Four lights go round the model in pairs: the two of a pair opposite each other on a great circle of their own,
+// the two circles at right angles and a quarter turn apart in their going. So no two ever come closer than 60
+// degrees (lights on circles drawn at random soon pass through each other, and a side goes dark), and in a turn a
+// light passes within 45 degrees of every side of the model. One circle goes past both sides, leaning at 45
+// degrees, the other over the top and under the bottom, past the front and the back (ORBIT_FRAME: a circle goes
+// from one of its axes to the next); the way the circles face and the way each pair goes are drawn from
+// ORBIT_SEED, the same every time.
 const ORBIT_FRAME = [[1, 0, 0], [0, Math.SQRT1_2, Math.SQRT1_2], [0, -Math.SQRT1_2, Math.SQRT1_2]];
 const ORBIT_SEED = 1;
 const ORBIT_MS = 8700;       // one turn of a light round the model
 const ORBIT_FPS = 30;        // the frames a second their turning asks for (the artist's own moves get every frame)
 const ORBIT_STEP_MS = 100;   // the most one frame moves them: after a hidden tab they go on from where they were
-const ORBIT_RADIUS = 1.25;   // their distance from the model's centre, in model radii (half its box's diagonal)
-// Six lights of one strength that do not fade light a model from every side alike: its shading hardly changes as
-// they go round. So each fades as a lamp does (ORBIT_DECAY) and reaches ORBIT_REACH model radii and no further: it
-// lights the side it passes and leaves the far side to the others. And the two of a pair differ (ORBIT_PAIR, the
-// first of a pair and the one opposite it): what one lights the other does not light as much, so the model has a
-// lit side and a shaded one, which go round with them. ORBIT_INTENSITY is a light's strength at one model radius,
-// the pair's mean - told in model radii, so every prop is lit alike whatever its size: about as bright where it is
-// lit as under far lights of 1.4 + 1.4 + 0.9 (a key, a second key and the rim), half as bright in its shade.
-// A stage may have them reach further (Viewer.setLightReach): Retopo's bare clay, ORBIT_REACH_WIDE.
-const ORBIT_REACH = 1.725;
-export const ORBIT_REACH_WIDE = 1.95;
-const ORBIT_DECAY = 2;
-const ORBIT_INTENSITY = 2.0;
+const ORBIT_RADIUS = 1.25;   // their dots' distance from the model's centre, in model radii (half its box's diagonal)
+// Each is a far light, shining from where its dot flies toward the model's middle: it lights whatever faces it as
+// strongly near as far, so every model is lit alike - a wide one, a thin one, a small one. (Lamps that faded with
+// distance, which these were, lit a model by how near its parts came to them.) The two of a pair differ
+// (ORBIT_PAIR, the first of a pair and the one opposite it): what one lights the other does not light as much, so
+// the model has a lit side and a shaded one, which go round with them. ORBIT_INTENSITY is a light's strength, the
+// pair's mean: with four of them a model is about as bright as it was under the six lamps.
+const ORBIT_INTENSITY = 1.5;
 const ORBIT_PAIR = [4 / 3, 2 / 3];
 // Each light shows as a small glow, PARTICLE_SIZE model radii across, but never more than PARTICLE_ANGLE radians of
 // the view: one passing close by the camera stays a dot.
@@ -1314,9 +1301,9 @@ export function orbitPaths(seed = ORBIT_SEED) {
   const yaw = random() * Math.PI * 2;
   const [cos, sin] = [Math.cos(yaw), Math.sin(yaw)];
   const frame = ORBIT_FRAME.map(([x, y, z]) => [x * cos + z * sin, y, z * cos - x * sin]);
-  return frame.flatMap((start, k) => {
+  return frame.slice(0, 2).flatMap((start, k) => {
     const way = random() < 0.5 ? -1 : 1;
-    const travel = frame[(k + 1) % 3].map((v) => v * way);
+    const travel = frame[k + 1].map((v) => v * way);
     return [{ start, travel }, { start: start.map((v) => -v), travel: travel.map((v) => -v) }];
   });
 }
@@ -1346,9 +1333,9 @@ function glowTexture(size = 64) {
 }
 
 /**
- * The point lights of "all" on their paths (orbitPaths) round the model fitted, each with its glow. Made once with
- * the viewer's scene and kept in it, dark and without glows until lit (Viewer.orbitLight); the glows are never
- * picked by a ray, and the thumbnails' scene has none.
+ * The lights of "all" on their paths (orbitPaths) round the model fitted: each a far light at its glowing dot,
+ * shining toward the model's middle. Made once with the viewer's scene and kept in it, dark and without glows until
+ * lit (Viewer.orbitLight); the glows are never picked by a ray, and the thumbnails' scene has none.
  */
 export class OrbitLights {
   constructor(scene, seed = ORBIT_SEED) {
@@ -1356,13 +1343,12 @@ export class OrbitLights {
     this.angle = 0;                     // how far they have gone round (radians)
     this.centre = new THREE.Vector3();  // the model's, and its radius
     this.radius = 1;
-    this.reach = ORBIT_REACH;           // in model radii
     this.turned = new THREE.Quaternion();   // the whole ring turned round the model besides (Viewer.turnLight)
     this.lit = false;                   // they shine (light)
     const glow = new THREE.SpriteMaterial({
       map: glowTexture(), color: KEY_LIGHT.color, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
     });
-    this.lights = this.paths.map(() => new THREE.PointLight(KEY_LIGHT.color, 0, 0, ORBIT_DECAY));
+    this.lights = this.paths.map(() => new THREE.DirectionalLight(KEY_LIGHT.color, 0));
     this.glows = this.lights.map((light) => {
       const sprite = new THREE.Sprite(glow);
       sprite.visible = false;
@@ -1370,33 +1356,24 @@ export class OrbitLights {
       light.add(sprite);
       return sprite;
     });
-    scene.add(...this.lights);
+    scene.add(...this.lights, ...this.lights.map((light) => light.target));
     this.place();
   }
 
-  /** Puts the lights round `object`: about the centre of its box, ORBIT_RADIUS times its radius away. */
+  /** Puts the dots round `object`: about the centre of its box, ORBIT_RADIUS times its radius away. */
   fit(object) {
     const box = new THREE.Box3().setFromObject(object);
     if (box.isEmpty()) return;
     box.getCenter(this.centre);
     this.radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1e-3);
     this.place();
-    this.power();
   }
 
   /** The lights shine and their glows show (`on`), or both go out. */
   light(on) {
     this.lit = !!on;
-    this.power();
+    this.lights.forEach((light, i) => { light.intensity = this.lit ? ORBIT_INTENSITY * ORBIT_PAIR[i % 2] : 0; });
     for (const sprite of this.glows) sprite.visible = this.lit;
-  }
-
-  /** Each light's reach and strength for the model fitted: as strong at one of its radii whatever its size. */
-  power() {
-    this.lights.forEach((light, i) => {
-      light.distance = this.radius * this.reach;
-      light.intensity = this.lit ? ORBIT_INTENSITY * ORBIT_PAIR[i % 2] * this.radius ** ORBIT_DECAY : 0;
-    });
   }
 
   /** Every light goes on along its path by `angle` (radians). */
@@ -1409,6 +1386,7 @@ export class OrbitLights {
     const distance = this.radius * ORBIT_RADIUS;
     this.lights.forEach((light, i) => {
       light.position.fromArray(orbitPlace(this.paths[i], this.angle)).applyQuaternion(this.turned).multiplyScalar(distance).add(this.centre);
+      light.target.position.copy(this.centre);
     });
   }
 
