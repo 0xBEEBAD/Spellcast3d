@@ -17,7 +17,7 @@ import { SLOTS, choosePicture, facingIcon, notAnImage, pastePicture } from './im
 import { viewsSignature } from './rules.js';
 
 const TITLE = 'Will use these for inspiration when omni-texturing:';
-const HINT = 'At least the front is needed: click a side to choose its picture, or drop one on it. Front will be shown in full res, if you give 3 images.';
+const HINT = 'At least the front is needed: click or drag-drop an image. Front will be shown in full res, if you give only 3 images';
 const NEEDS_FRONT = 'Add the Front picture: Omni-Texture needs that one at least to go by.';
 const PAINTING = 'This prop is being painted: its pictures can be changed once that is done.';
 const SAVING = 'Wait a moment: the last picture is still being added.';
