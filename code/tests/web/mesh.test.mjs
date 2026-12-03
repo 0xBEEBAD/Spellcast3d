@@ -385,7 +385,7 @@ test('a tileable texture is no object: the 3D stage says it gets no 3D model and
   MESH.unmount();
 });
 
-test('"Generate 3D" and "Without textures" in the viewport\'s corner make the models that are missing; nothing starts by arriving, and the stage holds its props until each has one', async () => {
+test('"Generate 3D" and "Skip Textures" in the viewport\'s corner make the models that are missing; nothing starts by arriving, and the stage holds its props until each has one', async () => {
   const sent = [];
   globalThis.fetch = async (path, init = {}) => {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
@@ -411,7 +411,7 @@ test('"Generate 3D" and "Without textures" in the viewport\'s corner make the mo
   const [whole, plain] = row.children;
   assert.equal(row.parentNode, host.byClass('sv-stagebox')[0], 'in the viewport');
   assert.deepEqual([whole.textContent, plain.textContent, whole.disabled, plain.disabled],
-    ['Generate 3D2', 'Without textures', false, false], 'the two props with a picture and no model');
+    ['Generate 3D2', 'Skip Textures', false, false], 'the two props with a picture and no model');
   assert.match(whole.title, /^Makes the 3D models of 2 props\. Each gets its shape and its texture\.$/);
   assert.match(plain.title, /^Makes the 3D models of 2 props\. Each gets its shape and its UVs, with plain grey maps/);
   assert.deepEqual(sent, [], 'arriving in the stage starts nothing');

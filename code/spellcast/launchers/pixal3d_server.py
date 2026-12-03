@@ -74,7 +74,9 @@ START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcas
 ATTN_BACKENDS = ("flash_attn", "sdpa", "xformers")
 RESOLUTIONS = (1024, 1536)
 GEOMETRIES = ("pixal3d", "hi3d")    # whose networks make a prop's shape; the texture is Pixal3D's either way
-REFINE_PASSES = (1, 2)              # Hi3D's last passes a refined model goes through: the finest, or the two finest
+# The passes Hi3D refines a model in, each named by the grid it ends at (the engine's PropRequest.refine_passes; the
+# hub's projects.REFINE_PASSES): the last one is the request's resolution.
+REFINE_PASSES = ((1024,), (1536,), (1024, 1536), (1536, 1536))
 FIRST_JOBS = {"single": "sv", "multi": "mv"}   # --first-job (adapters/pixal3d.py MODES) -> pixal3d_mv's mode
 
 # Progress session id of hub generations in app.py's file-based progress store.
@@ -197,9 +199,9 @@ class GenerateRequest(BaseModel):
     geometry: str = "pixal3d"             # GEOMETRIES (a batch only; /spellcast/generate is Pixal3D's own)
     textured: bool = True                 # False: the shape alone, flat maps on its UVs (a batch only: glb_steps)
     # A 3D model that exists, refined (a batch only, geometry "hi3d"): its file - a GLB this launcher wrote, whose
-    # points are the engine's own (mesh_to_refine) -, and how many of Hi3D's last passes run on it (REFINE_PASSES)
+    # points are the engine's own (mesh_to_refine) -, and the passes Hi3D runs on it (REFINE_PASSES)
     refine_from: str | None = None
-    refine_passes: int = 1
+    refine_passes: list[int] = []
 
 
 class BatchItem(GenerateRequest):
@@ -1257,9 +1259,10 @@ def validate(req: GenerateRequest, projects_root: Path | None = None, work_dir: 
     if req.geometry not in GEOMETRIES:
         return f"The geometry must be Pixal3D or Hi3D (got {req.geometry})."
     if req.refine_from is not None:
-        if req.geometry != "hi3d" or req.refine_passes not in REFINE_PASSES:
-            return (f"A 3D model is refined by Hi3D, in {' or '.join(map(str, REFINE_PASSES))} passes "
-                    f"(got {req.geometry}, {req.refine_passes}).")
+        passes = tuple(req.refine_passes)
+        if req.geometry != "hi3d" or passes not in REFINE_PASSES or passes[-1] != req.resolution:
+            return (f"A 3D model is refined by Hi3D, in passes that end at the request's quality "
+                    f"(got {req.geometry}, {req.refine_passes} for {req.resolution}).")
         if not Path(req.refine_from).is_file():
             return f"The 3D model to refine was not found: {req.refine_from}. Make it again and retry."
     if req.decimation_target < 1000:
@@ -1975,7 +1978,7 @@ class BatchRunner:
             items.append(pixal3d_batch.Item(payload.id, payload.out_path, payload.seed, multi,
                                             len(views) if multi else 1, payload.resolution, error,
                                             geometry=payload.geometry, textured=without_texture(payload) is None,
-                                            refine=refining(payload).get("refine_passes", 0)))
+                                            refine=len(refining(payload).get("refine_passes", ()))))
             if error is None:
                 plans[payload.id] = (payload, payload.seed, multi)
         batch = pixal3d_batch.Batch(body.batch_id, items, failure_words, marker=work_dir / pixal3d_batch.ON_CARD,
@@ -2183,9 +2186,9 @@ def fingerprint(payload: BatchItem, seed: int, multi: bool, samplers: dict[str, 
 
 
 def refining(payload: Any) -> dict[str, int]:
-    """{"refine_passes": n} for a request that refines a model that exists (the engine's PropRequest.refine_passes),
-    else {}."""
-    return {"refine_passes": int(payload.refine_passes)} if getattr(payload, "refine_from", None) else {}
+    """{"refine_passes": the grids} for a request that refines a model that exists (the engine's
+    PropRequest.refine_passes), else {}."""
+    return {"refine_passes": tuple(payload.refine_passes)} if getattr(payload, "refine_from", None) else {}
 
 
 def mesh_to_refine(path: str) -> tuple[Any, Any]:

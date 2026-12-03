@@ -57,6 +57,29 @@ export const meshGeometry = (box) => (GEOMETRIES.includes(box?.mesh?.settings?.g
 /** The geometry that made the prop's 3D model (mesh.geometry), or null: imported, none yet, or made before the choice. */
 export const madeWith = (box) => (box?.mesh?.glb && GEOMETRIES.includes(box.mesh.geometry) ? box.mesh.geometry : null);
 
+/**
+ * The passes 3D-Refine may run over a model, each named by the grid it ends at: one, or two with the second at 1536
+ * (projects.REFINE_PASSES).
+ */
+export const REFINE_PASSES = [[1024], [1536], [1024, 1536], [1536, 1536]];
+/** The grid the prop's 3D model was made at, 1024 or 1536 (projects.mesh_grid). */
+export function meshGrid(box) {
+  const made = box?.mesh?.stats?.resolution || box?.mesh?.settings?.resolution;
+  return Number.isInteger(made) && made <= 1024 ? 1024 : 1536;
+}
+/** Whether a model made at `grid` may be refined in `passes`: one made at 1536 is never taken back to 1024. */
+export const refineAllowed = (grid, passes) => grid === 1024 || !passes.includes(1024);
+/**
+ * The passes a refinement of the prop's model runs: the artist's pick (mesh.settings.refine_passes) where the model
+ * may take it, else one pass at the model's own grid (projects.refine_passes).
+ */
+export function refinePasses(box) {
+  const grid = meshGrid(box);
+  const picked = box?.mesh?.settings?.refine_passes;
+  const known = Array.isArray(picked) && REFINE_PASSES.find((passes) => passes.join() === picked.join());
+  return known && refineAllowed(grid, known) ? known : [grid];
+}
+
 // ---- views: the sides of the object a prop's pictures show ------------------------------------------
 
 /**
@@ -583,7 +606,7 @@ export function rowPlan(stage, boxes, deps) {
 }
 
 /**
- * The job of the 3D stage's own buttons ("Generate 3D", "Without textures"): every prop that has a picture and lacks
+ * The job of the 3D stage's own buttons ("Generate 3D", "Skip Textures"): every prop that has a picture and lacks
  * an up-to-date 3D model, as rowPlan('mesh'); `again`: every prop made from a picture, whatever model it has -
  * never the artist's own model. [[stage, [prop id, ...], tool]], or [].
  */

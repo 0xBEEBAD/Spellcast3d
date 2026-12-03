@@ -17,7 +17,8 @@ from spellcast import paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.adapters.pixal3d import REFINE_IMPORTED, REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
-from spellcast.projects import MADE_AGAIN, UNREFINED, UNSCULPTED, ProjectError, ProjectStore, mesh_source
+from spellcast.projects import (MADE_AGAIN, REFINE_PASSES, UNREFINED, UNSCULPTED, ProjectError, ProjectStore, mesh_grid,
+                                mesh_source, refine_passes)
 from test_core import PNG
 from test_sculpt_hub import MODEL, TRIANGLE, UP, glb_bytes, hub  # noqa: F401  (the fixture)
 
@@ -50,11 +51,44 @@ def test_refine_is_a_stage_of_the_page_whose_work_is_the_3d_stages(tmp_path: Pat
     store.patch_ui("P", {"ui": {"stage": "refine"}})
     assert ProjectStore(tmp_path / "projects").get_project("P")["ui"]["stage"] == "refine"
     adapter = Pixal3DAdapter()
-    adapter.check_settings("mesh", {"refine": 1})
-    adapter.check_settings("mesh", {"refine": 2})
-    for wrong in (0, 3, "1", True):
-        with pytest.raises(StageError, match="one pass or two"):
+    adapter.check_settings("mesh", {"refine": True})
+    for wrong in (False, 1, 2, "yes", [1536]):
+        with pytest.raises(StageError, match="either refines"):
             adapter.check_settings("mesh", {"refine": wrong})
+
+
+def test_the_passes_are_the_props_own_and_begin_at_the_grid_its_model_was_made_at(tmp_path: Path) -> None:
+    """mesh.settings.refine_passes, each pass named by the grid it ends at. Unset: one pass at the model's own grid, so
+    a model made at 1024 stays at 1024. A model made at 1536 is never taken back to 1024, whatever was picked."""
+    store, pid, folder = a_prop(tmp_path)
+
+    def made_at(resolution: int | None, quality: int = 1536, picked: list[int] | None = None) -> dict[str, Any]:
+        stats = {"seed": 77} if resolution is None else {"seed": 77, "resolution": resolution}
+        return {"glb": MODEL, "stats": stats, "settings": {"resolution": quality, "refine_passes": picked}}
+
+    assert [mesh_grid(made_at(r)) for r in (1024, 1536, 1280, None)] == [1024, 1536, 1536, 1536]
+    assert mesh_grid(made_at(None, quality=1024)) == 1024, "a model from before its grid was noted: its prop's Quality"
+    assert refine_passes(made_at(1024)) == (1024,) and refine_passes(made_at(1536)) == (1536,)
+    for picked in REFINE_PASSES:
+        assert refine_passes(made_at(1024, picked=list(picked))) == picked
+        assert refine_passes(made_at(1536, picked=list(picked))) == (picked if 1024 not in picked else (1536,))
+    assert refine_passes(made_at(1024, picked=[512])) == (1024,)
+    # saved by the page, checked, the prop's alone
+    picked = store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": [1536, 1536]}}})
+    assert picked["mesh"]["settings"]["refine_passes"] == [1536, 1536]
+    assert store.add_prop("P", "Next")["mesh"]["settings"]["refine_passes"] is None
+    for wrong in ([1536, 1024], [2048], 1536, [1024, 1536, 1536]):
+        with pytest.raises(ProjectError, match="no passes 3D-Refine knows"):
+            store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": wrong}}})
+    # the request: the prop's passes, and the last one's grid as its quality
+    adapter = Pixal3DAdapter()
+    body = adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body
+    assert (body["refine_passes"], body["resolution"]) == ([1536, 1536], 1536)
+    small = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "source": store.get_prop("P", pid)["mesh"]["source"],
+                                                       "stats": {"seed": 77, "resolution": 1024}})
+    store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": None}}})
+    body = adapter._request(store.get_prop("P", pid), {"refine": True, "resolution": 1536}, folder).body
+    assert (body["refine_passes"], body["resolution"]) == ([1024], 1024), small["mesh"]["stats"]
 
 
 def test_a_refining_request_names_the_model_and_keeps_what_it_was_made_with(tmp_path: Path) -> None:
@@ -63,27 +97,27 @@ def test_a_refining_request_names_the_model_and_keeps_what_it_was_made_with(tmp_
     prop = store.get_prop("P", pid)
     plain = adapter._request(prop, {"seed": 5, "resolution": 1024}, folder).body
     assert "refine_from" not in plain and plain["geometry"] == "pixal3d" and plain["resolution"] == 1024
-    asked = adapter._request(prop, {"seed": 5, "resolution": 1024, "refine": 2, "textured": True}, folder)
+    asked = adapter._request(prop, {"seed": 5, "resolution": 1024, "refine": True, "textured": True}, folder)
     body = asked.body
-    assert body["refine_from"] == str((folder / MODEL).resolve()) and body["refine_passes"] == 2
-    assert (body["geometry"], body["resolution"], body["textured"]) == ("hi3d", pixal3d.REFINE_RESOLUTION, True)
+    assert body["refine_from"] == str((folder / MODEL).resolve()) and body["refine_passes"] == [1536]
+    assert (body["geometry"], body["resolution"], body["textured"]) == ("hi3d", 1536, True)
     assert body["seed"] == 77, "the model's own seed: its texture is drawn as before"
     assert Path(body["out_path"]) != folder / MODEL, "the model stays until the refined one is complete"
     # a model made without its texture is refined without one; a model that knows no seed takes the job's
     bare = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "textured": False, "stats": {"seed": None}})
-    body = adapter._request(bare, {"seed": 5, "refine": 1}, folder).body
-    assert (body["textured"], body["seed"], body["refine_passes"]) == (False, 5, 1)
-    # the job asks for the shape alone ("Without textures"): a textured model is refined without its texture
-    body = adapter._request(prop, {"refine": 1, "textured": False}, folder).body
-    assert body["textured"] is False and body["refine_passes"] == 1
+    body = adapter._request(bare, {"seed": 5, "refine": True}, folder).body
+    assert (body["textured"], body["seed"], body["refine_passes"]) == (False, 5, [1536])
+    # the job asks for the shape alone ("Skip Textures"): a textured model is refined without its texture
+    body = adapter._request(prop, {"refine": True, "textured": False}, folder).body
+    assert body["textured"] is False and body["refine_passes"] == [1536]
     # nothing to refine
     imported = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "imported": {"materials": []}})
     with pytest.raises(StageError) as said:
-        adapter._request(imported, {"refine": 1}, folder)
+        adapter._request(imported, {"refine": True}, folder)
     assert str(said.value) == REFINE_IMPORTED
     (folder / MODEL).unlink()
     with pytest.raises(StageError) as said:
-        adapter._request(store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL}), {"refine": 1}, folder)
+        adapter._request(store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL}), {"refine": True}, folder)
     assert str(said.value) == REFINE_NO_MODEL
 
 
@@ -103,14 +137,15 @@ class Batch:
         pass
 
 
-def refined_once(store: ProjectStore, pid: str, folder: Path, passes: int = 1, textured: bool = True,
+def refined_once(store: ProjectStore, pid: str, folder: Path, passes: list[int] | None = None, textured: bool = True,
                  saved: bool = True, monkeypatch: pytest.MonkeyPatch | None = None) -> dict[str, Any]:
     """Pixal3D has saved a refined model: the adapter's own _complete puts it in the model's place -> the prop.
-    saved False: the model's file cannot be replaced just then (another program holds it)."""
+    passes: the prop's pick (None: its model's own grid). saved False: the model's file cannot be replaced just then
+    (another program holds it)."""
     adapter, batch = Pixal3DAdapter(), Batch(store)
-    prop = store.get_prop("P", pid)
-    request = adapter._request(prop, {"refine": passes, "textured": textured}, folder)
-    request.partial.write_bytes(REFINED + bytes([passes]))
+    prop = store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": passes}}})
+    request = adapter._request(prop, {"refine": True, "textured": textured}, folder)
+    request.partial.write_bytes(REFINED + bytes([len(request.body["refine_passes"])]))
     if not saved:
         assert monkeypatch is not None
 
@@ -119,7 +154,8 @@ def refined_once(store: ProjectStore, pid: str, folder: Path, passes: int = 1, t
 
         monkeypatch.setattr(pixal3d.os, "replace", held)
     item = types.SimpleNamespace(prop=prop, prop_id=pid, prop_dir=folder)
-    result = {"seconds": 500.0, "seed": request.body["seed"], "views": 1, "mode": "single", "textured": textured}
+    result = {"seconds": 500.0, "seed": request.body["seed"], "views": 1, "mode": "single", "textured": textured,
+              "resolution": request.body["resolution"]}
     asyncio.run(adapter._complete(batch, item, request, result))
     if not saved:
         monkeypatch.undo()
@@ -137,14 +173,14 @@ def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(
     assert mesh["glb"] == MODEL and (folder / MODEL).read_bytes() == REFINED + b"\x01"
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE and mesh["unrefined"] == f"mesh/{UNREFINED}"
     assert mesh["geometry"] == "pixal3d", "the model stays the one its geometry made"
-    assert mesh["refined"] == {"passes": 1, "before": {"stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"},
-                                                       "geometry": "pixal3d", "textured": True,
-                                                       "source": store.get_prop("P", pid)["images"]["chosen"]}}
-    assert mesh["stats"]["seconds"] == 500.0
+    assert mesh["refined"] == {"passes": [1536], "before": {
+        "stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"}, "geometry": "pixal3d", "textured": True,
+        "source": store.get_prop("P", pid)["images"]["chosen"]}}
+    assert (mesh["stats"]["seconds"], mesh["stats"]["resolution"]) == (500.0, 1536)
     assert store.get_prop("P", pid)["retopo"]["stale"] is True, "what was made from the model is of an older one"
-    # refined once more: the passes add up, the original stays the model before the first time
-    mesh = refined_once(store, pid, folder, passes=2)["mesh"]
-    assert mesh["refined"]["passes"] == 3 and mesh["refined"]["before"]["stats"]["seconds"] == 200.0
+    # refined once more: its passes follow the first ones, the original stays the model before the first time
+    mesh = refined_once(store, pid, folder, passes=[1536, 1536])["mesh"]
+    assert mesh["refined"]["passes"] == [1536, 1536, 1536] and mesh["refined"]["before"]["stats"]["seconds"] == 200.0
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE
     # a model made anew: nothing of the refinement is its
     (folder / MODEL).write_bytes(MADE)
@@ -272,10 +308,10 @@ def launcher() -> Any:
 
 def test_the_launcher_and_the_hub_agree_on_a_refining_request() -> None:
     server = launcher()
-    assert tuple(server.REFINE_PASSES) == tuple(pixal3d.REFINE_PASSES)
-    asked = types.SimpleNamespace(refine_from="C:/projects/P/props/p_1/mesh/mesh.glb", refine_passes=2)
-    assert server.refining(asked) == {"refine_passes": 2}
-    assert server.refining(types.SimpleNamespace(refine_from=None, refine_passes=1)) == {}
+    assert tuple(server.REFINE_PASSES) == REFINE_PASSES
+    asked = types.SimpleNamespace(refine_from="C:/projects/P/props/p_1/mesh/mesh.glb", refine_passes=[1024, 1536])
+    assert server.refining(asked) == {"refine_passes": (1024, 1536)}
+    assert server.refining(types.SimpleNamespace(refine_from=None, refine_passes=[])) == {}
     # the model to refine is held to the hub's projects folder, as the pictures are
     root = Path("C:/projects").resolve()
     request = server.GenerateRequest(image_path=str(root / "a.png"), out_path=str(root / "a.glb"))

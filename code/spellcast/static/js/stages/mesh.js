@@ -1,6 +1,6 @@
 // Stage 2, 3D: each prop's picture (or the views sliced from its pictures) becomes a textured 3D model
 // (Pixal3D). Nothing is made by arriving here: "Generate 3D" in the viewport's lower-left corner makes the model
-// of every prop that lacks one, and "Without textures" to its right makes them without their texture (the shape
+// of every prop that lacks one, and "Skip Textures" to its right makes them without their texture (the shape
 // and its UVs, plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on
 // to Omni-Texture once every prop that can have a 3D model has one.
 // The workbench shows the prop's model in the 3D viewer with its map bar (and a Wireframe toggle
@@ -150,9 +150,9 @@ async function dropped(files) {
   }
 }
 
-// ---- "Generate 3D" and "Without textures", in the viewport's lower-left corner ---------------------------------
+// ---- "Generate 3D" and "Skip Textures", in the viewport's lower-left corner ---------------------------------
 
-const PLAIN = 'Without textures';
+const PLAIN = 'Skip Textures';
 const PLAIN_DOES = 'Each gets its shape and its UVs, with plain grey maps in place of a texture: quicker, for props '
   + 'that Omni-Texture paints anyway.';
 
@@ -179,7 +179,7 @@ function goButtons() {
       plan = meshPlan(boxesOf(), deps, { again: true });
       const n = planCount(plan, 'mesh');
       if (!n || !(await confirmDialog({
-        title: `Make ${n === 1 ? 'the 3D model' : `${n} 3D models`} again${textured ? '' : ', without textures'}?`,
+        title: `Make ${n === 1 ? 'the 3D model' : `${n} 3D models`} again${textured ? '' : ', skipping textures'}?`,
         ok: 'Make them again',
         message: 'Every prop has its 3D model already. Making them again replaces them; their clean meshes, '
           + 'Omni-Textures and bakes are then of the old models and need making again too.',

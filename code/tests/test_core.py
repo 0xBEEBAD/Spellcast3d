@@ -564,6 +564,13 @@ def test_start_ready_log_and_graceful_stop(tmp_path: Path) -> None:
             assert "loading 100%" in lines and "loading 10%" not in lines      # \r progress collapsed
             assert "stderr line" in lines and "ready \u2713" in lines
             assert pm.log_tail("forge", 2) == lines[-2:]
+            # the file says when each line was read (a slow start is read step by step); the live log does not
+            import re
+
+            written = next(tmp_path.rglob("forge.log")).read_text(encoding="utf-8").splitlines()
+            assert any(re.fullmatch(r"\d\d:\d\d:\d\d stderr line", line) for line in written), written[-6:]
+            assert any(line.startswith("==== ") and " starting " in line for line in written)
+            assert not any(re.match(r"\d\d:\d\d:\d\d ", line) for line in lines)
             pm.set_busy("forge", True)
             assert pm.status("forge")["state"] == "busy"
             pm.set_busy("forge", False)

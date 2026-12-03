@@ -141,8 +141,10 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         # refine_chosen: the artist ticked the prop in 3D-Refine - "3D-Refine the chosen" refines its model. Never
         # inherited by a new prop (_new_prop). (Not "refine": that is the 3D job's parameter, and a job reads the
         # prop's settings under its own.)
+        # refine_passes: the passes 3D-Refine runs on the prop's model (REFINE_PASSES); None: one at the grid the
+        # model was made at (refine_passes()). The prop's alone: never inherited.
         "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": TEXTURE_SIZE,
-                     "geometry": "pixal3d", "refine_chosen": False},
+                     "geometry": "pixal3d", "refine_chosen": False, "refine_passes": None},
         # imported: {"materials", "warnings", "skipped", "overrides"} when the mesh is the artist's own model.
         # geometry: the one that made the mesh (None: imported, or none yet). textured: False for a model made
         # without its texture (the 3D stage's second button; a job's "textured": false): the shape with its UVs
@@ -314,6 +316,10 @@ UNSCULPTED = "unsculpted.glb"
 # first refinement is kept beside it (mesh.unrefined), for "Back to the original" (ProjectStore.unrefine).
 UNREFINED = "unrefined.glb"
 REFINED_BEFORE = ("stats", "geometry", "textured", "source")    # what mesh.refined.before keeps of that model's record
+# The passes a refinement may run, each named by the grid it ends at: one, or two with the second at 1536 (Hi3D's
+# finest pass, after its 1024 pass or twice). The launcher (pixal3d_server.py REFINE_PASSES), the engine and the page
+# (rules.js) know the same four.
+REFINE_PASSES: tuple[tuple[int, ...], ...] = ((1024,), (1536,), (1024, 1536), (1536, 1536))
 MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of the old one was not saved."
 MODEL_IN_USE = "The 3D model's file is held by another program just now. The shape is saved once it is free."
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
@@ -572,6 +578,24 @@ def mesh_geometry(settings: Any) -> str:
     return geometry if geometry in GEOMETRIES else FIRST_GEOMETRY
 
 
+def mesh_grid(mesh: Mapping[str, Any]) -> int:
+    """The grid the prop's 3D model was made at, 1024 or 1536: what the 3D generator said of it (mesh.stats.resolution;
+    a model it had to make smaller than 1536 counts as 1536 down to 1024), or for a model from before that was
+    noted the Quality its prop is set to. rules.js meshGrid gives the same."""
+    made = (mesh.get("stats") or {}).get("resolution") or (mesh.get("settings") or {}).get("resolution")
+    return 1024 if isinstance(made, int) and made <= 1024 else 1536
+
+
+def refine_passes(mesh: Mapping[str, Any]) -> tuple[int, ...]:
+    """The passes a refinement of the prop's 3D model runs: the artist's pick (mesh.settings.refine_passes) where the
+    model may take it - one made at 1536 is never taken back to 1024 -, else one pass at the model's own grid.
+    rules.js refinePasses gives the same."""
+    grid = mesh_grid(mesh)
+    picked = (mesh.get("settings") or {}).get("refine_passes")
+    picked = tuple(picked) if isinstance(picked, (list, tuple)) else ()
+    return picked if picked in REFINE_PASSES and (grid == 1024 or 1024 not in picked) else (grid,)
+
+
 def check_mesh_settings(changes: dict[str, Any]) -> dict[str, Any]:
     """Mesh settings a page sends (PATCH), checked -> a copy. Only the geometry and 3D-Refine's tick are checked
     here; the 3D generator checks the numbers when it runs. ProjectError (400) in the artist's words."""
@@ -580,6 +604,9 @@ def check_mesh_settings(changes: dict[str, Any]) -> dict[str, Any]:
         raise ProjectError("The shape must be made by Hi3D or Pixal3D. Reload the page and pick it again.")
     if "refine_chosen" in out and not isinstance(out["refine_chosen"], bool):
         raise ProjectError("A prop is either chosen for 3D-Refine or not. Reload the page and click it again.")
+    picked = out.get("refine_passes")
+    if picked is not None and not (isinstance(picked, list) and tuple(picked) in REFINE_PASSES):
+        raise ProjectError("Those are no passes 3D-Refine knows. Reload the page and pick them again.")
     return out
 
 
@@ -712,6 +739,8 @@ def _normalize_mesh(block: dict[str, Any], saved: dict[str, Any], says_geometry:
     (`says_geometry` false: made before there was a choice) was Pixal3D's."""
     block["settings"]["geometry"] = mesh_geometry(saved)
     block["settings"]["refine_chosen"] = saved.get("refine_chosen") is True
+    picked = saved.get("refine_passes")
+    block["settings"]["refine_passes"] = picked if isinstance(picked, list) and tuple(picked) in REFINE_PASSES else None
     block["textured"] = block.get("textured") is not False
     if not says_geometry:
         block["geometry"] = FIRST_GEOMETRY if block.get("glb") and not block.get("imported") else None
@@ -1259,6 +1288,7 @@ def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry
     prop["images"]["settings"]["prompt"] = ""
     prop["images"]["settings"]["tileable"] = False
     prop["mesh"]["settings"]["refine_chosen"] = False
+    prop["mesh"]["settings"]["refine_passes"] = None
     prop["omnitexture"]["settings"]["chosen"] = False
     prop["omnitexture"]["settings"].pop("examples", None)       # (the pictures given for the prop before it)
     prop["retopo"]["settings"]["method"] = retopo

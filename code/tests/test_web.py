@@ -437,6 +437,25 @@ def test_the_shape_a_prop_makes_is_the_hubs() -> None:
     assert f"const HI3D_BYTES = {models.HI3D_BYTES:_};" in hi3d_js
 
 
+def test_the_passes_a_refinement_runs_are_the_hubs() -> None:
+    """rules.js REFINE_PASSES / meshGrid / refinePasses == projects.REFINE_PASSES / mesh_grid / refine_passes, for
+    models made at either grid (or with none noted) and every pick, also ones that are none."""
+    from spellcast.projects import REFINE_PASSES, mesh_grid, refine_passes
+
+    picks = [None, *[list(passes) for passes in REFINE_PASSES], [512], [1536, 1024], "1536", []]
+    meshes = [{"glb": "mesh/mesh.glb", "stats": stats, "settings": {"resolution": quality, "refine_passes": picked}}
+              for stats in ({"resolution": 1024}, {"resolution": 1536}, {"resolution": 1280}, {})
+              for quality in (1024, 1536) for picked in picks]
+    script = (f"import {{ REFINE_PASSES, meshGrid, refinePasses }} from {json.dumps(RULES.as_uri())};\n"
+              f"console.log(JSON.stringify([REFINE_PASSES, {json.dumps(meshes)}"
+              f".map((mesh) => [meshGrid({{ mesh }}), refinePasses({{ mesh }})])]));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    known, page = json.loads(run.stdout)
+    assert [tuple(passes) for passes in known] == list(REFINE_PASSES)
+    assert page == [[mesh_grid(mesh), list(refine_passes(mesh))] for mesh in meshes]
+
+
 _ST = "omnitexture/ot_002/omnitexture.glb"
 def _painted(mesh: str | None, chosen: bool, glb: str | None = _ST, source: str | None = "mesh/mesh.glb",
              stale: bool = False, own: bool = False, by_hand: bool = False, repaints: int = 0) -> dict[str, Any]:

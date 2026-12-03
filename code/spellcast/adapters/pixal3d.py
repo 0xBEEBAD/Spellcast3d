@@ -46,7 +46,7 @@ import httpx
 from .. import gpu, paths
 from ..install import models
 from ..projects import (GEOMETRIES, REFINED_BEFORE, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views,
-                        mesh_fresh, mesh_geometry, mesh_source, tileable_prop)
+                        mesh_fresh, mesh_geometry, mesh_source, refine_passes, tileable_prop)
 from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, BatchItem, LaunchSpec, StageError,
                    ToolAdapter, ToolNeedsRestart)
 
@@ -90,11 +90,9 @@ HI3D_MISSING = ("Hi3D’s AI models are not on this PC yet, so this prop could n
                 "3D stage, press “Download” (or wait for the download to finish), or pick Pixal3D.")
 OUT_OF_VIDEO_MEMORY = "This prop needs more video memory than the card has free."
 CLOSE_GPU_PROGRAMS = "Close other programs that use the graphics card"
-# A 3D job's parameter "refine": Hi3D's last passes, this many, run on the prop's 3D model (launchers/pixal3d_server.py
-# REFINE_PASSES), at Hi3D's finest grid whatever the model was made at. Only a model made here lies where its picture's
-# conditioning expects it.
-REFINE_PASSES = (1, 2)
-REFINE_RESOLUTION = 1536
+# A 3D job's parameter "refine" (true): Hi3D goes over each prop's 3D model in the prop's own passes
+# (projects.refine_passes: at the grid the model was made at unless the artist picked others), and the model is then of
+# the last pass's grid. Only a model made here lies where its picture's conditioning expects it.
 REFINE_NO_MODEL = "This prop has no 3D model to refine yet: make it in 3D first."
 REFINE_OLDER_PICTURE = ("This prop's 3D model was made from another picture than the prop has now. Make it again in 3D "
                         "first, then refine it.")
@@ -150,9 +148,8 @@ class Pixal3DAdapter(ToolAdapter):
         """The geometry a job asks for must be one there is (a prop's own is repaired when its project is read)."""
         if "geometry" in settings and settings["geometry"] not in GEOMETRIES:
             raise StageError("The shape must be made by Hi3D or Pixal3D. Pick it again under Shape in 3D.")
-        asked = settings.get("refine")
-        if asked is not None and (isinstance(asked, bool) or asked not in REFINE_PASSES):
-            raise StageError("A 3D model is refined in one pass or two. Pick it again in 3D-Refine.")
+        if settings.get("refine") is not None and settings["refine"] is not True:
+            raise StageError("A job either refines its props' 3D models or makes them. Reload the page and try again.")
 
     # ---- process lifecycle ----------------------------------------------
     def launch_spec(self, port: int, settings: dict[str, Any]) -> LaunchSpec:
@@ -315,8 +312,9 @@ class Pixal3DAdapter(ToolAdapter):
             raise StageError(REFINE_OLDER_PICTURE)
         seed = (made.get("stats") or {}).get("seed")
         textured = made.get("textured") is not False and params.get("textured") is not False
-        return {"geometry": "hi3d", "resolution": REFINE_RESOLUTION, "textured": textured,
-                "refine_from": str(model.resolve()), "refine_passes": int(params["refine"]),
+        passes = refine_passes(made)
+        return {"geometry": "hi3d", "resolution": passes[-1], "textured": textured,
+                "refine_from": str(model.resolve()), "refine_passes": list(passes),
                 **({"seed": seed} if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else {})}
 
     def _result(self, prop: dict[str, Any], request: _Request, result: dict[str, Any]) -> dict[str, Any]:
@@ -330,6 +328,8 @@ class Pixal3DAdapter(ToolAdapter):
         # fraction of the time it really took, so it shows none.
         stats = {"seconds": None if result.get("resumed") else result.get("seconds"),
                  "seed": result.get("seed", request.body["seed"]),
+                 # the grid it was made at (Pixal3D lowers one that does not fit this PC's memory)
+                 "resolution": _count(result.get("resolution"), request.body["resolution"]),
                  "views": _count(result.get("views"), used),
                  "mode": result["mode"] if result.get("mode") in MODES else "multi" if used > 1 else "single",
                  "warning": " ".join(warnings) or None,
@@ -339,14 +339,15 @@ class Pixal3DAdapter(ToolAdapter):
                  # (as Pixal3D says it made it: one that knows no such choice made the texture)
                  "textured": result.get("textured") is not False}
         if request.body.get("refine_from"):
-            # The model stays the one its geometry made, refined: how often, and what the model said of itself
-            # before the first time (projects.ProjectStore.unrefine gives that back with the model kept beside it).
+            # The model stays the one its geometry made, refined: in which passes so far, and what the model said of
+            # itself before the first of them (projects.ProjectStore.unrefine gives that back with the model kept
+            # beside it).
             was = prop.get("mesh") or {}
             earlier = was.get("refined") if isinstance(was.get("refined"), dict) else {}
             before = earlier.get("before") or {key: was.get(key) for key in REFINED_BEFORE}
+            done = earlier.get("passes") if isinstance(earlier.get("passes"), list) else []
             patch.update(geometry=was.get("geometry"), unrefined=f"mesh/{UNREFINED}",
-                         refined={"passes": int(earlier.get("passes") or 0) + request.body["refine_passes"],
-                                  "before": before})
+                         refined={"passes": [*done, *request.body["refine_passes"]], "before": before})
         return patch
 
     async def _start(self, ctx: BatchContext, requests: dict[str, _Request]) -> None:

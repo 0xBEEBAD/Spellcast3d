@@ -48,8 +48,9 @@ a second until it ends, as the hub polls. --props lists the props, each one of:
   <file>.json                            props listed in a JSON file: [{"id", "resolution", "seed", "picture": path}
                                          | {..., "views": [[path, azimuth], ...]}], paths relative to the file;
                                          "geometry": "hi3d" makes the shape with Hi3D; "refine_from": a GLB made
-                                         here and "refine_passes" (1 | 2) refine that model instead (the hub's
-                                         3D-Refine: adapters/pixal3d.py _refining; send "resolution": 1536);
+                                         here and "refine_passes" (the grids: [1024], [1536], [1024, 1536] or
+                                         [1536, 1536]; the last one as "resolution") refine that model instead (the
+                                         hub's 3D-Refine: adapters/pixal3d.py _refining);
                                          "textured": false makes the shape alone
   mixed4                                 [mv1024, sv1024, mv1024b, sv1536] (design note 10, 4.3.5)
   ten                                    sv1024, mv1024 and 8 more pictures of assets\\images at 1024 (two waves of 8)
@@ -260,7 +261,7 @@ def props_from_file(path: Path) -> list[dict[str, Any]]:
                       "seed": int(entry.get("seed", 0)), "picture": picture, "views": views,
                       "geometry": str(entry.get("geometry", "hi3d" if refine_from else "pixal3d")),
                       "refine_from": folder / str(refine_from) if refine_from else None,
-                      "refine_passes": int(entry.get("refine_passes", 1)),
+                      "refine_passes": [int(grid) for grid in entry.get("refine_passes") or [1536]],
                       "textured": entry.get("textured") is not False})
     return props
 
@@ -338,7 +339,7 @@ def batch_body(props: list[dict[str, Any]], work: Path, batch_id: str, wave_size
                       "out_path": str((mesh / f"mesh.{batch_id}.partial.glb").resolve()),
                       **({"geometry": prop["geometry"]} if prop.get("geometry", "pixal3d") != "pixal3d" else {}),
                       **({"refine_from": str(Path(prop["refine_from"]).resolve()),
-                          "refine_passes": int(prop["refine_passes"])} if prop.get("refine_from") else {}),
+                          "refine_passes": list(prop["refine_passes"])} if prop.get("refine_from") else {}),
                       **({"textured": False} if prop.get("textured") is False else {})})
     return {"batch_id": batch_id, "work_dir": str((project / "temp" / f"mesh-{batch_id}").resolve()),
             "wave_size": int(wave_size), "resume": bool(resume), "spill": bool(spill), "items": items}

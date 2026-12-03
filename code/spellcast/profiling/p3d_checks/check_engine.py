@@ -3534,26 +3534,33 @@ def a_prop_asked_for_without_its_texture_gets_the_shape_alone() -> None:
 
 @test
 def a_refining_request_runs_hi3ds_last_passes_on_the_mesh_it_was_given() -> None:
-    """PropRequest.refine_passes: no sparse structure is sampled, the hook's mesh is voxelized on the grid of the first
-    pass that runs, and that many of Hi3D's last passes follow; the texture and the finish are as for any Hi3D prop.
-    Without its texture the prop ends with its mesh. Beside it in one batch another prop is made as alone."""
+    """PropRequest.refine_passes, each pass named by the grid it ends at: no sparse structure is sampled, the hook's
+    mesh is voxelized on the first pass's grid, and the passes follow in the request's last parts, each on its own
+    grid's rung of Hi3D's ladder (the finest one twice, when asked so; a model kept at 1024 runs that pass alone). The
+    texture and the finish are as for any Hi3D prop; without its texture the prop ends with its mesh. Beside it in
+    one batch another prop is made as alone."""
     from pixal3d.staged import hi3d
 
-    for passes, textured in ((1, True), (2, True), (1, False)):
+    # (the prop, its passes, with its texture): H is asked for at 1536, I at 1024
+    for name, grids, textured in (("H", (1536,), True), ("H", (1024, 1536), True), ("H", (1536, 1536), True),
+                                  ("H", (1536,), False), ("I", (1024,), True)):
         world = World()
         sampled: list[tuple] = []
         world.taps["hi3d_sample"] = [lambda index, total, tokens, **_: sampled.append((index, total, tokens))]
-        asked = request("H", refine_passes=passes, textured=textured)
+        asked = request(name, refine_passes=grids, textured=textured)
         world.run([asked, request("A")], hi3d=True)
-        assert world.states() == {"H": "done", "A": "done"}, world.results
-        own = [part for part, prop in world.starts() if prop == "H"]
-        last = [part for index in range(3 - passes, 3) for part in (hi3d.SAMPLE_PARTS[index], hi3d.DECODE_PARTS[index])]
+        assert world.states() == {name: "done", "A": "done"}, world.results
+        own = [part for part, prop in world.starts() if prop == name]
+        total = hi3d.PASSES[grids[-1]]
+        last = [part for index in range(total - len(grids), total)
+                for part in (hi3d.SAMPLE_PARTS[index], hi3d.DECODE_PARTS[index])]
         after = ["hi3d_encode", "cond_hr", "tex", "finish"] if textured else ["finish"]
-        assert own == ["cutout", "camera", "features", "hi3d_cond", *last, *after], (passes, textured, own)
-        first, _ = hi3d.voxelize(*given_mesh(asked), hi3d.STRUCTURES[3 - passes], 0, "cpu")
-        assert sampled[0] == (3 - passes, 3, first.shape[0]), "the given mesh on the first running pass's grid"
-        assert [index for index, _, _ in sampled] == list(range(3 - passes, 3)), sampled
-        mesh, _ = world.finished["H"]
+        assert own == ["cutout", "camera", "features", "hi3d_cond", *last, *after], (grids, textured, own)
+        rungs = [hi3d.PASSES[grid] - 1 for grid in grids]
+        first, _ = hi3d.voxelize(*given_mesh(asked), hi3d.STRUCTURES[rungs[0]], 0, "cpu")
+        assert sampled[0] == (rungs[0], total, first.shape[0]), "the given mesh on the first pass's grid"
+        assert [index for index, _, _ in sampled] == rungs, (grids, sampled)
+        mesh, _ = world.finished[name]
         assert float(mesh.vertices.abs().max()) <= 0.5 and (mesh.attrs is not None) == textured
         expect_alone(world, "A")
 
