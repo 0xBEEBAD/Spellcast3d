@@ -10,8 +10,8 @@
 // beside the refined one) and the refined one; the Smooth and Sharpen brushes of the 3D stage (sculptbar.js) work on
 // the prop's model - never on the kept original. "Back to the original" gives the prop the model as it was.
 // The passes are the prop's own (mesh.settings.refine_passes; rules.js refinePasses), picked on its tile in the props
-// column (tileChoice): one pass at the 1024 or the 1536 grid, or two, the second at 1536 - only those its model may take
-// (rules.js refineChoices). A model starts at its own grid.
+// column while it is chosen (tileChoice): one pass at the 1024 or the 1536 grid, or two, the second at 1536 - only those
+// its model may take (rules.js refineChoices). A model starts at its own grid.
 
 import { api, propApi } from '../api.js';
 import { h, plural } from '../dom.js';
@@ -369,10 +369,10 @@ export default {
   } : null),
 
   /**
-   * The prop's passes on its tile, those its model may take (rules.js refineChoices: one made at 1536 shows no 1K), the
-   * ones it runs on; none for a model that cannot be refined.
+   * The prop's passes on its tile while it is chosen, those its model may take (rules.js refineChoices: one made at 1536
+   * shows no 1K), the ones it runs on.
    */
-  tileChoice: (prop) => (!prop.draft && !unsupported() && !cannotRefine(prop) ? {
+  tileChoice: (prop) => (!prop.draft && !unsupported() && !cannotRefine(prop) && refineChosen(prop) ? {
     options: refineChoices(prop).map((grids) => ({
       value: grids.join(), label: grids.map((grid) => GRID_SHORT[grid]).join('+'), title: PASSES_DO[grids.join()],
     })),

@@ -513,12 +513,13 @@ pre.log {
 .tile-size:hover { border-color: var(--text-3); }
 .tile-size:focus { border-color: var(--accent); }
 .tile-sizes-unit { margin-left: 2px; font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
-/* A stage's buttons to pick one of, in the same place on the same glass (view.tileChoice: 3D-Refine's passes, four at
-   most - "1.5K+1.5K" the widest - across the narrower column), the one picked lit like a switch's. */
+/* A stage's buttons to pick one of (view.tileChoice: 3D-Refine's passes, four at most - "1.5K+1.5K" the widest - across
+   the narrower column), the one picked lit like a switch's: a solid bar along the bottom of a one-picture tile's picture,
+   edge to edge (the tile's padding), as wide on a deck's tile. */
 .tile-choice {
-  position: absolute; left: 8px; right: 8px; bottom: 7px; z-index: 2;
-  display: flex; gap: 1px; padding: 3px; border-radius: 10px;
-  background: rgba(16, 19, 24, 0.82); backdrop-filter: blur(4px); cursor: default;
+  position: absolute; left: 4px; right: 4px; bottom: 4px; z-index: 2;
+  display: flex; gap: 1px; padding: 3px; border-radius: 0 0 12px 12px;
+  background: #101318; box-shadow: 0 -1px 0 var(--line); cursor: default;
 }
 .tile-choice[hidden] { display: none; }
 .tile-choice-btn {

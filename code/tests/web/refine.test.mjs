@@ -390,8 +390,8 @@ test('"Original | Refined": the refined model shows first, the kept original a c
 });
 
 test('the artist’s own model is refined by a picture drawn of it: any passes, 1.5K at first, its shape alone without a map of its own', async () => {
-  const own = (maps = [], more = {}) => prop(1, { mesh: { source: 'mesh/import_001/dragon.obj', stats: { seconds: 0.5 },
-    imported: { materials: [{ name: 'default', maps }] }, ...more } });
+  const own = (maps = [], more = {}) => prop(1, { chosen: true, mesh: { source: 'mesh/import_001/dragon.obj',
+    stats: { seconds: 0.5 }, settings: { refine_chosen: true }, imported: { materials: [{ name: 'default', maps }] }, ...more } });
   const v = await mount([own()]);
   const said = () => v.host.byClass('hint').filter((e) => !e.hidden).map((e) => e.textContent);
   assert.equal(v.side('Refine this model').disabled, false);
@@ -435,8 +435,9 @@ test('"Back to the original": asked first, then the prop has its model as it was
   assert.equal(REFINE.status(store.project.props[0]).message, 'Not chosen: stays as it was made');
 });
 
-test('the passes are the prop’s own, on its tile: the one at its model’s grid at first, no 1K shown for a model made at 1536', async () => {
-  const at = (resolution, picked = null) => prop(1, { mesh: { stats: { seconds: 190, seed: 7, resolution }, settings: { refine_chosen: false, refine_passes: picked } } });
+test('the passes are the prop’s own, on its tile while it is chosen: the one at its model’s grid at first, no 1K shown for a model made at 1536', async () => {
+  const at = (resolution, picked = null) => prop(1, { mesh: { stats: { seconds: 190, seed: 7, resolution }, settings: { refine_chosen: true, refine_passes: picked } } });
+  assert.equal(REFINE.tileChoice(prop(1)), null, 'not chosen: no passes on its tile');
   const shown = (p) => {
     const offer = REFINE.tileChoice(p);
     return offer.options.map((o) => `${o.label}${o.value === offer.value ? '*' : ''}`);
@@ -456,7 +457,7 @@ test('the passes are the prop’s own, on its tile: the one at its model’s gri
   REFINE.chooseTile('p_1', '1536,1536');
   assert.deepEqual(shown(store.project.props[0]), ['1.5K', '1.5K+1.5K*']);
   // a model from before its grid was noted: its prop's Quality
-  assert.deepEqual(shown(prop(1, { mesh: { settings: { refine_chosen: false, resolution: 1024 } } })), ['1K*', '1.5K', '1K+1.5K', '1.5K+1.5K']);
+  assert.deepEqual(shown(prop(1, { mesh: { settings: { refine_chosen: true, resolution: 1024 } } })), ['1K*', '1.5K', '1K+1.5K', '1.5K+1.5K']);
   // none where the model cannot be refined, and the panel has no passes of its own any more
   assert.equal(REFINE.tileChoice(prop(3, { made: false })), null);
   const v = await mount([at(1536)]);
