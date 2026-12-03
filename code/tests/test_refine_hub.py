@@ -16,7 +16,7 @@ import pytest
 from spellcast import paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
-from spellcast.adapters.pixal3d import REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
+from spellcast.adapters.pixal3d import REFINE_NO_FRONT, REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
 from spellcast.projects import (MADE_AGAIN, REFINE_PASSES, UNREFINED, UNSCULPTED, ProjectError, ProjectStore, mesh_grid,
                                 mesh_source, refine_passes)
 from test_core import PNG
@@ -46,9 +46,9 @@ IMPORTED = "mesh/imported_001.glb"
 OWN = glb_bytes(TRIANGLE, UP, extra=b"THE-ARTISTS-OWN")
 
 
-def own_prop(tmp_path: Path, maps: list[dict[str, Any]] | None = None) -> tuple[ProjectStore, str, Path]:
+def own_prop(tmp_path: Path, maps: list[dict[str, Any]] | None = None, front: bool = True) -> tuple[ProjectStore, str, Path]:
     """A prop whose 3D model is the artist's own, imported (with a picture of its own sliced into views as well, which
-    a refinement never goes by)."""
+    a refinement never goes by), and - `front` - a Front picture given in the slot 3D-Refine and Omni-Texture share."""
     store, pid, folder = a_prop(tmp_path)
     picture = store.get_prop("P", pid)["images"]["chosen"]
     store.set_views("P", pid, [{"view": "front", "src": picture, "rect": None},
@@ -58,6 +58,8 @@ def own_prop(tmp_path: Path, maps: list[dict[str, Any]] | None = None) -> tuple[
     store.apply_stage_patch("P", pid, "mesh", {
         "glb": IMPORTED, "source": "mesh/import_001/dragon.obj", "stats": {"seconds": 0.5, "vertices": 3, "faces": 1},
         "imported": {"materials": [{"name": "default", "maps": maps or []}], "warnings": []}})
+    if front:
+        store.give_omnitexture_example("P", pid, "front", PNG)
     return store, pid, folder
 
 
@@ -221,16 +223,23 @@ def test_back_to_the_original(tmp_path: Path) -> None:
         200.0, "pixal3d", True, store.get_prop("P", pid)["images"]["chosen"])
 
 
-def test_the_artists_own_model_is_refined_by_a_picture_drawn_of_it(tmp_path: Path) -> None:
-    """An imported model has no picture it was made from: Pixal3D draws one of the model (refine_imported, the model's
-    file as the picture's source), never the prop's own pictures. Its passes may be any, 1536 at first; a texture is
-    made again where its import found a base colour map. Refined, it stays the artist's model - the import's record and
-    source kept, the file refined kept as the original - and goes back to it."""
-    store, pid, folder = own_prop(tmp_path)
+def test_the_artists_own_model_is_refined_by_its_front_picture_and_a_drawing_of_it(tmp_path: Path) -> None:
+    """An imported model has no picture it was made from: Hi3D reads its shape by the Front picture the artist gave
+    (shape_picture; none given: no refinement), and Pixal3D draws the model for the texture (refine_imported, the
+    model's file as that picture's source) - never the prop's own pictures. Its passes may be any, 1536 at first; a
+    texture is made again where its import found a base colour map. Refined, it stays the artist's model - the import's
+    record and source kept, the file refined kept as the original - and goes back to it."""
     adapter = Pixal3DAdapter()
+    bare, bpid, bfolder = own_prop(tmp_path / "bare", front=False)
+    with pytest.raises(StageError) as said:
+        adapter._request(bare.get_prop("P", bpid), {"refine": True}, bfolder)
+    assert str(said.value) == REFINE_NO_FRONT
+    store, pid, folder = own_prop(tmp_path)
     body = adapter._request(store.get_prop("P", pid), {"seed": 5, "refine": True}, folder).body
     model = str((folder / IMPORTED).resolve())
     assert (body["image_path"], body["refine_from"], body["refine_imported"]) == (model, model, True)
+    given = folder / store.get_prop("P", pid)["omnitexture"]["settings"]["examples"]["front"]
+    assert body["shape_picture"] == str(given.resolve()) and given.read_bytes() == PNG
     assert (body["views"], body["views_dir"], body["refine_passes"], body["resolution"]) == (None, None, [1536], 1536)
     assert (body["textured"], body["seed"]) == (False, 5), "no map of its own: its shape alone, the job's seed"
     asked = launcher().BatchItem.model_validate({"id": pid, **body})       # what the 3D generator's route parses
@@ -253,6 +262,32 @@ def test_the_artists_own_model_is_refined_by_a_picture_drawn_of_it(tmp_path: Pat
     back = store.unrefine("P", pid, MODEL)["mesh"]
     assert (folder / MODEL).read_bytes() == OWN and back["imported"] == was["imported"]
     assert (back["stats"], back["source"]) == (was["stats"], was["source"])
+
+
+def test_a_front_picture_given_is_what_hi3d_reads_the_shape_of_a_model_made_here_by(tmp_path: Path) -> None:
+    """A model made here is refined by its own picture until the artist gives another in the Front slot: then Hi3D
+    reads the shape by that one, and the texture still by the prop's own (image_path stays it)."""
+    store, pid, folder = a_prop(tmp_path)
+    adapter = Pixal3DAdapter()
+    body = adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body
+    assert "shape_picture" not in body and "refine_imported" not in body
+    own_picture = body["image_path"]
+    store.give_omnitexture_example("P", pid, "front", PNG + b"another")
+    body = adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body
+    assert Path(body["shape_picture"]).read_bytes() == PNG + b"another" and body["image_path"] == own_picture
+    assert "shape_picture" not in adapter._request(store.get_prop("P", pid), {"seed": 1}, folder).body, "3D alone: no"
+
+
+def test_api_the_front_picture_stays_while_a_3d_job_of_the_prop_waits_or_runs(hub: Any,  # noqa: F811
+                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    app, client, pid = hub
+    url = f"/api/projects/Demo/props/{pid}/omnitexture/examples"
+    monkeypatch.setattr(app.state.hub.jobs, "active_props", lambda project, stage: {pid} if stage == "mesh" else set())
+    assert client.put(f"{url}/front", content=PNG).status_code == 409
+    assert client.delete(f"{url}/front").status_code == 409
+    assert client.put(f"{url}/back", content=PNG).status_code == 200, "Omni-Texture's other sides: no 3D job reads them"
+    monkeypatch.setattr(app.state.hub.jobs, "active_props", lambda project, stage: set())
+    assert client.put(f"{url}/front", content=PNG).status_code == 200
 
 
 def test_a_model_of_an_older_picture_is_not_refined(tmp_path: Path) -> None:
@@ -384,6 +419,16 @@ def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_
     for wrong in ({"refine_from": None, "refine_passes": []}, {"views": [server.ViewSpec(image_path=str(model))]}):
         assert "drawn for its picture" in server.validate(asked.model_copy(update=wrong))
     assert server.picture_openers(asked, False) == []
+    # the front picture Hi3D reads the shape by: there, inside the projects, and part of what the result is made from
+    front = tmp_path / "front-0a1b2c.png"
+    front.write_bytes(PNG)
+    with_front = asked.model_copy(update={"shape_picture": str(front)})
+    assert server.validate(with_front) is None
+    assert "front picture" in server.validate(asked.model_copy(update={"shape_picture": str(tmp_path / "gone.png")}))
+    assert "front picture" in server.validate(with_front.model_copy(update={"refine_from": None, "refine_passes": [],
+                                                                            "refine_imported": False}))
+    assert server.outside_projects(with_front.model_copy(update={"image_path": str(root / "a.glb"),
+        "out_path": str(root / "a.glb"), "refine_from": str(root / "a.glb"), "shape_picture": "C:/elsewhere/f.png"}), root)
     hooks = server.BatchHooks.__new__(server.BatchHooks)
     hooks.still_there = lambda req: None
     assert hooks.camera(types.SimpleNamespace(payload=asked), None, None) == own_model.CAMERA
@@ -392,6 +437,7 @@ def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_
     plain = asked.model_copy(update={"refine_imported": False})
     samplers = {"ss": {}, "shape": {}, "tex": {}}
     assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(plain, 1, False, samplers, 1)
+    assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(with_front, 1, False, samplers, 1)
     assert server.outside_projects(asked.model_copy(update={"image_path": "C:/elsewhere/own.glb"}), root) is True
     # fitted into the cube, and from there back to its own place and size
     np = pytest.importorskip("numpy")

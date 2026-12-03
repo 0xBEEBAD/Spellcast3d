@@ -206,6 +206,9 @@ class GenerateRequest(BaseModel):
     # The model refined is the artist's own: no picture made it, so its picture is drawn from it (own_model) - its
     # image_path is then that model's file -, and it is fitted into the engine's cube and put back after
     refine_imported: bool = False
+    # A model refined: the front picture the artist gave, which Hi3D reads the shape by (cut out like any picture) in
+    # the place of the prop's own; the texture is still painted by the picture that lies over the model
+    shape_picture: str | None = None
 
 
 class BatchItem(GenerateRequest):
@@ -1226,7 +1229,7 @@ def outside_projects(req: GenerateRequest, projects_root: Path | None, work_dir:
     work folder of its batch - lies outside the hub's projects folder (never, when no folder was given at the start)."""
     views = req.views or []
     paths = [req.image_path, req.out_path, *(v.image_path for v in views),
-             *filter(None, [req.views_dir, req.refine_from, work_dir])]
+             *filter(None, [req.views_dir, req.refine_from, req.shape_picture, work_dir])]
     return projects_root is not None and not all(Path(p).resolve().is_relative_to(projects_root) for p in paths)
 
 
@@ -1271,6 +1274,9 @@ def validate(req: GenerateRequest, projects_root: Path | None = None, work_dir: 
             return f"The 3D model to refine was not found: {req.refine_from}. Make it again and retry."
     if req.refine_imported and (req.refine_from is None or views):
         return "Only a model that is refined is drawn for its picture, and from the front alone."
+    if req.shape_picture is not None and (req.refine_from is None or not Path(req.shape_picture).is_file()):
+        return (f"The front picture a refined shape is read by was not found: {req.shape_picture}. Give it again in "
+                f"3D-Refine and retry.")
     if req.decimation_target < 1000:
         return f"Detail must be at least 1000 faces (got {req.decimation_target})."
     if not 256 <= req.texture_size <= 8192:
@@ -1770,33 +1776,49 @@ class BatchHooks:
 
     def prepare(self, req: Any, matte: Callable[[Any], Any]) -> Any:
         """The prop's picture(s) as the models take them (pictures), and for a model that is refined its mesh - for
-        the artist's own model both from its file (own_picture)."""
+        the artist's own model both from its file (own_picture) - and, where the artist gave one, the front picture
+        Hi3D reads its shape by (shape_cutout)."""
         if getattr(req.payload, "refine_imported", False):
-            return self.own_picture(req)
+            return self.own_picture(req, matte)
         prepared = self.pictures(req, matte)
         if getattr(req.payload, "refine_from", None):
             try:
                 prepared.mesh = mesh_to_refine(req.payload.refine_from)
             except Exception as exc:
                 raise staged_module().PropFailed(f"The 3D model to refine could not be read ({exc}).", "input") from None
+            if getattr(req.payload, "shape_picture", None):
+                prepared.cutout = self.shape_cutout(req, matte)
         return prepared
 
-    def own_picture(self, req: Any) -> Any:
-        """The artist's own model fitted into the cube, and its pictures drawn from the front (own_model): the RGBA
-        Hi3D reads the shape from and frames the prop by, and - lit more softly - the texture's, RGB on black as a
-        cut-out picture."""
+    def own_picture(self, req: Any, matte: Callable[[Any], Any]) -> Any:
+        """The artist's own model fitted into the cube, and its pictures drawn from the front (own_model): the texture's
+        - lit softly, RGB on black as a cut-out picture - and, where no front picture was given (shape_cutout), the
+        RGBA Hi3D reads the shape from and frames the prop by."""
         self.ahead.take(req.id)                 # (nothing to open for it: the next props' pictures start opening)
         self.still_there(req)
         types = staged_module()
         try:
             model = own_model.read(req.payload.refine_from)
-            _, rgba = own_model.draw(model)
             image, _ = own_model.draw(model, ambient=own_model.TEXTURE_AMBIENT)
+            given = bool(getattr(req.payload, "shape_picture", None))
+            cutout = None if given else own_model.draw(model)[1]
         except Exception as exc:
             raise types.PropFailed(f"Your 3D model could not be read ({exc}).", "input") from None
         print(f"[spellcast] Own model: {len(model.faces)} faces, scaled by {model.scale:.4f} into the cube and drawn "
-              f"from the front for its picture.", flush=True)
-        return types.Prepared(images=[image], meta={}, cutout=rgba, mesh=(model.points, model.faces))
+              f"from the front for its texture{'' if given else ' and its shape'}.", flush=True)
+        if given:
+            cutout = self.shape_cutout(req, matte)
+        return types.Prepared(images=[image], meta={}, cutout=cutout, mesh=(model.points, model.faces))
+
+    def shape_cutout(self, req: Any, matte: Callable[[Any], Any]) -> Any:
+        """The front picture the artist gave (payload.shape_picture) cut out as any prop's picture is (preprocess):
+        the RGBA square Hi3D reads the refined shape by. A picture with no prop in it fails the prop (kind "input")."""
+        keep: list[Any] = []
+        try:
+            preprocess(self.px, pixal3d_mv.open_crop(req.payload.shape_picture, None), matte_shim(matte), keep=keep)
+        except pixal3d_mv.ViewProblem as exc:
+            raise staged_module().PropFailed(f"The Front picture: {exc}", "input") from None
+        return keep[0]
 
     def camera(self, req: Any, image: Any, moge: Any) -> dict[str, float]:
         """The camera of a prop made from one picture, estimated by `moge` (on the card) from the prepared
@@ -2211,6 +2233,8 @@ def fingerprint(payload: BatchItem, seed: int, multi: bool, samplers: dict[str, 
     refined = {}
     if getattr(payload, "refine_from", None):       # the model refined is part of what the result is made from
         own = {"imported": True} if getattr(payload, "refine_imported", False) else {}
+        if getattr(payload, "shape_picture", None):     # (its file's name holds what is in it: projects.py)
+            own["shape_picture"] = Path(payload.shape_picture).name
         try:
             stat = os.stat(payload.refine_from)
             refined = {"refine": {"size": stat.st_size, "changed": stat.st_mtime_ns, **refining(payload), **own}}

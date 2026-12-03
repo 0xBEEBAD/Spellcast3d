@@ -223,11 +223,15 @@ async function mount(props, hi3d = { available: true, code: true }) {
 
 test('which models can be refined, what a tile says, and the box beside it', async () => {
   const imported = prop(4, { mesh: { imported: { materials: [] } } });
+  imported.omnitexture.settings.examples = { front: 'omnitexture/given/front-0a1b2c.png' };
   const texture = prop(5, { images: { settings: { tileable: true } } });
   const props = [prop(1), prop(2, { refined: 2, chosen: true }), prop(3, { made: false, chosen: true }), imported, texture];
   await mount(props);
   assert.deepEqual(props.map(cannotRefine), ['', '', 'No 3D model yet: it is made in 3D first', '',
-    'A tileable texture: it has no 3D model'], 'the artist\'s own model too: a picture is drawn of it');
+    'A tileable texture: it has no 3D model'], 'the artist\'s own model too, with a Front picture given');
+  const bare = prop(4, { mesh: { imported: { materials: [] } } });
+  assert.equal(cannotRefine(bare), 'Your own model needs a Front picture to be refined by');
+  assert.deepEqual([REFINE.tileCheck(bare), REFINE.status(bare).state], [null, 'unreachable']);
   // A model of another picture than the prop has now is made again first: no box, no refinement.
   const older = prop(1, { chosen: true, images: { chosen: 'images/0002.png', candidates: ['images/0001.png', 'images/0002.png'] } });
   assert.equal(cannotRefine(older), 'Made from an older picture: make it again in 3D first');
@@ -389,9 +393,20 @@ test('"Original | Refined": the refined model shows first, the kept original a c
     && e.textContent.startsWith(reason)).length, 1);
 });
 
-test('the artist’s own model is refined by a picture drawn of it: any passes, 1.5K at first, its shape alone without a map of its own', async () => {
-  const own = (maps = [], more = {}) => prop(1, { chosen: true, mesh: { source: 'mesh/import_001/dragon.obj',
-    stats: { seconds: 0.5 }, settings: { refine_chosen: true }, imported: { materials: [{ name: 'default', maps }] }, ...more } });
+test('the artist’s own model is refined by the Front picture given in the panel: any passes, 1.5K at first, its shape alone without a map of its own', async () => {
+  const own = (maps = [], front = 'omnitexture/given/front-0a1b2c.png') => {
+    const p = prop(1, { chosen: true, mesh: { source: 'mesh/import_001/dragon.obj', stats: { seconds: 0.5 },
+      settings: { refine_chosen: true }, imported: { materials: [{ name: 'default', maps }] } } });
+    if (front) p.omnitexture.settings.examples = { front };
+    return p;
+  };
+  // without a Front picture: the panel's slot asks for one, and nothing can be refined yet
+  const none = await mount([own([], null)]);
+  const [slot] = none.host.byClass('ot-given');
+  assert.deepEqual([slot.hidden, slot.byClass('ot-slot').length], [false, 1], 'the Front slot alone');
+  assert.match(slot.textContent, /^Hi3D refines the shape by this front picture:/);
+  assert.equal(none.side('Refine this model').disabled, true);
+  assert.equal(REFINE.tileChoice(store.project.props[0]), null);
   const v = await mount([own()]);
   const said = () => v.host.byClass('hint').filter((e) => !e.hidden).map((e) => e.textContent);
   assert.equal(v.side('Refine this model').disabled, false);
@@ -403,7 +418,7 @@ test('the artist’s own model is refined by a picture drawn of it: any passes, 
   v.side('Refine this model').click();
   await settle();
   assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true } },
-    'the hub has the 3D generator draw its picture');
+    'the hub sends the Front picture and has the 3D generator draw the model for its texture');
   store.jobs = [];
   // with a base colour map, its texture is made again on the new shape
   const mapped = await mount([own([{ key: 'm0', role: 'basecolor' }])]);

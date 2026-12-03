@@ -383,10 +383,19 @@ export const omnitextureUsed = (box) => omnitextureFresh(box) && (omniOwn(box)
 export const highPoly = (box) => (omnitextureUsed(box) ? box.omnitexture.glb : box?.mesh?.glb ?? null);
 
 /**
- * The prop has a Front picture for Omni-Texture to go by: its own (the one it was made from), or one the artist gave in
- * the stage's Front slot - an imported model has only that (adapters/omnitexture.py examples_shown).
+ * The Front picture the artist gave the prop, in the slot Omni-Texture and 3D-Refine share (projects.front_given), or
+ * undefined.
  */
-export const omniFront = (box) => !!box?.images?.chosen || typeof box?.omnitexture?.settings?.examples?.front === 'string';
+export const frontGiven = (box) => {
+  const front = box?.omnitexture?.settings?.examples?.front;
+  return typeof front === 'string' ? front : undefined;
+};
+
+/**
+ * The prop has a Front picture for Omni-Texture to go by: its own (the one it was made from), or one the artist gave in
+ * the Front slot - an imported model has only that (adapters/omnitexture.py examples_shown).
+ */
+export const omniFront = (box) => !!box?.images?.chosen || !!frontGiven(box);
 
 /**
  * The props "Omni-Texture the chosen" sends: the chosen ones with a Front picture, a 3D model (or one on its way) and

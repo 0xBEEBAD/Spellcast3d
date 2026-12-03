@@ -696,6 +696,13 @@ def omnitexture_given(prop: Mapping[str, Any]) -> dict[str, str]:
             if isinstance(path := given.get(side), str) and PurePosixPath(path).parent.as_posix() == OMNITEXTURE_GIVEN}
 
 
+def front_given(prop: Mapping[str, Any]) -> str | None:
+    """The Front picture the artist gave the prop (Omni-Texture's and 3D-Refine's shared slot, omnitexture_given), or
+    None. Hi3D reads a refined shape by it in the place of the prop's own picture; the artist's own model, which has
+    none, is refined only with it."""
+    return omnitexture_given(prop).get("front")
+
+
 def _omnitexture_shared(data: dict[str, Any]) -> dict[str, Any]:
     """The project's detail and boldness (OMNITEXTURE_SHARED): as its file has them; for a file from before they
     were the project's, what its props that name one agree on; else OMNITEXTURE_DETAIL at OMNITEXTURE_BOLDNESS."""

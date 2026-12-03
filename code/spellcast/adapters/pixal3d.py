@@ -46,7 +46,8 @@ import httpx
 from .. import gpu, paths
 from ..install import models
 from ..projects import (GEOMETRIES, REFINED_BEFORE, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views,
-                        mesh_fresh, mesh_geometry, mesh_source, refine_passes, refine_textured, tileable_prop)
+                        front_given, mesh_fresh, mesh_geometry, mesh_source, refine_passes, refine_textured,
+                        tileable_prop)
 from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, BatchItem, LaunchSpec, StageError,
                    ToolAdapter, ToolNeedsRestart)
 
@@ -92,9 +93,12 @@ OUT_OF_VIDEO_MEMORY = "This prop needs more video memory than the card has free.
 CLOSE_GPU_PROGRAMS = "Close other programs that use the graphics card"
 # A 3D job's parameter "refine" (true): Hi3D goes over each prop's 3D model in the prop's own passes
 # (projects.refine_passes: at the grid the model was made at unless the artist picked others), and the model is then of
-# the last pass's grid. A model made here lies where its picture's conditioning expects it; the artist's own model goes
-# by a picture Pixal3D draws of it (refine_imported).
+# the last pass's grid. Hi3D reads the shape by the Front picture the artist gave (projects.front_given), else by the
+# prop's own; the texture is painted by the picture that lies over the model - the prop's own, or for the artist's own
+# model one Pixal3D draws of it (refine_imported), which is refined only with a Front picture given.
 REFINE_NO_MODEL = "This prop has no 3D model to refine yet: make it in 3D first."
+REFINE_NO_FRONT = ("This 3D model is your own, made from no picture: give it a Front picture in 3D-Refine's panel "
+                   "first. Hi3D refines its shape by that picture.")
 REFINE_OLDER_PICTURE = ("This prop's 3D model was made from another picture than the prop has now. Make it again in 3D "
                         "first, then refine it.")
 REFINE_NEEDS_HI3D = ("Hi3D’s AI models are not on this PC yet, so this 3D model could not be refined. Refine it once "
@@ -304,20 +308,26 @@ class Pixal3DAdapter(ToolAdapter):
         """What a request that refines the prop's 3D model says over one that makes it (the parameter "refine": Hi3D's
         passes, the prop's own): the model's file, Hi3D at the last pass's grid, a texture where the model has one
         (refine_textured) and the job did not ask for the shape alone, and the model's own seed where it is known, so
-        that its texture is drawn as before. The artist's own model is its picture's source too: Pixal3D draws it
-        (refine_imported). StageError where there is no model."""
+        that its texture is drawn as before. The Front picture the artist gave is the one Hi3D reads the shape by
+        (shape_picture). The artist's own model is its texture picture's source too: Pixal3D draws it
+        (refine_imported). StageError where there is no model, or the artist's own has no Front picture."""
         made = prop.get("mesh") or {}
         model = prop_dir / str(made.get("glb") or "missing")
         if not made.get("glb") or not model.is_file():
             raise StageError(REFINE_NO_MODEL)
         if not mesh_fresh(prop):        # (Hi3D would carve one picture's shape by another)
             raise StageError(REFINE_OLDER_PICTURE)
+        front = front_given(prop)
+        front_file = prop_dir / front if front else None
+        if made.get("imported") and (front_file is None or not front_file.is_file()):
+            raise StageError(REFINE_NO_FRONT)
         seed = (made.get("stats") or {}).get("seed")
         passes = refine_passes(made)
         own = {"image_path": str(model.resolve()), "refine_imported": True} if made.get("imported") else {}
+        shape = {"shape_picture": str(front_file.resolve())} if front_file is not None and front_file.is_file() else {}
         return {"geometry": "hi3d", "resolution": passes[-1],
                 "textured": refine_textured(made) and params.get("textured") is not False,
-                "refine_from": str(model.resolve()), "refine_passes": list(passes), **own,
+                "refine_from": str(model.resolve()), "refine_passes": list(passes), **own, **shape,
                 **({"seed": seed} if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else {})}
 
     def _result(self, prop: dict[str, Any], request: _Request, result: dict[str, Any]) -> dict[str, Any]:

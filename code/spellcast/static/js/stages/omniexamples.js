@@ -2,9 +2,10 @@
 // "← Left", "Right →", as Images' Multi-view has them (importpanel.js), smaller. A slot shows what the next painting
 // is shown of that side: the prop's own picture (one its 3D model was made from), or one the artist gave here in
 // its place - for a model of their own, which has no pictures, or because another says more. A picture given here
-// is this prop's Omni-Texture's alone: the prop's pictures, its 3D model and what was made from them stay as they
-// are. The hub says what the slots show (GET .../omnitexture/examples: adapters/omnitexture.py examples_shown) and
-// keeps what is given (PUT / DELETE .../omnitexture/examples/<side>).
+// leaves the prop's pictures, its 3D model and what was made from them as they are. 3D-Refine's panel shows the Front
+// slot alone (its own words): the same picture, which Hi3D reads a refined shape by (projects.front_given). The hub
+// says what the slots show (GET .../omnitexture/examples: adapters/omnitexture.py examples_shown) and keeps what is
+// given (PUT / DELETE .../omnitexture/examples/<side>).
 
 import { api, propApi, putBytes } from '../api.js';
 import { replaceProp } from '../actions.js';
@@ -27,10 +28,13 @@ const examplesKey = (p) => JSON.stringify([p.images?.chosen, viewsSignature(p.im
   p.mesh?.source, !!jobFor('mesh', p.id), p.omnitexture?.settings?.examples]);
 
 /**
- * The box for the prop `propId`. busy() -> true while the prop is being painted (nothing changes then).
- * Returns {el, update(p): follows the prop, destroy()}.
+ * The box for the prop `propId`. busy() -> true while the prop is being painted (nothing changes then). sides: the
+ * slots shown (all four at first); title, hint, note: the box's words (Omni-Texture's at first; the note shows while
+ * there is no Front picture). Returns {el, update(p): follows the prop, destroy()}.
  */
-export function createExamplesBox(propId, { busy = () => false } = {}) {
+export function createExamplesBox(propId, {
+  busy = () => false, sides = SLOTS.map((slot) => slot.view), title = TITLE, hint = HINT, note: needsFront = NEEDS_FRONT,
+} = {}) {
   const project = projectId();
   const url = `${propApi(project, propId)}/omnitexture/examples`;
   let shown = [];        // what the hub says the slots show: [{side, path, given}]
@@ -41,9 +45,9 @@ export function createExamplesBox(propId, { busy = () => false } = {}) {
   let dead = false;
 
   const slots = h('div', { class: 'ot-slots' });
-  const note = h('p', { class: 'ip-note warn', hidden: true }, icon('alert'), NEEDS_FRONT);
-  const el = h('div', { class: 'ot-given' },
-    h('div', { class: 'ot-given-title' }, TITLE), h('div', { class: 'hint' }, HINT), slots, note);
+  const note = h('p', { class: 'ip-note warn', hidden: true }, icon('alert'), needsFront);
+  const el = h('div', { class: `ot-given${sides.length === 1 ? ' one' : ''}` },
+    h('div', { class: 'ot-given-title' }, title), h('div', { class: 'hint' }, hint), slots, note);
 
   /** The hub's answer to a reading or a change: the slots follow, and the prop when the change made it anew. */
   function took(said) {
@@ -119,7 +123,7 @@ export function createExamplesBox(propId, { busy = () => false } = {}) {
     const key = JSON.stringify([off, shown]);
     if (key === drawn) return;
     drawn = key;
-    slots.replaceChildren(...SLOTS.map((slot) => card(p, slot, off)));
+    slots.replaceChildren(...SLOTS.filter((slot) => sides.includes(slot.view)).map((slot) => card(p, slot, off)));
     note.hidden = shown.some((e) => e.side === 'front');
   }
 

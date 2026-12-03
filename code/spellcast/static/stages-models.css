@@ -122,6 +122,8 @@
 .ot-given-title { font-size: 14px; font-weight: 650; color: var(--text); }
 .ot-given > .hint { margin: -4px 0 0; }
 .ot-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+/* One slot alone (3D-Refine's Front): twice a slot's width, at the left. */
+.ot-given.one > .ot-slots { grid-template-columns: minmax(0, 50%); }
 .ot-slot { position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ot-slot-zone {
   aspect-ratio: 1; display: grid; place-items: center; padding: 0; overflow: hidden; cursor: pointer;
