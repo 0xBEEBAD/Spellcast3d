@@ -262,6 +262,7 @@ test('which models can be refined, what a tile says, and its Skip | 1024 | 1536 
   assert.equal(REFINE.tileCheck, undefined);
   const value = (p) => REFINE.tileChoice(p)?.value ?? null;
   assert.deepEqual(props.map(value), ['skip', '1536', null, 'skip', null]);
+  assert.deepEqual(props.map((p) => REFINE.tileChoice(p)?.chosen ?? null), [false, true, null, false, null], 'a chosen one is outlined');
   assert.deepEqual(REFINE.tileChoice(props[0]).options.map((o) => o.label), ['Skip', '1536'], 'made at 1536: no 1024');
   assert.equal(REFINE.tileChoice({ ...props[0], draft: true }), null);
   // A pick chooses the prop at that grid, saved as settings of its 3D stage (never the job's parameter "refine"); Skip

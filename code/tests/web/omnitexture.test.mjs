@@ -496,7 +496,7 @@ test('"Skip | Include" on a tile chooses the prop for Omni-Texture; a click on t
   await mount([plain()]);
   const choice = () => OMNI.tileChoice(store.project.props[0]);
   assert.deepEqual(choice().options.map((o) => [o.value, o.label]), [['skip', 'Skip'], ['include', 'Include']]);
-  assert.equal(choice().value, 'skip');
+  assert.deepEqual([choice().value, choice().chosen], ['skip', false]);
   assert.equal(OMNI.tileCheck, undefined, 'no box beside the tile');
   assert.equal(OMNI.pickTile, undefined, 'a click on the tile only opens the prop');
   assert.equal(OMNI.tileMark, undefined, 'no golden outline');
@@ -506,9 +506,13 @@ test('"Skip | Include" on a tile chooses the prop for Omni-Texture; a click on t
   FakeEl.prototype.animate = function (frames, timing) { rung.push([this.classList.contains('ot-go'), timing?.iterations]); return animate.call(this); };
   OMNI.chooseTile('p_1', 'include');
   assert.equal(store.project.props[0].omnitexture.settings.chosen, true);
-  assert.equal(choice().value, 'include');
+  assert.deepEqual([choice().value, choice().chosen], ['include', true], 'its tile is outlined');
   assert.deepEqual(rung, [[true, 1]]);
+  // Arriving here asks for the image generator alone, and only while a chosen prop waits for it; it takes the card
+  // from no tool, and the retopology tool is never asked for from here (Retopo asks as the artist arrives there).
+  assert.deepEqual(OMNI.warmWish(), { tool: 'qwen', stage: 'omnitexture' });
   OMNI.chooseTile('p_1', 'skip');
+  assert.equal(OMNI.warmWish(), null);
   assert.equal(choice().value, 'skip');
   assert.equal(rung.length, 1);
   FakeEl.prototype.animate = animate;
@@ -1184,7 +1188,7 @@ test('the side panel\'s Detail is the project\'s: Detailed until another is pick
   assert.equal(slider.value, 50, 'no bolder than 50 %');
   // Under a heading of their own, apart from the result: the settings the next painting takes.
   const [general] = stage.host.byClass('ot-general');
-  assert.ok(general.textContent.startsWith('General Render SettingsUsed the next time props are painted'));
+  assert.ok(general.textContent.startsWith('Global Render SettingsUsed the next time props are painted'));
   assert.ok(general.byClass('ot-detail')[0] === box && general.byClass('ot-faster').length === 1);
   assert.doesNotMatch(general.textContent, /Ctrl\+Z/);
   // There for a prop that is not chosen too: they are the project's.

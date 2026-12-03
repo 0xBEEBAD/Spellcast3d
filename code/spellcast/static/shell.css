@@ -461,9 +461,17 @@ pre.log {
   background: rgba(16, 19, 24, 0.8); backdrop-filter: blur(4px); color: var(--text); font: 600 12px/1.4 var(--font);
 }
 .tile:hover .tile-pic { box-shadow: inset 0 0 0 1px var(--line-2), 0 6px 18px rgba(0, 0, 0, 0.35); }
-.tile.selected .tile-pic { box-shadow: 0 0 0 2px var(--accent), 0 8px 22px rgba(0, 0, 0, 0.4); }
+/* A prop the stage is to work on (its choice on the tile is not "Skip": paintChoice) wears the accent's thin outline,
+   as the picture a refinement reads next does (.ot-slot.next). The ring of the prop picked is light, and goes round
+   that outline: a picked prop that is skipped is not taken for a chosen one. */
+.tile { --chosen: 0px; }
+.tile.chosen { --chosen: 1.5px; }
+.tile.chosen .tile-pic { box-shadow: 0 0 0 var(--chosen) var(--accent); }
+.tile.selected .tile-pic {
+  box-shadow: 0 0 0 var(--chosen) var(--accent), 0 0 0 calc(var(--chosen) + 2px) var(--text), 0 8px 22px rgba(0, 0, 0, 0.4);
+}
 /* The prop the workbench shows although none is picked (a later stage follows the work). */
-.tile.shown .tile-pic { box-shadow: 0 0 0 1.5px rgba(139, 125, 255, 0.5); }
+.tile.shown .tile-pic { box-shadow: 0 0 0 var(--chosen) var(--accent), 0 0 0 calc(var(--chosen) + 1.5px) rgba(233, 236, 243, 0.45); }
 .tile:focus-visible .tile-pic { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* A stage's controls on a tile's picture - its buttons to pick one of (view.tileChoice: 3D-Refine's Skip | 1024 | 1536,
    Omni-Texture's Skip | Include) or its number boxes (view.tileSizes: Retopo's sizes, in thousands of vertices) -: a
@@ -515,7 +523,8 @@ pre.log {
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--cut)), 0 calc(85.8% - var(--cut)));
 }
 .tile.multi::after { transform: rotate(-3deg); clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--cut)), 0 calc(92.9% - var(--cut))); }
-.tile.multi.selected::before, .tile.multi.selected::after { box-shadow: inset 0 0 0 1px rgba(139, 125, 255, 0.7); }
+.tile.multi.chosen::before, .tile.multi.chosen::after { box-shadow: inset 0 0 0 1px rgba(139, 125, 255, 0.7); }
+.tile.multi.selected::before, .tile.multi.selected::after { box-shadow: inset 0 0 0 1px rgba(233, 236, 243, 0.6); }
 .tile.multi.st-unreachable::before, .tile.multi.st-unreachable::after { opacity: 0.38; }
 .tile-head { position: relative; display: flex; align-items: center; min-width: 0; height: 20px; padding: 0 2px; }
 /* The name is as wide as its words (cut short when the tile is narrower): the pencil comes right after it. */

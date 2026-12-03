@@ -1250,10 +1250,12 @@ test('a stage may put buttons on each tile to pick one of: a click on another go
   const picked = { p_1: '1536' };
   const stage = { ...MESH, tileChoice: (p) => (p.id === 'p_2' ? null : {
     options: [{ value: '1536', label: '1.5K', title: 'One' }, { value: '1536,1536', label: '1.5K+1.5K', title: 'Two' }],
-    value: picked[p.id], title: 'Passes',
+    value: picked[p.id], title: 'Passes', chosen: picked[p.id] === '1536,1536',
   }) };
   list.render(ctxOf(), stage, 'p_1');
   const row = (n) => list.tile(`p_${n}`).byClass('tile-choice')[0];
+  const outlined = () => [1, 2].map((n) => list.tile(`p_${n}`).classList.contains('chosen'));
+  assert.deepEqual(outlined(), [false, false]);
   const buttons = () => row(1).byClass('tile-choice-btn');
   assert.deepEqual([row(1).hidden, row(2).hidden], [false, true]);
   assert.deepEqual(buttons().map((b) => [b.textContent, b.classList.contains('on'), b.title]),
@@ -1269,8 +1271,10 @@ test('a stage may put buttons on each tile to pick one of: a click on another go
   picked.p_1 = '1536,1536';
   list.render(ctxOf(), stage, 'p_1');
   assert.deepEqual(buttons().map((b) => b.classList.contains('on')), [false, true]);
+  assert.deepEqual(outlined(), [true, false], 'the stage is to work on it: its tile is outlined');
   list.render(ctxOf(), MESH, 'p_1');
   assert.equal(row(1).hidden, true, 'a stage without them');
+  assert.deepEqual(outlined(), [false, false]);
 });
 
 test('a deck\'s views show beside it however the pointer comes onto the tile: also from below, over the buttons or the number boxes', () => {

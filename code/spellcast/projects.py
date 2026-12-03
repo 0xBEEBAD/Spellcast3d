@@ -765,7 +765,7 @@ def _step_before(steps: list[str], step: str) -> str | None:
 # its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
 OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
 OMNITEXTURE_DETAIL = "detailed"         # ... until the artist picks another (rules.js OMNI_DETAIL_UNSET)
-# The detail and its boldness are the project's, one for all its props (the page's "General Render Settings"): kept
+# The detail and its boldness are the project's, one for all its props (the page's "Global Render Settings"): kept
 # in the project's "omnitexture" and in every prop's settings, which the jobs read. Set on one prop, they are set
 # on all (patch_prop).
 OMNITEXTURE_SHARED = ("detail", "detail_boldness")

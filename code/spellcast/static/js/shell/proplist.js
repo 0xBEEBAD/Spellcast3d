@@ -235,15 +235,17 @@ export function createPropList(handlers) {
   }
 
   /**
-   * The view's buttons on the tile (view.tileChoice: {options: [{value, label, title}], value, title}), or none (null):
-   * one per option, the one of `value` on; a click on another goes to the view (handlers.choose). Touched only when
-   * something changed.
+   * The view's buttons on the tile (view.tileChoice: {options: [{value, label, title}], value, title, chosen}), or none
+   * (null): one per option, the one of `value` on; a click on another goes to the view (handlers.choose). `chosen`: that
+   * pick has the stage work on the prop - its tile wears the accent's outline, so the chosen ones are told at a
+   * glance. Touched only when something changed.
    */
   function paintChoice(t, offer) {
-    const key = offer ? JSON.stringify([offer.options, offer.value, offer.title, t.propName]) : '';
+    const key = offer ? JSON.stringify([offer.options, offer.value, offer.title, !!offer.chosen, t.propName]) : '';
     if (key === t.choiceKey) return;
     t.choiceKey = key;
     t.choice.hidden = !offer;
+    t.el.classList.toggle('chosen', !!offer?.chosen);
     t.choice.replaceChildren(...(offer?.options || []).map((o) => {
       const on = o.value === offer.value;
       return h('button', {

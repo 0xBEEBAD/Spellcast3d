@@ -94,7 +94,7 @@ const DETAILS = [
   },
 ];
 // Over the settings the next painting takes: they change nothing of the model shown.
-const GENERAL = 'General Render Settings';
+const GENERAL = 'Global Render Settings';
 const GENERAL_HINT = 'Used the next time props are painted.';
 // The result's Detail row: its switch shows the result as painted, or with its Detail.
 const DETAIL_SWITCH = 'Switch between the result with its Detail and as it was painted, before the Detail';
@@ -1048,6 +1048,7 @@ export default {
     options: [{ value: SKIP, label: 'Skip', title: 'Left out: it keeps its 3D model’s own texture' },
       { value: INCLUDE, label: 'Include', title: 'Chosen: “Omni-Texture the chosen” paints it' }],
     value: omniChosen(prop) ? INCLUDE : SKIP,
+    chosen: omniChosen(prop),
     title: 'Whether “Omni-Texture the chosen” paints this prop',
   } : null),
 

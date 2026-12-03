@@ -437,6 +437,7 @@ export default {
       value, label: value === SKIP ? 'Skip' : value, title: CHOICE_DO[value],
     })),
     value: refineChosen(prop) ? String(refinePasses(prop)[0]) : SKIP,
+    chosen: refineChosen(prop),
     title: CHOICE_TITLE,
   } : null),
 

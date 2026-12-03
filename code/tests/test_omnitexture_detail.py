@@ -130,7 +130,7 @@ def test_a_job_takes_the_painted_props_that_ask_for_more_detail_through_the_pass
 
 
 def test_the_detail_and_its_boldness_are_the_projects_detailed_until_another_is_picked(tmp_path: Path) -> None:
-    """One for all the props of a project (the page's "General Render Settings"): "detailed" at a quarter's
+    """One for all the props of a project (the page's "Global Render Settings"): "detailed" at a quarter's
     boldness until the artist picks another; picked on one prop, every prop has it, and so has a prop added later.
     A project saved while each prop had its own keeps what its props agree on."""
     import json
