@@ -292,11 +292,11 @@ test('"3D-Refine more" asks the 3D stage for a job of the chosen props as they a
   await again.update();
   assert.deepEqual([again.side('Reset to the original mesh').hidden, again.side('Refining…').disabled], [true, true]);
   store.jobs = [];
-  // "Textures: OFF", beside it: the same props' shapes alone (the job's own choice, as in 3D), the panel's button too;
+  // "Do textures now: NO", beside it: the same props' shapes alone (the job's own choice, as in 3D), the panel's button too;
   // the project keeps the choice for this stage alone.
   const plainly = await mount([prop(1, { chosen: true })]);
   const [textures] = plainly.host.byClass('ms-textures');
-  assert.equal(textures.textContent, 'Textures now:ONOFF');
+  assert.equal(textures.textContent, 'Do textures now:YESNO');
   store.project.ui = { textures: { mesh: false } };
   textures.byClass('seg-btn')[1].click();
   assert.deepEqual(store.project.ui.textures, { mesh: false, refine: false }, 'the 3D stage keeps its own');
@@ -313,8 +313,8 @@ test('"3D-Refine more" asks the 3D stage for a job of the chosen props as they a
   const none = await mount([prop(1), prop(2)]);
   assert.deepEqual([none.go.textContent, none.go.disabled, none.go.title],
     ['3D-Refine more', true, 'Pick 1024 or 1536 on a prop’s tile on the left to choose it, then press “3D-Refine more”.']);
-  assert.equal(none.host.byClass('seg-btn').find((b) => b.textContent === 'ON').classList.contains('on'), true,
-    'another project: textures ON');
+  assert.equal(none.host.byClass('seg-btn').find((b) => b.textContent === 'YES').classList.contains('on'), true,
+    'another project: textures YES');
 });
 
 test('Hi3D’s AI models still on their way: the panel follows the download, and a refinement waits for it', async () => {

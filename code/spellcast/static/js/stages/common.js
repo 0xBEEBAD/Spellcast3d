@@ -324,23 +324,23 @@ export const lessonsCorner = () => h('a', {
   title: 'Short videos that show how to use Spellcast3D (opens in a new tab)',
 }, icon('video'), 'Video Lessons');
 
-const TEXTURES_HINT = 'ON: each 3D model gets its texture. OFF: its shape alone, with plain grey maps in place of a '
-  + 'texture - quicker, for props that Omni-Texture paints anyway.';
+const TEXTURES_HINT = 'YES: each 3D model gets its texture now. NO: its shape alone, with plain grey maps in place of '
+  + 'a texture - quicker, for props that a later stage (Omni-Texture) paints anyway.';
 
-/** The 3D models the button in `stage`'s corner makes get their texture (the project's ui.textures; ON at first). */
+/** The 3D models the button in `stage`'s corner makes get their texture (the project's ui.textures; YES at first). */
 export const texturesOn = (stage) => store.project?.ui?.textures?.[stage] !== false;
 
 /**
- * "Textures: ON | OFF", beside the button in the viewport's corner that makes 3D models (3D, 3D-Refine): what
+ * "Do textures now: YES | NO", beside the button in the viewport's corner that makes 3D models (3D, 3D-Refine): what
  * texturesOn says, the project's choice for `stage`. onChange() follows a click; sync() shows the choice.
  */
 export function texturesBox(stage, onChange = () => {}) {
-  const seg = segmented([{ value: 'on', label: 'ON' }, { value: 'off', label: 'OFF' }], texturesOn(stage) ? 'on' : 'off',
+  const seg = segmented([{ value: 'on', label: 'YES' }, { value: 'off', label: 'NO' }], texturesOn(stage) ? 'on' : 'off',
     (picked) => {
       updateUi({ textures: { ...store.project?.ui?.textures, [stage]: picked === 'on' } });
       onChange();
     });
-  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Textures now:'), seg);
+  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Do textures now:'), seg);
   el.sync = () => seg.set(texturesOn(stage) ? 'on' : 'off');
   return el;
 }

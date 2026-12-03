@@ -9,7 +9,7 @@
 // Nothing is refined by arriving here: on each prop's tile in the props column the artist picks "Skip | 1024 | 1536"
 // (tileChoice: whether it is chosen, mesh.settings.refine_chosen, and the grid of its pass, refine_passes - 1024 only
 // where its model may take it, rules.js refineChoices), and "3D-Refine more" in the viewport's lower-left corner refines
-// the chosen props' models as they are now - a refined one once more - with "Textures: OFF" to its right, their shapes
+// the chosen props' models as they are now - a refined one once more - with "Do textures now: NO" to its right, their shapes
 // alone (plain grey maps: quicker, for props Omni-Texture paints anyway). The workbench shows the prop's model:
 // "Original | Refined" in the viewport's upper-right corner goes between the model as it was first (kept beside the
 // refined one) and the refined one; the Smooth and Sharpen brushes of the 3D stage (sculptbar.js) work on the prop's
@@ -95,7 +95,7 @@ export const refineBatch = (boxes) => boxes.filter((p) => refineChosen(p) && !ca
 
 /**
  * Asks the 3D generator to refine these props' models, each in its own passes (a 3D job with the parameter
- * `refine`). textured false: their shapes alone, no texture made on them (the job's "textured": false: "Textures: OFF").
+ * `refine`). textured false: their shapes alone, no texture made on them (the job's "textured": false: "Do textures now: NO").
  */
 export async function refine(ids, textured = true) {
   if (!ids.length || !(await hi3dHere())) return;
@@ -119,7 +119,7 @@ function status(prop) {
   return { state: 'idle', message: refineChosen(prop) ? `Chosen: waits for “${GO}”` : 'Not chosen: stays as it was made' };
 }
 
-// ---- "3D-Refine more" and "Textures: ON | OFF", in the viewport's lower-left corner (as the 3D stage's) -------------
+// ---- "3D-Refine more" and "Do textures now: YES | NO", in the viewport's lower-left corner (as the 3D stage's) -----
 
 /**
  * The button that starts the job for the chosen props (refineBatch) - each model as it is now, a refined one refined
@@ -165,7 +165,7 @@ function goButtons() {
     const refused = [...new Set(boxesOf().filter(refineChosen).map(cannotRefine).filter(Boolean))];
     btn.title = busy ? 'The 3D models are being made. The props’ tiles say how far each one is.'
       : n ? `Hi3D refines the 3D model of ${plural(n, 'chosen prop')} as it is now (a refined one once more), one after `
-        + `the other${texturesOn('refine') ? '.' : ': their shapes alone, with plain grey maps in place of a texture (Textures: OFF).'}`
+        + `the other${texturesOn('refine') ? '.' : ': their shapes alone, with plain grey maps in place of a texture (Do textures now: NO).'}`
         : refused.length ? `The chosen props cannot be refined yet. ${refused.join('. ')}.` : PICK;
   }
   el.sync = sync;

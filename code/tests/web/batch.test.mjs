@@ -1165,7 +1165,7 @@ test('the header shows where the artist is among the stages, and a stage clicked
   const steps = () => host.byClass('st-step');
   assert.deepEqual(steps().map((s) => s.byClass('st-name')[0].textContent),
     ['Images', '3D', '3D-Refine', 'Omni-Texture', 'Retopo', 'Projection', 'All Pivots', 'Export']);
-  assert.deepEqual(steps().map((s) => s.byClass('st-n')[0].textContent), ['1', '2', '3', '4', '5', '6', '7', '8']);
+  assert.equal(host.byClass('st-n').length, 0, 'the stages by their names alone, no numbers');
   const marks = () => steps().map((s) => (s.classList.contains('on') ? 'on' : s.classList.contains('past') ? 'past' : '')).join(',');
   assert.equal(marks(), 'past,past,past,on,,,,');
   assert.deepEqual(steps().map((s) => s.getAttribute('aria-current')), [null, null, null, 'step', null, null, null, null]);

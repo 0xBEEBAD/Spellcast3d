@@ -234,7 +234,7 @@ pre.log {
    button that goes there, with a gray line under it. The one they are in stands out; those before it are lit, those
    to come dim, a skipped one fainter still. Under a hovered stage that may be skipped hangs its "Skip" button
    (below the header: the row is cut off at its sides only). It gives way first when the header runs short of room:
-   a narrow window keeps the numbers, and the name of the stage the artist is in. */
+   a narrow window sets the names closer together, in smaller letters. */
 .stage-trail {
   flex: 0 100 auto; min-width: 0; display: flex; align-items: center; margin-left: 82px;
   overflow-x: clip; overflow-y: visible;
@@ -242,7 +242,7 @@ pre.log {
 .stage-trail[hidden] { display: none; }
 .st-cell { position: relative; flex: 0 0 auto; display: flex; }
 .st-step {
-  position: relative; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px 0 6px; cursor: pointer;
+  position: relative; display: flex; align-items: center; height: 32px; padding: 0 11px; cursor: pointer;
   border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-3);
   font: 600 13px/1 var(--font); white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
 }
@@ -252,14 +252,8 @@ pre.log {
 }
 .st-step:hover { color: var(--text); background: var(--surface-2); }
 .st-step:hover::after { background: rgba(255, 255, 255, 0.4); }
-.st-n {
-  width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: rgba(255, 255, 255, 0.09);
-  font-size: 11.5px; font-variant-numeric: tabular-nums; transition: background 0.15s, color 0.15s;
-}
 .st-step.past { color: var(--text-2); }
-.st-step.past > .st-n { background: rgba(139, 125, 255, 0.2); color: var(--accent-2); }
 .st-step.on { color: var(--text); background: var(--accent-soft); }
-.st-step.on > .st-n { background: var(--accent); color: #fff; }
 .st-step.on::after { background: var(--accent); }
 .st-step.skipped { opacity: 0.25; }
 .st-step.skipped::after { background: transparent; }
@@ -277,8 +271,8 @@ pre.log {
 .st-link { flex: 0 1 26px; min-width: 6px; height: 2px; border-radius: 1px; background: var(--line-2); }
 .st-link.past { background: var(--accent); opacity: 0.7; }
 @media (max-width: 1299px) {
-  .st-step:not(.on) > .st-name { display: none; }
-  .st-step:not(.on) { padding: 0 6px; }
+  .st-step { padding: 0 6px; font-size: 12px; }
+  .st-link { flex-basis: 10px; }
 }
 
 /* The calibration notice under the header (shell/calibration.js): while the installer measures the graphics card. */
@@ -423,9 +417,9 @@ pre.log {
 .props { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .props-scroll {
   position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  /* Room on the left for the "+" to shake in when it refuses, and for the cards of a deck beside its full-width
-     picture (the margin keeps the tiles where they were). */
-  padding: 4px 4px 20px 10px; margin: 0 -10px 0 -10px;
+  /* Room on the left for the "+" to shake in when it refuses, and for the cards of a deck beside its picture (the
+     margin keeps the tiles where they were). */
+  padding: 4px 4px 20px 14px; margin: 0 -10px 0 -14px;
   scrollbar-gutter: stable;
   mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 12px), transparent);
   /* A thin scrollbar of its own (no arrows): the standard properties would switch these styles off. */
@@ -502,28 +496,19 @@ pre.log {
   color: var(--text); background: var(--surface-3); cursor: default;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 1px var(--line-2);
 }
-/* A prop with several views (its 3D model is made from all of them): its picture is the top card of a small
-   fanned deck, two more cards showing along its left and bottom edges. The picture makes room for them (a
-   little smaller, in the top right corner of its place), so the tile keeps its size and the cards stay inside
-   it. The cards start where the picture does: under the tile's padding, the name's 20px line and the gap. */
-.tile.multi { isolation: isolate; }
-.tile.multi .tile-pic { transform: scale(0.88); transform-origin: 100% 0; }
-/* A deck with a stage's bar on its picture (.tile-choice, .tile-sizes): the picture as wide as a one-picture tile's,
-   so the bar ends with it on both sides; the two cards behind show beside its left edge (in the list's room there:
-   .props-scroll) and under its bottom one, where the bar covers most of them. */
-.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden])) .tile-pic { transform: none; }
-.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::before,
-.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::after { width: calc(100% - 8px); }
-.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::before { transform: translate(-10px, 6px); }
-.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::after { transform: translate(-5px, 3px); }
+/* A prop with several views (its 3D model is made from all of them): its picture, as large as a one-picture tile's,
+   is the top card of a small deck; two more cards show beside its left edge (in the list's room there: .props-scroll)
+   and under its bottom edge (a stage's bar on the picture covers some of them). The cards start where the picture
+   does: under the tile's padding, the name's 20px line and the gap. They lie outside the tile, so it is always drawn:
+   content-visibility would cut them off at its edge. */
+.tile.multi { isolation: isolate; content-visibility: visible; }
 .tile.multi::before, .tile.multi::after {
-  content: ""; position: absolute; z-index: -1; top: calc(4px + 20px + 5px); right: 4px; pointer-events: none;
-  width: calc((100% - 8px) * 0.88); aspect-ratio: 4 / 3; border-radius: 11px;
-  background: var(--surface-3); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
-  transform-origin: 100% 100%; transition: opacity 0.3s;
+  content: ""; position: absolute; z-index: -1; top: calc(4px + 20px + 5px); left: 4px; right: 4px; pointer-events: none;
+  aspect-ratio: 4 / 3; border-radius: 11px;
+  background: var(--surface-3); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24); transition: opacity 0.3s;
 }
-.tile.multi::before { transform: rotate(-6deg); background: var(--surface-2); }
-.tile.multi::after { transform: rotate(-3deg); }
+.tile.multi::before { transform: translate(-14px, 9px); background: var(--surface-2); }
+.tile.multi::after { transform: translate(-7px, 4.5px); }
 .tile.multi.selected::before, .tile.multi.selected::after { box-shadow: inset 0 0 0 1px rgba(139, 125, 255, 0.7); }
 .tile.multi.st-unreachable::before, .tile.multi.st-unreachable::after { opacity: 0.38; }
 .tile-head { position: relative; display: flex; align-items: center; min-width: 0; height: 20px; padding: 0 2px; }

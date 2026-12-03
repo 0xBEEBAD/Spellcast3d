@@ -1,6 +1,6 @@
 // Stage 2, 3D: each prop's picture (or the views sliced from its pictures) becomes a textured 3D model
 // (Pixal3D). Nothing is made by arriving here: "Generate 3D" in the viewport's lower-left corner makes the model
-// of every prop that lacks one, with its texture or - "Textures: OFF" to its right - without (the shape and its UVs,
+// of every prop that lacks one, with its texture or - "Do textures now: NO" to its right - without (the shape and its UVs,
 // plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on to
 // Omni-Texture once every prop that can have a 3D model has one.
 // The workbench shows the prop's model in the 3D viewer with its map bar (and a Wireframe toggle
@@ -150,7 +150,7 @@ async function dropped(files) {
   }
 }
 
-// ---- "Generate 3D" and "Textures: ON | OFF", in the viewport's lower-left corner ------------------------------
+// ---- "Generate 3D" and "Do textures now: YES | NO", in the viewport's lower-left corner ----------------------
 
 /**
  * The button that starts the job for every prop that lacks an up-to-date 3D model (rules.meshPlan), and to its right
@@ -212,7 +212,7 @@ function goButtons() {
     const does = todo.length ? planSummary(todo) : n ? `${planSummary(again)} Every one is made anew.` : '';
     whole.title = busy ? 'The 3D models are being made. The props’ tiles say how far each one is.'
       : n ? `${does} ${texturesOn('mesh') ? 'Each gets its shape and its texture.'
-        : 'Each gets its shape alone, with plain grey maps in place of a texture (Textures: OFF).'}`
+        : 'Each gets its shape alone, with plain grey maps in place of a texture (Do textures now: NO).'}`
         : boxesOf().length ? 'Every prop has its 3D model. A prop needs a picture before it can become 3D.'
           : 'Make some props in Images first.';
   }
