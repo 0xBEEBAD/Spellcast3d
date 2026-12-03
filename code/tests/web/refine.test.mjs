@@ -372,6 +372,11 @@ test('"Original | Refined": the refined model shows first, the kept original a c
   const own = await mount([prop(1, { mesh: { imported: { materials: [] } } })]);
   assert.equal(own.original.parentNode.hidden, true);
   assert.equal(own.side('Refine this model').disabled, true);
+  // ... the reason is said once, under its name, and there are no passes to pick
+  const reason = 'Your own 3D model: one is refined by the picture it was made from';
+  assert.equal(own.host.all((e) => !e.hidden && e.children.length === 1 && typeof e.children[0] === 'string'
+    && e.textContent.startsWith(reason)).length, 1);
+  assert.equal(own.host.byClass('rf-passes')[0].parentNode.hidden, true);
 });
 
 test('"Back to the original": asked first, then the prop has its model as it was and the viewport loads the file anew', async () => {

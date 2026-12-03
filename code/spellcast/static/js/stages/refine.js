@@ -244,12 +244,13 @@ function buildProp(prop) {
     class: 'btn ghost sv-wide', hidden: true, title: 'The prop gets the 3D model it had before it was refined; the refined one goes.',
     onclick: () => attempt(backToOriginal),
   }, icon('reset'), 'Back to the original');
-  const why = h('p', { class: 'hint', hidden: true });
+  const bare = h('p', { class: 'hint', hidden: true }, NO_TEXTURE);
+  const passesField = field('Passes', passes, PASSES_HINT);
   const hi3d = hi3dDownloadNote(() => render());
   const el = h('div', { class: 'sv sv-refine' }, h('div', { class: 'sv-media' }, pane.el),
     h('div', { class: 'sv-side' },
-      h('div', { class: 'sv-side-scroll' }, heading, h('p', { class: 'hint' }, ABOUT), poweredByHi3d(), why, hi3d, facts,
-        field('Passes', passes, PASSES_HINT)),
+      h('div', { class: 'sv-side-scroll' }, heading, h('p', { class: 'hint' }, ABOUT), poweredByHi3d(), bare, hi3d, facts,
+        passesField),
       h('div', { class: 'sv-foot' }, error, gate, back, one)));
 
   /** The prop's model is again the one kept from before its refinement; the viewport loads that file anew. */
@@ -286,9 +287,8 @@ function buildProp(prop) {
       gate.sync();
       busy.sync(p, made.glb ? HELD : '');
       go.sync();
-      const plain = !cannot && made.textured === false;
-      why.hidden = !cannot && !plain;
-      why.textContent = cannot ? `${cannot}.` : plain ? NO_TEXTURE : '';
+      bare.hidden = !!cannot || made.textured !== false;
+      passesField.hidden = !!cannot;      // (why it cannot be refined is said under the prop's name)
       hi3d.sync(unsupported() ? null : hi3dNote(store.status, 'Models cannot be refined without it.'));
       passes.set(refinePasses(p).join());
       REFINE_PASSES.forEach((grids, i) => {
