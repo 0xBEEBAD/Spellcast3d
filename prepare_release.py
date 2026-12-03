@@ -137,14 +137,16 @@ AUTHOR_TEXTS = ("README.md", "README - LICENSE.txt", "HOW TO USE - INSTRUCTIONS.
 # What "README - LICENSE.txt" must name (check_files), case aside. It is short: no licence is quoted there, each tool
 # has a line with its licence's name and a link to its repository, where the licence is. It names every tool a stage
 # runs on (paths.STAGE_TOOLS; a test keeps the two together), what TriFlow brings (its ADPNCL licence, MeshLib's
-# non-commercial trial), Qwen-Image 2.1's runtime and the notices two licences ask to ship with the program: Qwen's
-# (its section 3.c: Hangzhou Tongyi Laboratory's copyright line) and Hi3D's (its section 8.2, and the credit its
-# section 7 asks for). The MIT terms of Spellcast3D's own files that run in TriFlow's process: MIT_TERMS.
+# non-commercial trial), Qwen-Image 2.1's runtime and the notices three licences ask to ship with the program: Qwen's
+# (its section 3.c: Hangzhou Tongyi Laboratory's copyright line), Hi3D's (its section 8.2, and the credit its
+# section 7 asks for) and TriFlow's (its section 3.4 (a): the Contributor's name where a changed TriFlow's origin is
+# told). The MIT terms of Spellcast3D's own files that run in TriFlow's process: MIT_TERMS.
 LICENSE_TOOL_NAMES = {"forge": "Forge Neo", "pixal3d": "Pixal3D", "imesh": "Instant Meshes", "lato2": "LATO.2",
                       "triflow": "TriFlow", "qwen": "Qwen-Image 2.1"}
 LICENSE_MUST_NAME = (*LICENSE_TOOL_NAMES.values(), "ADPNCL", "MeshLib", "stable-diffusion.cpp",
                      "Qwen RESEARCH LICENSE AGREEMENT", "Hangzhou Tongyi Laboratory", "FLUX Kommunity License",
-                     "Hi3D Open License Agreement Version 1.0", "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0")
+                     "Hi3D Open License Agreement Version 1.0", "OCEANO HK HOLDING LIMITED", "Powered by Hi3D 1.0",
+                     "Haoxuan Li")
 MIT_TERMS = "code/spellcast/launchers/LICENSE-MIT.txt"
 # The artist's choices (spellcast/config.py): gitignored, so the build puts the template's text into the release
 # under this name, ready before the first start downloads anything.

@@ -1249,3 +1249,88 @@ test('a result with its Detail has a switch in its Detail row to show it as pain
   assert.deepEqual(changes(), [], 'nothing asked');
   OMNI.unmount();
 });
+
+test('the pictures a prop is painted by stand in four slots at the top of the panel, the project\'s settings at its bottom; one given or taken out goes to the hub', async () => {
+  const s = await mount();
+  const examples = '/api/projects/Props/props/p_1/omnitexture/examples';
+  const own = [{ side: 'front', path: 'mesh/views/0_front.png', given: false }, { side: 'back', path: 'images/0002.png', given: false }];
+  let shown = own;
+  // The hub: what the slots show, and the prop as a change leaves it.
+  hub.answer = (path) => {
+    if (!path.startsWith(examples)) return { prop: store.project.props[0], renamed: {} };
+    const side = path.slice(examples.length + 1);
+    const asked = hub.calls.at(-1).split(' ')[0];
+    if (asked === 'PUT') shown = [...shown.filter((e) => e.side !== side), { side, path: `omnitexture/given/${side}-0123456789ab.png`, given: true }];
+    if (asked === 'DELETE') shown = [...own.filter((e) => e.side === side), ...shown.filter((e) => e.side !== side)];
+    const given = Object.fromEntries(shown.filter((e) => e.given).map((e) => [e.side, e.path]));
+    const p = structuredClone(store.project.props[0]);
+    p.omnitexture.settings = { ...p.omnitexture.settings, examples: given };
+    return asked === 'GET' ? { examples: shown } : { prop: p, examples: shown };
+  };
+  store.project.props[0].mesh.source = 'views:1';      // (the prop's pictures changed: the hub is asked anew)
+  s.update();
+  await settle();
+
+  // Where it stands: right under the prop's heading; the project's settings last.
+  const scroll = s.host.byClass('sv-side-scroll')[0];
+  const order = scroll.children.map((c) => c.className.split(' ')[0]);
+  assert.deepEqual([order[0], order[1], order.at(-1)], ['sv-heading', 'ot-given', 'ot-general']);
+  const box = s.host.byClass('ot-given')[0];
+  assert.equal(box.byClass('ot-given-title')[0].textContent, 'Will use these for inspiration when omni-texturing:');
+  assert.match(box.byClass('hint')[0].textContent, /At least the front is needed/);
+  const slots = () => box.byClass('ot-slot');
+  const slot = (view) => slots().find((e) => e.getAttribute('data-view') === view);
+  const says = () => slots().map((e) => [e.getAttribute('data-view'), e.classList.contains('filled'),
+    e.all((n) => n.tagName === 'IMG')[0]?.attrs.src.split('/props/p_1/')[1]?.split('?')[0] ?? null,
+    e.byClass('ot-slot-tag').length > 0, e.byClass('ip-x').length > 0]);
+  assert.deepEqual(says(), [['front', true, 'mesh/views/0_front.png', false, false], ['back', true, 'images/0002.png', false, false],
+    ['left', false, null, false, false], ['right', false, null, false, false]], 'the prop\'s own pictures, there from the start');
+  assert.deepEqual(slots().map((e) => e.byClass('ot-slot-name')[0].textContent), ['Front', 'Back', '← Left', 'Right →']);
+  const note = () => box.byClass('ip-note')[0];
+  assert.equal(note().hidden, true);
+  assert.deepEqual(changes(), []);
+
+  // A picture dropped on a side with none; one on a side the prop has its own of (swapped); what is none is not sent.
+  const drop = (view, type = 'image/png') => slot(view).fire('drop', { dataTransfer: { types: ['Files'], files: [{ type, name: 'mine.png' }] } });
+  drop('left');
+  await settle();
+  assert.deepEqual(changes(), [`PUT ${examples}/left`]);
+  assert.deepEqual(says()[2], ['left', true, 'omnitexture/given/left-0123456789ab.png', true, true], 'the one given: marked, and with an x');
+  assert.deepEqual(store.project.props[0].omnitexture.settings.examples, { left: 'omnitexture/given/left-0123456789ab.png' });
+  drop('front');
+  await settle();
+  assert.deepEqual(says()[0], ['front', true, 'omnitexture/given/front-0123456789ab.png', true, true], 'in the place of the prop\'s own');
+  drop('right', 'text/plain');
+  await settle();
+  assert.deepEqual(changes(), [`PUT ${examples}/left`, `PUT ${examples}/front`]);
+
+  // The x takes the artist's picture out: the prop's own is back.
+  slot('front').byClass('ip-x')[0].click();
+  await settle();
+  assert.deepEqual(changes().at(-1), `DELETE ${examples}/front`);
+  assert.deepEqual(says()[0], ['front', true, 'mesh/views/0_front.png', false, false]);
+
+  // While the prop is painted nothing changes: the slots are dim, a drop is not sent.
+  const asked = changes().length;
+  store.jobs = [hubJob({ id: 'j_1', stage: 'omnitexture', status: 'running', prop_ids: ['p_1'], progress: { fraction: 0.2, message: '' }, errors: {} })];
+  s.update();
+  await settle();
+  assert.ok(slots().every((e) => e.byClass('ot-slot-zone')[0].disabled && e.byClass('ip-paste')[0].disabled));
+  drop('right');
+  await settle();
+  assert.equal(changes().length, asked);
+  store.jobs = [];
+  s.update();
+  await settle();
+  assert.ok(slots().every((e) => !e.byClass('ot-slot-zone')[0].disabled));
+
+  // A model of the artist's own has no pictures: every slot empty, and the front asked for.
+  shown = [];
+  store.project.props[0].mesh.source = null;
+  s.update();
+  await settle();
+  assert.deepEqual(says().map((row) => row[1]), [false, false, false, false]);
+  assert.equal(note().hidden, false);
+  assert.match(note().textContent, /Add the Front picture/);
+  OMNI.unmount();
+});

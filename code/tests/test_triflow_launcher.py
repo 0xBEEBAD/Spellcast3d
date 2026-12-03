@@ -35,8 +35,8 @@ if str(paths.LAUNCHERS) not in sys.path:     # the launchers import their siblin
 
 import triflow_server as server  # noqa: E402
 
-LICENSE_URL = "https://github.com/IgorAherne/triflow/blob/5cf7f00e4f5d5745a1cafbb21ff5d7d28bb4f878/LICENSE"
-TRIFLOW_COMMIT = "5cf7f00e4f5d5745a1cafbb21ff5d7d28bb4f878"
+LICENSE_URL = "https://github.com/IgorAherne/triflow/blob/7cc7c49644ac1c591ad93c91c197af3946d30008/LICENSE"
+TRIFLOW_COMMIT = "7cc7c49644ac1c591ad93c91c197af3946d30008"
 # TriFlow's nested checkouts and their pinned commits (TriFlow's own gitlinks; FlexiCubes is TRELLIS's).
 NESTED = {
     "third_party/TRELLIS": "f17fdf12d8f17a6a09225f01756d141285dc848f",
@@ -255,26 +255,31 @@ def test_the_settings_ranges_agree_everywhere() -> None:
 
 
 def test_warnings_name_what_the_artist_can_do() -> None:
-    assert server.warnings_for(4100, 4000, 0, True, True, 0.002) is None
-    over = server.warnings_for(16_078, 4000, 0, True, True, 0.0)
-    assert "16,078" in over and "4,000" in over
-    assert "2,406 open edges" in server.warnings_for(4000, 4000, 2406, True, True, 0.0)
-    assert "Seed" in server.warnings_for(4000, 4000, 12, True, True, 0.0)
+    assert server.warnings_for(4100, 2050, 4000, 0, True, True, 0.002) is None
+    # The artist asked in vertices (2 thousand: 4,000 triangles to TriFlow), and reads of vertices.
+    over = server.warnings_for(16_078, 8_041, 4000, 0, True, True, 0.0)
+    assert over == "TriFlow kept 8,041 vertices, more than the 2,000 asked for: fewer would lose too much of this shape."
+    assert server.warnings_for(8_374, 5_546, 2000, 0, True, True, 0.0).startswith("TriFlow kept 5,546 vertices, more than the 1,000 asked")
+    assert "2,406 open edges" in server.warnings_for(4000, 2000, 4000, 2406, True, True, 0.0)
+    assert "Seed" in server.warnings_for(4000, 2000, 4000, 12, True, True, 0.0)
     # holes no more than the 3D model's own: no warning, a quiet note
-    assert server.warnings_for(4000, 4000, 125, True, True, 0.0, input_open=172) is None
+    assert server.warnings_for(4000, 2000, 4000, 125, True, True, 0.0, input_open=172) is None
     assert server.note_for(125, 172) == ("Open where the 3D model is open (125 edges; the model has 172): TriFlow "
                                          "follows its surface.")
     assert server.note_for(0, 172) is None and server.note_for(12, 0) is None
     # clearly fewer triangles than asked (all TriFlow's remesh of the model has): a quiet note too, before the holes'
-    short = "TriFlow made 96,552 triangles where 198,000 were asked: it has no more for this model's surface."
-    assert server.note_for(0, 0, made=96_552, asked=198_000) == short
-    assert server.note_for(0, 0, made=5_900, asked=6_000) is None and server.note_for(0, 0, made=6_100, asked=6_000) is None
-    assert server.note_for(125, 172, made=96_552, asked=198_000) == (
+    short = "TriFlow made 48,300 vertices where 99,000 were asked: it has no more for this model's surface."
+    assert server.note_for(0, 0, made=96_552, vertices=48_300, asked=198_000) == short
+    assert server.note_for(0, 0, made=5_900, vertices=2_950, asked=6_000) is None
+    assert server.note_for(0, 0, made=6_100, vertices=3_050, asked=6_000) is None
+    # (a mesh full of holes can have fewer triangles than asked and yet the vertices: nothing is said of its size)
+    assert server.note_for(0, 0, made=5_000, vertices=3_100, asked=6_000) is None
+    assert server.note_for(125, 172, made=96_552, vertices=48_300, asked=198_000) == (
         short + " Open where the 3D model is open (125 edges; the model has 172): TriFlow follows its surface.")
-    more = server.warnings_for(4000, 4000, 300, True, True, 0.0, input_open=172)    # more holes than the model
+    more = server.warnings_for(4000, 2000, 4000, 300, True, True, 0.0, input_open=172)    # more holes than the model
     assert "3D model has some too (172)" in more and "Seed" not in more and server.note_for(300, 172) is None
-    assert "inward" in server.warnings_for(4000, 4000, 0, True, False, 0.0)
-    assert "line up" in server.warnings_for(4000, 4000, 0, True, True, 0.2)
+    assert "inward" in server.warnings_for(4000, 2000, 4000, 0, True, False, 0.0)
+    assert "line up" in server.warnings_for(4000, 2000, 4000, 0, True, True, 0.2)
 
 
 def test_only_old_work_folders_are_cleared(tmp_path: Path) -> None:

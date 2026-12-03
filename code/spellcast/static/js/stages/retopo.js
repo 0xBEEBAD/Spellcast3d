@@ -385,7 +385,7 @@ function buildProp(prop) {
   // each High / Low (the camera stays put for the comparison). The Wireframe toggle is there for both sides, far
   // from them, under the viewport: the pointer over High or Low rings it, as Images' buttons ring the Resolution.
   const pane = modelPane({
-    tools: [sides], maps: false, wideLights: true,
+    tools: [sides], maps: false,
     // Where the prop stands in its saved files: the handles are a press away, on the view's left edge.
     placing: { stage: 'retopo', get: () => getProp(id)?.placement || null, set: (placement) => savePlacement(id, placement) },
   });

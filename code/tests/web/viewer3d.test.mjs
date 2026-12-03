@@ -1,7 +1,8 @@
-// The 3D viewer's lights in "All" without a GPU (viewer3d.js; three.js objects need no renderer): six point lights
-// start evenly spread on a sphere round the model and go round it on great circles at right angles to each other
-// (not all round the equator), at a distance tied to the model's size; they never bunch up, pass near every side of
-// the model in a turn, are the same for a seed, and their glows are never picked by a ray. Then the viewer itself, on
+// The 3D viewer's lights in "All" without a GPU (viewer3d.js; three.js objects need no renderer): four far lights
+// start a quarter turn apart round the model and go round it on two great circles at right angles to each other
+// (neither round the equator), each shining from its dot - at a distance tied to the model's size - toward the
+// model's middle, as strongly whatever the model's size; they never bunch up, pass near every side of the model in
+// a turn, are the same for a seed, and their glows are never picked by a ray. Then the viewer itself, on
 // models already in its cache: a model shown in another's place keeps the camera, and a model that has left the
 // screen leaves the graphics card a little later.
 //   node --test code/tests/web/viewer3d.test.mjs
@@ -33,13 +34,13 @@ const near = (a, b, eps = 1e-9) => Math.abs(a - b) < eps;
 const STEPS = 720;   // places looked at in one turn
 const turn = (fn) => { for (let s = 0; s < STEPS; s++) fn((s / STEPS) * Math.PI * 2); };
 
-test('the lights start evenly spread: the six corners of an octahedron, each a quarter turn from its four neighbours', () => {
+test('the lights start evenly spread: four, each a quarter turn from two of the others and opposite the third', () => {
   const paths = orbitPaths();
-  assert.equal(paths.length, 6);
+  assert.equal(paths.length, 4);
   for (const { start } of paths) {
     assert.ok(near(length(start), 1));
     const angles = paths.map((p) => degrees(start, p.start)).sort((a, b) => a - b);
-    assert.deepEqual(angles.map((a) => Math.round(a)), [0, 90, 90, 90, 90, 180]);
+    assert.deepEqual(angles.map((a) => Math.round(a)), [0, 90, 90, 180]);
   }
 });
 
@@ -51,16 +52,24 @@ test('each goes round a great circle: always as far from the centre, back where 
   }
 });
 
-test('three circles at right angles to each other, none the equator: one goes over the top and under the bottom', () => {
+test('two circles at right angles to each other, neither the equator: one goes over the top and under the bottom, the other past both sides', () => {
   const axes = orbitPaths().map(({ start, travel }) => cross(start, travel));
   const circles = axes.filter((a, i) => axes.findIndex((b) => near(Math.abs(dot(a, b)), 1)) === i);
-  assert.equal(circles.length, 3, 'two lights to a circle');
-  for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) assert.ok(near(dot(circles[i], circles[j]), 0));
+  assert.equal(circles.length, 2, 'two lights to a circle');
+  assert.ok(near(dot(circles[0], circles[1]), 0));
   for (const axis of circles) assert.ok(Math.abs(axis[1]) < 0.75, `a circle leans ${degrees(axis, [0, 1, 0]).toFixed(0)} degrees`);
   let top = -1;
   let bottom = 1;
-  for (const path of orbitPaths()) turn((a) => { const y = orbitPlace(path, a)[1]; top = Math.max(top, y); bottom = Math.min(bottom, y); });
-  assert.ok(top > 0.999 && bottom < -0.999);
+  let level = 0;       // how far out to a side a light gets while it is level with the model's middle
+  for (const path of orbitPaths()) {
+    turn((a) => {
+      const [x, y, z] = orbitPlace(path, a);
+      top = Math.max(top, y);
+      bottom = Math.min(bottom, y);
+      if (Math.abs(y) < 1e-9) level = Math.max(level, Math.hypot(x, z));
+    });
+  }
+  assert.ok(top > 0.999 && bottom < -0.999 && level > 0.999);
 });
 
 test('they never bunch up: no two lights closer than 60 degrees at any moment of a turn', () => {
@@ -75,7 +84,7 @@ test('they never bunch up: no two lights closer than 60 degrees at any moment of
   }
 });
 
-test('in a turn a light passes within 36 degrees of every side of the model, its top and bottom too', () => {
+test('in a turn a light passes within 46 degrees of every side of the model, its top and bottom too', () => {
   const paths = orbitPaths();
   const sides = Array.from({ length: 400 }, (_, i) => {   // a Fibonacci sphere of directions
     const y = 1 - (2 * i + 1) / 400;
@@ -88,7 +97,7 @@ test('in a turn a light passes within 36 degrees of every side of the model, its
     const places = paths.map((p) => orbitPlace(p, a));
     sides.forEach((side, k) => { for (const place of places) nearest[k] = Math.min(nearest[k], degrees(side, place)); });
   });
-  assert.ok(Math.max(...nearest) < 36, `${Math.max(...nearest).toFixed(1)} degrees`);
+  assert.ok(Math.max(...nearest) < 46, `${Math.max(...nearest).toFixed(1)} degrees`);
 });
 
 test('the same seed gives the same paths, other seeds other ones', () => {
@@ -122,34 +131,40 @@ test('the lights go round the model at the same multiple of its radius, whatever
   assert.ok(ratios[0] > 1.2, 'outside the model');
 });
 
-test('dark and without glows until lit; lit, each fades as a lamp does within its reach, the two of a pair unlike, every model lit alike', () => {
-  const { lights } = boxScene(2);
-  assert.equal(lights.lights.length, 6);
-  assert.ok(lights.lights.every((l) => l.isPointLight && l.intensity === 0 && l.decay === 2 && !l.castShadow));
+test('dark and without glows until lit; lit, each shines from its dot toward the model\'s middle, the two of a pair unlike, every model lit alike', () => {
+  const { scene, lights } = boxScene(2);
+  assert.equal(lights.lights.length, 4);
+  assert.ok(lights.lights.every((l) => l.isDirectionalLight && l.intensity === 0 && !l.castShadow));
   assert.ok(lights.glows.every((g) => !g.visible));
   lights.light(true);
-  const radius = Math.sqrt(3);                       // half the box's diagonal
   const strong = lights.lights[0].intensity;
   // Opposite lights of one strength would cancel each other's shading out: one of each pair is twice the other.
-  assert.deepEqual(lights.lights.map((l) => Math.round((l.intensity / strong) * 100) / 100), [1, 0.5, 1, 0.5, 1, 0.5]);
-  for (const k of [0, 2, 4]) {
+  assert.deepEqual(lights.lights.map((l) => Math.round((l.intensity / strong) * 100) / 100), [1, 0.5, 1, 0.5]);
+  for (const k of [0, 2]) {
     assert.ok(lights.lights[k].position.clone().add(lights.lights[k + 1].position).length() < 1e-9, 'a pair: opposite each other');
   }
-  // A light reaches past the model's centre, not across the whole model: the far side is the others'.
-  const reach = lights.lights[0].distance;
-  const away = lights.lights[0].position.length();
-  assert.ok(lights.lights.every((l) => l.distance === reach) && reach > away && reach < away + radius);
-  assert.ok(lights.glows.every((g) => g.visible));
-  // A model ten times the size: lit as brightly at the same share of its size (a lamp's light falls off by the
-  // distance squared), the lights' reach ten times as far.
-  const big = boxScene(20).lights;
-  big.light(true);
-  assert.ok(near(big.lights[0].intensity / strong, 100, 1e-6) && near(big.lights[0].distance / reach, 10, 1e-9));
+  assert.ok(lights.glows.every((g, i) => g.visible && g.parent === lights.lights[i]), 'each dot flies where its light shines from');
+  // A far light: it shines along the line from its dot through the model's middle (three.js: from its place to
+  // its target, which must be in the scene to be followed), wherever the dot is on its way and however the artist
+  // turned the lights.
+  const shinesAtTheMiddle = ({ lights: all, centre }) => all.lights.every((l) => l.target.parent && l.target.position.distanceTo(centre) < 1e-9
+    && l.position.distanceTo(centre) > 1e-3);
+  assert.ok(lights.lights.every((l) => l.target.parent === scene));
+  // A model ten times the size, and one standing elsewhere: lit as brightly (a far light does not fade with
+  // distance), each light still aimed at that model's own middle.
+  const big = boxScene(20, [5, -3, 12]);
+  big.lights.light(true);
+  big.lights.turn(1.3);
+  big.lights.turned.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.6);
+  big.lights.place();
+  assert.deepEqual(big.lights.lights.map((l) => l.intensity), lights.lights.map((l) => l.intensity));
+  assert.ok(shinesAtTheMiddle(big) && shinesAtTheMiddle({ lights, centre: new THREE.Vector3() }));
   lights.light(false);
   assert.ok(lights.lights.every((l) => l.intensity === 0) && lights.glows.every((g) => !g.visible));
-  // Fitted to another model while lit, they keep shining, by that model's size.
-  big.fit(boxScene(2).box);
-  assert.ok(near(big.lights[0].intensity, strong, 1e-9) && near(big.lights[0].distance, reach, 1e-9));
+  // Fitted to another model while lit, they keep shining as they did, at that model.
+  const small = boxScene(2, [1, 1, 1]);
+  big.lights.fit(small.box);
+  assert.ok(near(big.lights.lights[0].intensity, strong, 1e-12) && shinesAtTheMiddle({ lights: big.lights, centre: small.centre }));
 });
 
 test('a ray through a glow finds the model, never the glow; a glow near the camera stays a dot', () => {
@@ -450,4 +465,61 @@ test('"All" in Export is lit by two lights shining down that hold still; elsewhe
   v.orbitLight(true);
   v.setGroundLights(false);
   assert.deepEqual([v.orbiting, shown.at(-1), lights.ground.map((l) => l.intensity)], [true, true, [0, 0]]);
+});
+
+test('the artist turns the lights by hand: what lights the side facing the camera goes with the pointer, wherever the camera looks from', () => {
+  const stand = (eye) => {
+    const camera = new THREE.PerspectiveCamera(32, 1, 0.01, 1000);
+    camera.position.fromArray(eye);
+    camera.lookAt(0, 0, 0);
+    const lights = { key: new THREE.DirectionalLight(), rim: new THREE.DirectionalLight() };
+    const orbit = new OrbitLights(new THREE.Scene());
+    const scene = { userData: lights, environmentRotation: new THREE.Euler(1, 2, 3) };
+    const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), { scene, orbit, camera, lightTurn: orbit.turned, dirty: false });
+    v.setLightTurn(null);
+    assert.ok(scene.environmentRotation.toArray().slice(0, 3).every((angle) => angle === 0), 'the environment as it was made');
+    return { v, camera, scene, all: [lights.key, lights.rim, ...orbit.lights] };
+  };
+  const places = (all) => all.map((light) => light.position.clone());
+  for (const eye of [[0, 0, 5], [5, 0, 0], [-3, 2, -4], [0.5, 6, 1]]) {
+    const right = new THREE.Vector3(1, 0, 0), up = new THREE.Vector3(0, 1, 0), toCamera = new THREE.Vector3(...eye).normalize();
+    for (const [dx, dy] of [[100, 0], [0, 100], [-40, 25]]) {
+      const { v, camera, scene, all } = stand(eye);
+      right.set(1, 0, 0).applyQuaternion(camera.quaternion);
+      up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      const before = places(all);
+      assert.deepEqual(before[0].toArray(), [3, 5, 4], 'the key light as the studio has it');
+      v.turnLight(dx, dy);
+      assert.ok(v.dirty, 'the picture is drawn anew');
+      const now = places(all);
+      // one turn for all of them, about the model's middle: each as far from it as before, and from each other
+      now.forEach((at, i) => assert.ok(near(at.length(), before[i].length(), 1e-9)));
+      for (let i = 0; i < all.length; i++) for (let j = 0; j < i; j++) assert.ok(near(now[i].distanceTo(now[j]), before[i].distanceTo(before[j]), 1e-9));
+      now.forEach((at, i) => assert.ok(near(at.distanceTo(before[i].clone().applyQuaternion(v.lightTurn)), 0, 1e-9)));
+      // ... and the environment with them (the clay of "none" has most of its light from it)
+      assert.ok(near(Math.abs(new THREE.Quaternion().setFromEuler(scene.environmentRotation).dot(v.lightTurn)), 1, 1e-9));
+      // ... by 0.008 of a radian a pixel, and what was between the model and the camera went the pointer's way
+      assert.ok(near(2 * Math.acos(Math.min(1, Math.abs(v.lightTurn.w))), Math.hypot(dx, dy) * 0.008, 0.05));
+      const went = toCamera.clone().applyQuaternion(v.lightTurn);
+      assert.ok(Math.sign(Math.round(went.dot(right) * 1e6)) === Math.sign(dx), `sideways, seen from ${eye}`);
+      assert.ok(Math.sign(Math.round(went.dot(up) * 1e6)) === -Math.sign(dy), `up and down, seen from ${eye}`);
+      // put back as made; and where it was left, for the next model of the stage
+      const kept = v.lightTurn.toArray();
+      v.setLightTurn(null);
+      places(all).forEach((at, i) => assert.ok(near(at.distanceTo(before[i]), 0, 1e-12)));
+      v.setLightTurn(kept);
+      places(all).forEach((at, i) => assert.ok(near(at.distanceTo(now[i]), 0, 1e-9)));
+    }
+  }
+});
+
+test('the lights turned by hand go on round the model from where they were put', () => {
+  const orbit = new OrbitLights(new THREE.Scene());
+  orbit.turned.setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.7);
+  orbit.turn(0.4);
+  const plain = new OrbitLights(new THREE.Scene());
+  plain.turn(0.4);
+  orbit.lights.forEach((light, i) => {
+    assert.ok(near(light.position.distanceTo(plain.lights[i].position.clone().applyQuaternion(orbit.turned)), 0, 1e-9));
+  });
 });

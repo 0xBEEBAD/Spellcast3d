@@ -36,7 +36,8 @@ from .installer_bg import IDLE, BackgroundInstall, tail_lines
 from .jobs import JobError, JobQueue
 from .procman import INSTALLING, NOT_INSTALLED, READY, UNSUPPORTED, ProcessManager, ToolError, ToolProcess
 from .projects import (MAX_IMAGE_UPLOADS, MAX_IMPORT_FILES, MAX_MODEL_UPLOAD_BYTES, MAX_PAINT_BYTES, MAX_PAINT_SIZE,
-                       MAX_REFERENCES, MAX_THUMB_BYTES, MAX_UPLOAD_BYTES, MAX_VIEWPORT_BYTES, ProjectError,
+                       MAX_REFERENCES, MAX_SHAPE_VERTICES, MAX_THUMB_BYTES, MAX_UPLOAD_BYTES, MAX_VIEWPORT_BYTES,
+                       ProjectError,
                        ProjectStore, box_name_from_file, save_model_files, omnitexture_fresh, omnitexture_own,
                        retopo_size_of, too_many_references)
 from .settings import SettingsError, SettingsStore
@@ -387,6 +388,15 @@ class Hub:
                     return await asyncio.to_thread(self.store.omnitexture_painted, project, prop_id, glb)
         finally:
             self.painting[(project, prop_id)] -= 1
+
+    def check_sculpt(self, project: str, prop_id: str) -> None:
+        """423 while a job of the prop waits or runs that replaces its 3D model or reads it (3D, Omni-Texture,
+        retopology, the bake): the model's file must not change under it. (423, not 409: the page keeps the shape
+        and sends it again once the job is over.)"""
+        for stage in ("mesh", "omnitexture", "retopo", "projection"):
+            if prop_id in self.jobs.active_props(project, stage):
+                raise ProjectError("This prop is being worked on, so its 3D model cannot change now. The shape "
+                                   "is saved once that is done.", 423)
 
     def check_paint(self, project: str, prop_id: str) -> None:
         """409 while a projection job of the prop waits or runs (its bake replaces the textures), or while the
@@ -1061,6 +1071,34 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                     await asyncio.to_thread(raw.unlink, missing_ok=True)
                 return await asyncio.to_thread(hub.store.set_painted, project, prop_id, glb)
 
+    @app.put("/api/projects/{project}/props/{prop_id}/mesh/shape")
+    async def put_shape(project: str, prop_id: str, request: Request, glb: str, vertices: int) -> dict[str, Any]:
+        """Body: the shape the Smooth and Sharpen brushes gave the prop's 3D model (?glb=: the one on the page) -
+        its `vertices` positions, then as many normals, each three little-endian float32 -> the prop, with
+        mesh.sculpted a new stamp, no 3D thumbnail, and what was made from the model out of date
+        (ProjectStore.sculpt). 404 no model, 409 made again meanwhile, 413 too big, 422 the shape does not fit the
+        model's file, 423 a job of the prop waiting or running, or the file held by another program (try again)."""
+        if not 0 < vertices <= MAX_SHAPE_VERTICES:
+            raise ProjectError("The model is too large to sculpt.", 413)
+        hub.check_sculpt(project, prop_id)          # before the body is read
+        data = await _read_body(request, vertices * 24, "The shape sent is larger than the model.")
+        if len(data) != vertices * 24:
+            raise ProjectError("The shape sent is not the model's size. Reload the page and sculpt again.", 422)
+        async with hub.export_lock:                 # an export never copies a half-written model
+            with hub.importing_into(project):
+                hub.check_sculpt(project, prop_id)
+                return await asyncio.to_thread(hub.store.sculpt, project, prop_id, glb, data[:vertices * 12],
+                                               data[vertices * 12:])
+
+    @app.delete("/api/projects/{project}/props/{prop_id}/mesh/shape")
+    async def delete_shape(project: str, prop_id: str, glb: str) -> dict[str, Any]:
+        """The prop's 3D model (?glb=) gets back the shape it was made with -> the prop, without mesh.sculpted
+        (ProjectStore.unsculpt). 404 never sculpted, 409 and 423 as PUT."""
+        async with hub.export_lock:
+            with hub.importing_into(project):
+                hub.check_sculpt(project, prop_id)
+                return await asyncio.to_thread(hub.store.unsculpt, project, prop_id, glb)
+
     @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/mask")
     async def put_omnitexture_mask(project: str, prop_id: str, request: Request, glb: str) -> dict[str, Any]:
         """Body: what the artist masked on the prop's OmniTextured model (?glb=: the one on the page), a PNG of
@@ -1122,6 +1160,39 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
             raise ProjectError("A picture is either hidden or shown. Reload the page and try again.", 422)
         return await hub.hide_in_omnitexture(project, prop_id, body.get("glb"), body.get("repaint"),
                                              body.get("views") is True, body["hidden"])
+
+    def omnitexture_examples(project: str, prop_id: str, prop: dict[str, Any] | None = None) -> dict[str, Any]:
+        """{"examples": the pictures the prop's next painting goes by (adapters/omnitexture.py examples_shown)},
+        with the prop when a change made it."""
+        from .adapters import omnitexture
+
+        shown = omnitexture.examples_shown(hub.store.prop_dir(project, prop_id), prop or hub.store.get_prop(project, prop_id))
+        return {"examples": shown, **({"prop": prop} if prop else {})}
+
+    @app.get("/api/projects/{project}/props/{prop_id}/omnitexture/examples")
+    def get_omnitexture_examples(project: str, prop_id: str) -> dict[str, Any]:
+        """The pictures Omni-Texture goes by for the prop, one a side at most -> {"examples": [{"side", "path": in
+        the prop's folder, "given": the artist gave it here (else it is one of the prop's own)}]}."""
+        return omnitexture_examples(project, prop_id)
+
+    @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/examples/{side}")
+    async def put_omnitexture_example(project: str, prop_id: str, side: str, request: Request) -> dict[str, Any]:
+        """Body: a picture (PNG, JPG or WebP) of the prop's `side` ("front" | "back" | "left" | "right") for
+        Omni-Texture to go by, in the place of the prop's own of that side -> {"prop", "examples"}. 409 while an
+        Omni-Texture job of the prop waits or runs (it is reading them), 413 too big, 415 no picture."""
+        await asyncio.to_thread(hub.store.get_prop, project, prop_id)       # 404 before the picture is read
+        hub.check_steps_stay(project, prop_id)
+        data = await _read_body(request, MAX_UPLOAD_BYTES, f"This picture is too big. It can be "
+                                f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB at most.")
+        prop = await asyncio.to_thread(hub.store.give_omnitexture_example, project, prop_id, side, data)
+        return omnitexture_examples(project, prop_id, prop)
+
+    @app.delete("/api/projects/{project}/props/{prop_id}/omnitexture/examples/{side}")
+    def delete_omnitexture_example(project: str, prop_id: str, side: str) -> dict[str, Any]:
+        """The picture the artist gave of `side` goes: the prop's own of that side is gone by again, when it has
+        one -> {"prop", "examples"}. 409 while an Omni-Texture job of the prop waits or runs."""
+        hub.check_steps_stay(project, prop_id)
+        return omnitexture_examples(project, prop_id, hub.store.take_omnitexture_example(project, prop_id, side))
 
     @app.post("/api/projects/{project}/props/{prop_id}/omnitexture/own")
     async def own_omnitexture(project: str, prop_id: str) -> dict[str, Any]:

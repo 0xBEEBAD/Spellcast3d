@@ -119,6 +119,118 @@ def test_the_choice_is_a_setting_a_new_prop_never_inherits(tmp_path: Path) -> No
     assert store.get_prop("P", pid)["omnitexture"]["settings"]["chosen"] is True        # saved, read again
 
 
+def test_the_artist_gives_omnitexture_a_picture_of_a_side_in_the_place_of_the_props_own(tmp_path: Path) -> None:
+    """Four slots on the page, one a side: a picture given for a side is what the painter is shown of it - in the
+    place of the prop's own, or as the only one a model of the artist's own has. It is the prop's alone: kept in its
+    folder, never inherited, never named by a PATCH; taken out, the prop's own is back."""
+    store = ProjectStore(tmp_path / "projects")
+    store.create_project("P")
+    pid = store.add_prop("P", "Barrel")["id"]
+    prop_dir = store.prop_dir("P", pid)
+    (prop_dir / "mesh" / "views").mkdir(parents=True)
+    for name in ("0_front.png", "1_back.png"):
+        (prop_dir / "mesh" / "views" / name).write_bytes(PNG)
+    ctx = StageContext(project="P", prop_id=pid, prop_dir=prop_dir, base_url="http://qwen", client=None,  # type: ignore[arg-type]
+                       settings={}, report=lambda f, m: None, cancelled=lambda: False, stage="omnitexture")
+    shown = lambda: [(e["side"], e["path"], e["given"]) for e in omnitexture.examples_shown(prop_dir, store.get_prop("P", pid))]
+    assert shown() == [("front", "mesh/views/0_front.png", False), ("back", "mesh/views/1_back.png", False)]
+
+    # A side the prop has no picture of: beside its own.
+    jpg = b"\xff\xd8\xff\xe0 a photograph"
+    prop = store.give_omnitexture_example("P", pid, "left", jpg)
+    left = prop["omnitexture"]["settings"]["examples"]["left"]
+    assert re.fullmatch(r"omnitexture/given/left-[0-9a-f]{12}\.jpg", left) and (prop_dir / left).read_bytes() == jpg
+    assert shown() == [("front", "mesh/views/0_front.png", False), ("back", "mesh/views/1_back.png", False), ("left", left, True)]
+    assert [(side, path.name) for side, path in omnitexture.examples_of(ctx, prop)] == \
+        [("front", "0_front.png"), ("back", "1_back.png"), ("left", Path(left).name)]
+
+    # The front swapped: the given one in the place of the prop's own, for the stage's paintings and a repaint's.
+    front = store.give_omnitexture_example("P", pid, "front", PNG + b"another")["omnitexture"]["settings"]["examples"]["front"]
+    prop = store.get_prop("P", pid)
+    assert shown()[0] == ("front", front, True)
+    assert omnitexture.example_of(ctx, prop) == ("front", prop_dir / front)
+    assert omnitexture.example_from(ctx, prop, [0.0, 0.0, -1.0]) == ("front", prop_dir / front)
+    assert prop_dir / front in omnitexture.references(ctx, prop) and prop_dir / "mesh/views/0_front.png" not in omnitexture.references(ctx, prop)
+    # ... and swapped again: the one before leaves the folder.
+    newer = store.give_omnitexture_example("P", pid, "front", PNG + b"a third")["omnitexture"]["settings"]["examples"]["front"]
+    assert newer != front and not (prop_dir / front).exists() and (prop_dir / newer).is_file()
+    assert store.give_omnitexture_example("P", pid, "front", PNG + b"a third")["omnitexture"]["settings"]["examples"]["front"] == newer
+    assert (prop_dir / newer).is_file(), "the same picture given again stays"
+
+    # What a page may not do.
+    with pytest.raises(ProjectError, match="not a side"):
+        store.give_omnitexture_example("P", pid, "top", PNG)
+    with pytest.raises(ProjectError, match="not a PNG, JPG or WEBP"):
+        store.give_omnitexture_example("P", pid, "back", b"GIF89a")
+    with pytest.raises(ProjectError, match="given by itself"):
+        store.patch_prop("P", pid, {"omnitexture": {"settings": {"examples": {"front": "images/0001.png"}}}})
+    assert store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": True}}})["omnitexture"]["settings"]["examples"] \
+        == {"front": newer, "left": left}, "another setting changed: the pictures stay"
+
+    # The prop's alone, saved with it; a path that is none of the folder's is not believed.
+    assert "examples" not in store.add_prop("P", "Crate")["omnitexture"]["settings"]
+    again = ProjectStore(tmp_path / "projects")
+    assert again.get_prop("P", pid)["omnitexture"]["settings"]["examples"] == {"front": newer, "left": left}
+    file = tmp_path / "projects" / "P" / "project.json"
+    data = json.loads(file.read_text(encoding="utf-8"))
+    edited = next(p for p in data["props"] if p["id"] == pid)["omnitexture"]["settings"]["examples"]
+    edited.update({"front": "../../secrets.png", "back": "images/0001.png", "up": left})
+    file.write_text(json.dumps(data), encoding="utf-8")
+    assert ProjectStore(tmp_path / "projects").get_prop("P", pid)["omnitexture"]["settings"]["examples"] == {"left": left}
+
+    # Taken out: the prop's own again, the file gone; one never given changes nothing.
+    store = ProjectStore(tmp_path / "projects")
+    assert "examples" not in store.take_omnitexture_example("P", pid, "left")["omnitexture"]["settings"]
+    assert not (prop_dir / left).exists()
+    assert shown() == [("front", "mesh/views/0_front.png", False), ("back", "mesh/views/1_back.png", False)]
+    assert "examples" not in store.take_omnitexture_example("P", pid, "right")["omnitexture"]["settings"]
+
+    # A model of the artist's own has no pictures - the file it came from is none: the one given is all the
+    # painter goes by.
+    own = store.add_prop("P", "Mine")["id"]
+    own_ctx = dataclasses.replace(ctx, prop_id=own, prop_dir=store.prop_dir("P", own))
+    (own_ctx.prop_dir / "mesh" / "import_001").mkdir(parents=True)
+    (own_ctx.prop_dir / "mesh" / "import_001" / "dragon.obj").write_text("v 0 0 0", encoding="utf-8")
+    store.apply_stage_patch("P", own, "mesh", {"glb": "mesh/imported_001.glb", "source": "mesh/import_001/dragon.obj",
+                                               "imported": {"materials": [], "warnings": [], "skipped": [], "overrides": {}}})
+    assert projects.made_from_one_picture(store.get_prop("P", own)) is None
+    assert omnitexture.examples_of(own_ctx, store.get_prop("P", own)) == []
+    assert omnitexture.examples_shown(own_ctx.prop_dir, store.get_prop("P", own)) == []
+    given = store.give_omnitexture_example("P", own, "front", PNG)
+    rel = given["omnitexture"]["settings"]["examples"]["front"]
+    assert omnitexture.examples_of(own_ctx, given) == [("front", store.prop_dir("P", own) / rel)]
+    assert omnitexture.examples_shown(store.prop_dir("P", own), given) == [{"side": "front", "path": rel, "given": True}]
+
+
+def test_the_page_gives_and_takes_an_example_picture_but_not_while_the_prop_is_painted(api: Any) -> None:
+    """GET / PUT / DELETE .../omnitexture/examples: what the four slots show and change. A job of the prop is
+    reading them: 409 until it is done."""
+    app, client, _ = api
+    client.post("/api/projects", json={"name": "Demo"})
+    pid = _meshed(client, app, "Guy", chosen=False)
+    url = f"/api/projects/Demo/props/{pid}/omnitexture/examples"
+    assert client.get(url).json() == {"examples": []}
+    put = client.put(f"{url}/front", content=PNG)
+    assert put.status_code == 200, put.text
+    rel = put.json()["prop"]["omnitexture"]["settings"]["examples"]["front"]
+    assert put.json()["examples"] == [{"side": "front", "path": rel, "given": True}] == client.get(url).json()["examples"]
+    assert client.get(f"/files/Demo/props/{pid}/{rel}").content == PNG, "the page shows it from the prop's folder"
+    assert client.put(f"{url}/above", content=PNG).status_code == 400
+    assert client.put(f"{url}/back", content=b"not a picture").status_code == 415
+    assert client.put(f"/api/projects/Demo/props/p_none/omnitexture/examples/front", content=PNG).status_code == 404
+    hub = app.state.hub
+    active = hub.jobs.active_props
+    hub.jobs.active_props = lambda project, stage=None: {pid} if stage == "omnitexture" else active(project, stage)
+    try:
+        assert client.put(f"{url}/back", content=PNG).status_code == 409
+        assert client.delete(f"{url}/front").status_code == 409
+    finally:
+        hub.jobs.active_props = active
+    gone = client.delete(f"{url}/front")
+    assert gone.status_code == 200 and gone.json()["examples"] == []
+    assert "examples" not in gone.json()["prop"]["omnitexture"]["settings"]
+
+
 def test_a_new_model_makes_the_omnitexture_stale_and_a_new_omnitexture_the_bake(tmp_path: Path) -> None:
     store = ProjectStore(tmp_path / "projects")
     store.create_project("P")
@@ -996,6 +1108,29 @@ def test_qwen_image_gets_the_depth_map_and_the_props_own_front_picture_not_the_t
         assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", "model.png"], case
         kept = tmp_path / case / "prop" / Path(patch["views"][0]).parent / "request.json"
         assert json.loads(kept.read_text(encoding="utf-8"))["example"] is None
+
+
+def test_a_painting_job_shows_qwen_image_the_picture_the_artist_gave(tmp_path: Path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model of the artist's own has no pictures: Qwen-Image was shown the model itself. With a front given on
+    the page it is shown that picture, as the example; and of a prop with pictures of its own the one given stands
+    in the front's place, the prop's others after it."""
+    given = "omnitexture/given/front-0123456789ab.png"
+
+    def gave(prop_dir: Path) -> dict[str, Any]:
+        (prop_dir / given).parent.mkdir(parents=True, exist_ok=True)
+        (prop_dir / given).write_bytes(PNG)
+        return {"settings": {"examples": {"front": given}}}
+
+    asked: list[dict[str, Any]] = []
+    patch, _worker, _ = _paint(tmp_path / "own", monkeypatch, FakeAlbedo(), asked=asked, had=gave)
+    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", Path(given).name]
+    folder = tmp_path / "own" / "prop" / Path(patch["views"][0]).parent
+    record = json.loads((folder / "request.json").read_text(encoding="utf-8"))
+    assert (record["example"], record["pictures"][1]) == ("front", f"picture 2: prop: {given}")
+    asked.clear()
+    _paint(tmp_path / "swapped", monkeypatch, FakeAlbedo(), asked=asked, had=gave, own=("0_front.png", "2_back.png"))
+    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", Path(given).name, "2_back.png"]
 
 
 def test_a_job_from_the_models_own_texture_asks_qwen_image_nothing(tmp_path: Path,

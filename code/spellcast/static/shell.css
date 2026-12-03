@@ -230,14 +230,32 @@ pre.log {
 .pm-button.menu-open .pm-chevron { transform: rotate(180deg); }
 .input.pm-edit { width: 320px; height: 36px; padding-top: 0; padding-bottom: 0; }
 .topbar.offline .install-slot, .topbar.offline .project-menu { opacity: 0.4; pointer-events: none; }
-/* What Spellcast3D is for, in one quiet line that gives way first when the header runs short of room, and is
-   left out on narrow windows. */
-.project-menu[hidden] + .tagline { margin-left: 14px; }
-.tagline {
-  flex: 0 100 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  font-size: 13px; color: var(--text-3);
+/* Where the artist is among the stages (header.js): the stages in a row, a line from each to the next, each a
+   button that goes there. The one they are in stands out; those before it are lit, those to come dim. It gives
+   way first when the header runs short of room: a narrow window keeps the numbers, and the name of the stage the
+   artist is in. */
+.stage-trail { flex: 0 100 auto; min-width: 0; display: flex; align-items: center; margin-left: 10px; overflow: hidden; }
+.stage-trail[hidden] { display: none; }
+.st-step {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px 0 6px; cursor: pointer;
+  border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-3);
+  font: 600 13px/1 var(--font); white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s;
 }
-@media (max-width: 1099px) { .tagline { display: none; } }
+.st-step:hover { color: var(--text); background: var(--surface-2); }
+.st-n {
+  width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line-2);
+  font-size: 11.5px; font-variant-numeric: tabular-nums; transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.st-step.past { color: var(--text-2); }
+.st-step.past > .st-n { border-color: var(--accent); color: var(--accent-2); }
+.st-step.on { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
+.st-step.on > .st-n { border-color: var(--accent); background: var(--accent); color: #fff; }
+.st-link { flex: 0 1 26px; min-width: 6px; height: 2px; border-radius: 1px; background: var(--line-2); }
+.st-link.past { background: var(--accent); opacity: 0.7; }
+@media (max-width: 1199px) {
+  .st-step:not(.on) > .st-name { display: none; }
+  .st-step:not(.on) { padding: 0 6px; }
+}
 
 /* The calibration notice under the header (shell/calibration.js): while the installer measures the graphics card. */
 .notices { flex: none; }

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import hashlib
 import itertools
 import json
 import logging
@@ -45,9 +46,9 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import IO, Any, Callable, Collection, Iterable, Iterator
+from typing import IO, Any, Callable, Collection, Iterable, Iterator, Mapping
 
-from . import paths
+from . import glbshape, paths
 from .settings import atomic_write_json
 
 log = logging.getLogger(__name__)
@@ -143,11 +144,16 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         # geometry: the one that made the mesh (None: imported, or none yet). textured: False for a model made
         # without its texture (the 3D stage's second button; a job's "textured": false): the shape with its UVs
         # and flat maps on them, for Omni-Texture to paint (mesh_textured).
+        # sculpted: a stamp once the artist's brushes changed the model's shape (set_sculpted), with unsculpted, the
+        # model as it was made, kept beside it; a new model has neither.
         "outputs": {"glb": None, "source": None, "imported": None, "geometry": None, "textured": True},
     },
     "omnitexture": {
         # chosen: the artist wants this prop's colour texture painted anew (a click on its tile in the Omni-Texture
         # stage). Never inherited by a new prop (_new_prop). Only a chosen prop's fresh result is used (high_poly).
+        # examples (only once the artist gave one): {side: a picture in the prop's folder} - what Omni-Texture is
+        # shown of that side in the place of the prop's own picture (give_omnitexture_example). The prop's alone:
+        # never inherited, never set by a PATCH.
         "settings": {"chosen": False},
         # glb: a copy of the 3D model with the new texture (omnitexture/ot_NNN/...), made from source_mesh; views:
         # the pictures the image generator painted; projected: what went onto the model with the lighting taken off
@@ -207,6 +213,8 @@ _PROJECTION_INPUTS: dict[str, str] = {"mesh": "glb", "omnitexture": "glb", "reto
 KEEP_OMNITEXTURES = 2
 OMNITEXTURE_FOLDER = "omnitexture"            # in a prop's folder: its results, each in a folder ot_NNN
 OMNITEXTURE_MASK = f"{OMNITEXTURE_FOLDER}/mask.png"     # what the artist masked, until its repaint job takes it
+OMNITEXTURE_GIVEN = f"{OMNITEXTURE_FOLDER}/given"       # the pictures the artist gave it to go by, one a side
+OMNITEXTURE_SIDES = ("front", "back", "left", "right")  # ... the sides one can show (the page's four slots)
 # A step that is no model: the result taken off its prop as a whole (the page's x on its painted views). While it is
 # the step shown the prop has no result - it shows, bakes and saves its 3D model - and Ctrl+Z steps back to it.
 TAKEN_OFF = ""
@@ -295,6 +303,12 @@ MAX_VIEWPORT_BYTES = 16 * 1024 * 1024
 MAX_PAINT_SIZE = 4096
 MAX_PAINT_BYTES = MAX_PAINT_SIZE * MAX_PAINT_SIZE * 4 + 1024
 BAKED_AGAIN = "This prop was baked again meanwhile, so the painting on the old textures was not saved."
+# The artist's sculpting of a 3D model (PUT .../mesh/shape): its vertices' positions and normals, float32. The model
+# as it was made is kept beside it the first time (UNSCULPTED), for "Reset shape".
+MAX_SHAPE_VERTICES = 4_000_000
+UNSCULPTED = "unsculpted.glb"
+MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of the old one was not saved."
+MODEL_IN_USE = "The 3D model's file is held by another program just now. The shape is saved once it is free."
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
 # A bake's own base colour map, kept beside it (maps/) before the first painting is saved over it: one copy, never
 # replaced, gone with the bake's folder. Putting it back as maps/basecolor.png takes the painting off.
@@ -601,6 +615,9 @@ OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST = 0.25, 0.5
 def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
     """Omni-Texture settings a page sends (PATCH), checked -> a copy. ProjectError (400) in the artist's words."""
     out = dict(changes)
+    if "examples" in out:       # (a path a page names is never trusted: give_omnitexture_example writes its own)
+        raise ProjectError("An example picture is given by itself, not with the settings. Reload the page and try "
+                           "again.")
     if "chosen" in out and not isinstance(out["chosen"], bool):
         raise ProjectError("A prop is either chosen for Omni-Texture or not. Reload the page and click it again.")
     if "detail" in out and out["detail"] not in OMNITEXTURE_DETAILS:
@@ -611,6 +628,17 @@ def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
             raise ProjectError("That is not a boldness Omni-Texture knows. Reload the page and set it again.")
         out["detail_boldness"] = round(min(float(bold), OMNITEXTURE_BOLDEST), 2)
     return out
+
+
+def omnitexture_given(prop: Mapping[str, Any]) -> dict[str, str]:
+    """The pictures the artist gave the prop's Omni-Texture to go by, {side: path in the prop's folder}: what its
+    settings name, as far as it is a side and a file of OMNITEXTURE_GIVEN (a project file edited by hand names
+    nothing else)."""
+    given = ((prop.get("omnitexture") or {}).get("settings") or {}).get("examples")
+    if not isinstance(given, dict):
+        return {}
+    return {side: path for side in OMNITEXTURE_SIDES
+            if isinstance(path := given.get(side), str) and PurePosixPath(path).parent.as_posix() == OMNITEXTURE_GIVEN}
 
 
 def _omnitexture_shared(data: dict[str, Any]) -> dict[str, Any]:
@@ -798,6 +826,45 @@ def _take_retopo_result(block: dict[str, Any]) -> dict[str, Any]:
     block.update({key: copy.deepcopy(default) for key, default in _STAGE_OUTPUTS["retopo"].items()
                   if key in _RETOPO_RESULT_KEYS})
     return result
+
+
+def _unlink_quietly(path: Path) -> None:
+    """Deletes a file that is no longer needed; one that cannot be deleted now stays (it is overwritten when its
+    name is next used)."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _shape_changed(prop: dict[str, Any], sculpted: bool) -> None:
+    """The prop's 3D model has another shape now. sculpted: mesh.sculpted is a new stamp (milliseconds, it only
+    ever grows); else it and mesh.unsculpted go (the shape is the one the model was made with). What was made from
+    the model - clean meshes, Omni-Texture, bake - is of the older shape, as after a new model, and the 3D thumbnail
+    is dropped, so the page renders it again."""
+    block = prop["mesh"]
+    if sculpted:
+        previous = block.get("sculpted")
+        stamp = int(time.time() * 1000)
+        block["sculpted"] = max(stamp, previous + 1) if isinstance(previous, int) else stamp
+    else:
+        block.pop("sculpted", None)
+        block.pop("unsculpted", None)
+    _made_from_older_model(prop)
+    if prop["projection"].get("glb"):
+        prop["projection"]["stale"] = True
+    prop["thumbs"].pop("mesh", None)
+
+
+def _made_from_older_model(prop: dict[str, Any]) -> None:
+    """The prop's 3D model is another one, or has another shape: its clean meshes (the ones kept for its other
+    methods too) and its Omni-Texture are of the older one until they are made again."""
+    for result in (prop["retopo"], *_kept_retopos(prop["retopo"]).values()):
+        if result.get("obj"):
+            result["stale"] = True
+        result.pop("bake_stale", None)
+    if prop["omnitexture"].get("glb"):
+        prop["omnitexture"]["stale"] = True
 
 
 def _kept_retopos(block: dict[str, Any]) -> dict[str, Any]:
@@ -1051,9 +1118,11 @@ def mesh_source(images: dict[str, Any]) -> str | None:
 
 def made_from_one_picture(prop: dict[str, Any]) -> str | None:
     """The picture the prop's 3D model was made from, when it was made from one alone (mesh.source names it); None
-    for a model made from views and for one that says nothing of it (the artist's own)."""
-    source = (prop.get("mesh") or {}).get("source")
-    return source if isinstance(source, str) and not source.startswith(VIEWS_SOURCE) else None
+    for a model made from views and for the artist's own (an imported model's source is its file, no picture)."""
+    mesh = prop.get("mesh") or {}
+    source = mesh.get("source")
+    made_here = mesh.get("imported") in (None, False)
+    return source if made_here and isinstance(source, str) and not source.startswith(VIEWS_SOURCE) else None
 
 
 def tileable_prop(prop: dict[str, Any]) -> bool:
@@ -1180,6 +1249,7 @@ def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry
     prop["images"]["settings"]["prompt"] = ""
     prop["images"]["settings"]["tileable"] = False
     prop["omnitexture"]["settings"]["chosen"] = False
+    prop["omnitexture"]["settings"].pop("examples", None)       # (the pictures given for the prop before it)
     prop["retopo"]["settings"]["method"] = retopo
     prop["retopo"]["settings"]["sizes"] = list(DEFAULT_STAGE_SETTINGS["retopo"]["sizes"])
     prop["retopo"]["settings"].pop("size_boxes", None)
@@ -1258,6 +1328,10 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
                 _normalize_mesh(block, saved, says_geometry)
             if stage == "omnitexture":
                 block["settings"]["chosen"] = block["settings"].get("chosen") is True
+                given = omnitexture_given({"omnitexture": block})
+                block["settings"].pop("examples", None)
+                if given:
+                    block["settings"]["examples"] = given
                 block["painted"] = block.get("painted") is True
                 for key in ("views", "projected", "layers", "steps"):
                     listed = block[key] if isinstance(block[key], list) else []
@@ -1914,6 +1988,9 @@ class ProjectStore:
                 block["geometry"] = None
             if stage == "mesh" and "glb" in patch:      # (an import, or a model that does not say: with its texture)
                 block["textured"] = patch.get("textured") is not False
+                block.pop("sculpted", None)
+                if block.pop("unsculpted", None):       # the model before this one, as IT was made
+                    _unlink_quietly(self.prop_dir(project, prop_id) / PurePosixPath(patch["glb"] or "x").parent / UNSCULPTED)
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D
@@ -1931,13 +2008,7 @@ class ProjectStore:
                 block["method"] = patch.get("method") if patch.get("method") in RETOPO_METHODS \
                     else FIRST_RETOPO_METHOD
             elif stage == "mesh" and "glb" in patch:
-                # Every clean mesh of the prop, the ones kept for its other methods too.
-                for result in (prop["retopo"], *_kept_retopos(prop["retopo"]).values()):
-                    if result.get("obj"):
-                        result["stale"] = True
-                    result.pop("bake_stale", None)
-                if prop["omnitexture"].get("glb"):
-                    prop["omnitexture"]["stale"] = True
+                _made_from_older_model(prop)
             if _THUMB_SOURCE.get(stage) in patch:
                 prop["thumbs"].pop(stage, None)
             if stage == "images" and prop["draft"] and block.get("chosen"):
@@ -1971,6 +2042,38 @@ class ProjectStore:
         for _number, entry in numbered[:-KEEP_OMNITEXTURES]:
             if entry.name not in own:
                 shutil.rmtree(entry, ignore_errors=True)
+
+    def give_omnitexture_example(self, project: str, prop_id: str, side: Any, data: bytes) -> dict[str, Any]:
+        """`data` (a PNG, JPG or WebP) becomes the picture Omni-Texture is shown of the prop's `side`, in the place
+        of the prop's own picture of that side or of the one given before -> the prop. 400 a side that is none,
+        413 too big, 415 no picture. The file's name holds what is in it: a page never shows an older one for it,
+        and the painter's copies of it (adapters/omnitexture.py EXAMPLES) are made anew."""
+        if side not in OMNITEXTURE_SIDES:
+            raise ProjectError("That is not a side Omni-Texture takes a picture of. Reload the page and try again.")
+        ext = _check_image(data)
+        rel = f"{OMNITEXTURE_GIVEN}/{side}-{hashlib.sha1(data).hexdigest()[:12]}{ext}"
+        with self._editing(project) as proj:
+            prop = _find_prop(proj, prop_id, copy_=False)
+            given = omnitexture_given(prop)
+            file = self.prop_dir(project, prop_id) / rel
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            if given.get(side) not in (None, rel):
+                self._remove_file(project, prop_id, given[side])
+            prop["omnitexture"]["settings"]["examples"] = {**given, side: rel}
+            return copy.deepcopy(prop)
+
+    def take_omnitexture_example(self, project: str, prop_id: str, side: Any) -> dict[str, Any]:
+        """The picture the artist gave Omni-Texture of the prop's `side` goes (its file too): the prop's own picture
+        of that side is shown again, when it has one -> the prop. One that was never given changes nothing."""
+        with self._editing(project) as proj:
+            prop = _find_prop(proj, prop_id, copy_=False)
+            given = omnitexture_given(prop)
+            self._remove_file(project, prop_id, given.pop(side, None) if isinstance(side, str) else None)
+            prop["omnitexture"]["settings"].pop("examples", None)
+            if given:
+                prop["omnitexture"]["settings"]["examples"] = given
+            return copy.deepcopy(prop)
 
     def omnitexture_mask(self, project: str, prop_id: str, glb: Any, data: bytes) -> dict[str, Any]:
         """What the artist masked on the prop's OmniTextured model `glb`, a PNG of its texture's texels (white:
@@ -2159,6 +2262,79 @@ class ProjectStore:
             block["painted"] = max(stamp, previous + 1) if isinstance(previous, int) else stamp
             prop["thumbs"].pop("projection", None)
             return copy.deepcopy(prop)
+
+    def _sculpted_model(self, project: str, prop_id: str, glb: Any) -> Path:
+        """The file of the prop's 3D model `glb`: 404 when it has none or the file is gone, 409 when `glb` is not
+        its model any more (made again meanwhile)."""
+        made = self.get_prop(project, prop_id)["mesh"].get("glb")
+        if not made:
+            raise ProjectError("This prop has no 3D model to sculpt.", 404)
+        if glb != made:
+            raise ProjectError(MADE_AGAIN, 409)
+        try:
+            return self.resolve_file(project, f"props/{prop_id}/{made}")
+        except ProjectError as e:
+            raise ProjectError("This prop's 3D model file is missing, so its sculpting could not be saved. Make "
+                               "the 3D model again.", 404) from e
+
+    def sculpt(self, project: str, prop_id: str, glb: Any, positions: bytes, normals: bytes | None) -> dict[str, Any]:
+        """The shape the artist's brushes gave the prop's 3D model `glb` (its vertices' positions and normals,
+        little-endian float32) goes into the model's file; nothing else of the file changes (glbshape) -> the prop
+        (_shape_changed). The first time, the model as it was made is kept beside it and recorded (mesh.unsculpted)
+        BEFORE the model's file changes: whatever fails after that, there is an original to go back to, and a later
+        save never takes a sculpted file for one. 404 / 409 as _sculpted_model; 422 when the shape does not fit the
+        file; 423 when the file cannot be written just now."""
+        model = self._sculpted_model(project, prop_id, glb)
+
+        def shaped() -> bytes:
+            try:
+                return glbshape.reshaped(model.read_bytes(), positions, normals)
+            except glbshape.ShapeError as e:
+                raise ProjectError(f"{e} Reload the page; the model itself is as it was saved last.", 422) from e
+
+        shaped()            # (a shape that does not fit is refused before anything is kept or recorded)
+        with self._editing(project) as proj:
+            block = _find_prop(proj, prop_id, copy_=False)["mesh"]
+            if block.get("glb") != glb:
+                raise ProjectError(MADE_AGAIN, 409)
+            if not block.get("unsculpted"):
+                self._write_model(model.with_name(UNSCULPTED), model.read_bytes())
+                block["unsculpted"] = f"{PurePosixPath(glb).parent}/{UNSCULPTED}"
+        with self._editing(project) as proj:
+            prop = _find_prop(proj, prop_id, copy_=False)
+            # (a model made meanwhile has no "unsculpted": its file is never given the older one's shape)
+            if prop["mesh"].get("glb") != glb or not prop["mesh"].get("unsculpted"):
+                raise ProjectError(MADE_AGAIN, 409)
+            self._write_model(model, shaped())
+            _shape_changed(prop, sculpted=True)
+            return copy.deepcopy(prop)
+
+    def unsculpt(self, project: str, prop_id: str, glb: Any) -> dict[str, Any]:
+        """The prop's 3D model `glb` gets back the shape it was made with (mesh.unsculpted) -> the prop, without
+        mesh.sculpted. The kept file goes only once the record no longer names it: an interrupted reset can be
+        asked again. 404 / 409 as _sculpted_model; 404 when it was never sculpted or the kept file is gone; 423
+        when the file cannot be written just now."""
+        model = self._sculpted_model(project, prop_id, glb)
+        original = model.with_name(UNSCULPTED)
+        with self._editing(project) as proj:
+            prop = _find_prop(proj, prop_id, copy_=False)
+            if prop["mesh"].get("glb") != glb:
+                raise ProjectError(MADE_AGAIN, 409)
+            if not prop["mesh"].get("unsculpted") or not original.is_file():
+                raise ProjectError("This 3D model has the shape it was made with.", 404)
+            self._write_model(model, original.read_bytes())
+            _shape_changed(prop, sculpted=False)
+            out = copy.deepcopy(prop)
+        _unlink_quietly(original)
+        return out
+
+    @staticmethod
+    def _write_model(path: Path, data: bytes) -> None:
+        """A model's file, whole or not at all; 423 when another program holds it."""
+        try:
+            _write_bytes_atomic(path, data)
+        except OSError as e:
+            raise ProjectError(MODEL_IN_USE, 423) from e
 
     # ---- results, for saving them (exports.py) ----------------------------------------------------
     def projection_files(self, project: str, prop: dict[str, Any]) -> dict[str, Any]:

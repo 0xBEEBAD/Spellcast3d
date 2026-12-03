@@ -28,6 +28,20 @@ export function nextStage(stage) {
   return i >= 0 && i < STAGES.length - 1 ? STAGES[i + 1] : null;
 }
 
+/**
+ * The stage that stops the artist on the way from `from` on to the later stage `target`: the first on the way
+ * whose view holds its props back (its ctaEnabled says `blocked`: Retopo, until every prop's clean mesh is
+ * picked), with what it says -> {stage, hint}, or null when nothing stops them (and for a way back). gateOf(stage):
+ * that stage's gate.
+ */
+export function heldOnTheWay(from, target, gateOf) {
+  for (let i = Math.max(0, STAGES.indexOf(from)); i < STAGES.indexOf(target); i++) {
+    const gate = gateOf(STAGES[i]) || {};
+    if (!gate.enabled && gate.blocked) return { stage: STAGES[i], hint: gate.hint };
+  }
+  return null;
+}
+
 /** The stage before `stage` (the "↑" button over the heading), or null for the first one. */
 export function prevStage(stage) {
   const i = STAGES.indexOf(stage);

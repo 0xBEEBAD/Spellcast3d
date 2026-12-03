@@ -1181,3 +1181,87 @@ test('the steps the fixtures name are the launcher\'s: each prop\'s fraction res
   assert.deepEqual(ends, [...ends].sort((a, b) => a - b));
   assert.deepEqual(Object.keys(PARTS), ['cutout', 'camera', 'features', 'ss', 'cond_lr', 'lr', 'upsample', 'cond_hr', 'hr', 'tex', 'finish']);
 });
+
+test('the header shows where the artist is among the stages, and a stage clicked asks the shell to go there', async () => {
+  const { mountHeader } = await load('shell/header.js');
+  const { STAGES, emit, on } = await load('store.js');
+  reset({ props: [prop(1)] });
+  store.projects = [];
+  store.project.ui = { stage: 'omnitexture' };
+  const host = new FakeEl('header');
+  mountHeader(host);
+  const steps = () => host.byClass('st-step');
+  assert.deepEqual(steps().map((s) => s.byClass('st-name')[0].textContent), ['Images', '3D', 'Omni-Texture', 'Retopo', 'Projection', 'Export']);
+  assert.deepEqual(steps().map((s) => s.byClass('st-n')[0].textContent), ['1', '2', '3', '4', '5', '6']);
+  const marks = () => steps().map((s) => (s.classList.contains('on') ? 'on' : s.classList.contains('past') ? 'past' : '')).join(',');
+  assert.equal(marks(), 'past,past,on,,,');
+  assert.deepEqual(steps().map((s) => s.getAttribute('aria-current')), [null, null, 'step', null, null, null]);
+  assert.deepEqual(host.byClass('st-link').map((l) => l.classList.contains('past')), [true, true, false, false, false], 'the line is lit as far as the artist is');
+  assert.equal(host.byClass('tagline').length, 0);
+  // A click asks; the shell moves the page and says where it is.
+  const asked = [];
+  on('goto-stage', (stage) => asked.push(stage));
+  steps()[4].click();
+  steps()[0].click();
+  assert.deepEqual(asked, ['projection', 'images']);
+  assert.equal(marks(), 'past,past,on,,,', 'not there until the shell says so');
+  store.project.ui.stage = 'images';
+  emit('stage', 'images');
+  assert.equal(marks(), 'on,,,,,');
+  store.project.ui.stage = STAGES.at(-1);
+  emit('stage', STAGES.at(-1));
+  assert.equal(marks(), 'past,past,past,past,past,on');
+  // No project open: no stages.
+  const open = store.project;
+  store.project = null;
+  emit('project', {});
+  assert.equal(host.byClass('stage-trail')[0].hidden, true);
+  store.project = open;
+  emit('project', {});
+  assert.equal(host.byClass('stage-trail')[0].hidden, false);
+});
+
+test('a stage clicked in the header: back to any, on to a later one as far as no stage on the way holds the props back', async () => {
+  const { heldOnTheWay } = await load('shell/stages.js');
+  const gates = { retopo: { enabled: false, blocked: true, hint: 'Every prop needs a picked clean mesh first.' }, images: { enabled: false },
+    mesh: { enabled: true }, omnitexture: undefined, projection: { enabled: true, blocked: true } };
+  const asked = [];
+  const gateOf = (stage) => { asked.push(stage); return gates[stage]; };
+  assert.equal(heldOnTheWay('images', 'retopo', gateOf), null, 'up to the stage that holds them');
+  assert.deepEqual(asked, ['images', 'mesh', 'omnitexture'], 'only the stages left behind are asked');
+  assert.deepEqual(heldOnTheWay('images', 'projection', gateOf), { stage: 'retopo', hint: 'Every prop needs a picked clean mesh first.' });
+  assert.deepEqual(heldOnTheWay('retopo', 'rig', gateOf), { stage: 'retopo', hint: 'Every prop needs a picked clean mesh first.' });
+  assert.equal(heldOnTheWay('projection', 'rig', gateOf), null, 'a stage with work to do holds nothing back');
+  asked.length = 0;
+  assert.equal(heldOnTheWay('rig', 'images', gateOf), null);
+  assert.equal(heldOnTheWay('retopo', 'retopo', gateOf), null);
+  assert.deepEqual(asked, [], 'the way back is always free');
+});
+
+test('arriving at a stage with number boxes on the tiles: a ring out of each box in view, none from a tile scrolled away', () => {
+  reset({ props: [prop(1), prop(2), prop(3)] });
+  const list = createPropList({ select() {} });
+  const offer = { values: [2], count: 3, min: 0.1, max: 99, decimals: 2, unit: 'k verts', title: 'Sizes' };
+  const stage = { ...MESH, tileSizes: (p) => (p.id === 'p_2' ? null : offer) };
+  list.render(ctxOf(), stage, 'p_1');
+  const box = (top) => () => ({ left: 10, top, right: 210, bottom: top + 30, width: 200, height: 30 });
+  list.scroller.getBoundingClientRect = () => ({ left: 0, top: 100, right: 300, bottom: 600, width: 300, height: 500 });
+  const sizes = (n) => list.tile(`p_${n}`).byClass('tile-sizes')[0];
+  sizes(1).getBoundingClientRect = box(300);
+  sizes(2).getBoundingClientRect = box(450);       // (a tile without boxes: hidden)
+  sizes(3).getBoundingClientRect = box(900);       // (scrolled out of the list)
+  const rings = () => document.body.children.filter((e) => e.className === 'ripple');
+  const before = rings().length;
+  const played = [];
+  const { animate } = FakeEl.prototype;
+  FakeEl.prototype.animate = function (frames, timing) { played.push([this.className, timing?.iterations]); return animate.call(this); };
+  try {
+    list.beckonSizes();
+  } finally {
+    FakeEl.prototype.animate = animate;
+  }
+  const made = rings().slice(before);
+  assert.equal(made.length, 1);
+  assert.match(made[0].style.cssText, /left: 10px; top: 300px; width: 200px; height: 30px/);
+  assert.deepEqual(played, [['ripple', 1]], 'one ring, once; the boxes themselves do not move');
+});

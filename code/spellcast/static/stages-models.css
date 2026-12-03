@@ -110,8 +110,37 @@
 /* The panel's "Faster image generation": apart from what is above it, by the panel's own gap once more. */
 .ot-faster { margin-top: 16px; }
 /* The settings the next painting takes, apart from the result above them under a heading of their own. */
-.ot-general { margin-top: 40px; display: flex; flex-direction: column; gap: 6px; }
+/* The project's settings stand at the panel's bottom - three times the panel's own space off it -, apart from what
+   is the prop's own above them. */
+.ot-general { margin-top: auto; margin-bottom: 40px; padding-top: 24px; display: flex; flex-direction: column; gap: 6px; }
 .ot-general[hidden] { display: none; }
+/* The pictures the prop is painted by (omniexamples.js): four slots in a row - Front, Back, Left, Right - as
+   Images' Multi-view has them (stages-import.css), smaller: the picture or where to drop it, the side's name,
+   its own "Paste"; on one the artist gave, a tag and an x. */
+.ot-given { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }    /* twice the panel's gap under the heading */
+.ot-given[hidden] { display: none; }
+.ot-given-title { font-size: 14px; font-weight: 650; color: var(--text); }
+.ot-given > .hint { margin: -4px 0 0; }
+.ot-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.ot-slot { position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ot-slot-zone {
+  aspect-ratio: 1; display: grid; place-items: center; padding: 0; overflow: hidden; cursor: pointer;
+  border: 1.5px dashed var(--line-2); border-radius: 9px; background: var(--field); color: var(--text-3);
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.ot-slot-zone:hover:not(:disabled), .ot-slot.drag-over > .ot-slot-zone { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.ot-slot-zone:disabled { cursor: default; opacity: 0.55; }
+.ot-slot.filled > .ot-slot-zone { border-style: solid; }
+.ot-slot-zone > .ip-thumb { width: 100%; height: 100%; border-radius: 0; }
+.ot-slot-zone > .icon { width: 18px; height: 18px; color: var(--accent-2); }
+.ot-slot-zone > .ip-facing { width: 32px; height: 32px; }
+.ot-slot-name { font-size: 12px; font-weight: 600; color: var(--text); text-align: center; white-space: nowrap; }
+.ot-slot > .ip-paste { height: 22px; padding: 0; justify-content: center; font-size: 11.5px; }
+.ot-slot > .ip-x { top: 4px; right: 4px; width: 20px; height: 20px; }
+.ot-slot-tag {
+  position: absolute; left: 4px; top: 4px; height: 15px; padding: 0 4px; border-radius: 4px; cursor: help;
+  background: rgba(15, 18, 23, 0.85); color: var(--text-2); font-size: 10px; font-weight: 700; line-height: 15px;
+}
 .ot-general-title { font-size: 14px; font-weight: 650; color: var(--text); }
 .ot-general .ot-fade-label { min-width: 64px; }
 /* The panel's Detail (Original | Upscaled | Detailed, each with its word under it: the Images stage's .sv-model),
@@ -195,6 +224,14 @@
    Donate, which steps up. */
 .sv-stagebox > .ms-go-row { position: absolute; left: 12px; bottom: 10px; z-index: 6; display: flex; gap: 8px; }
 .sv-stagebox > .ms-go-row[hidden] { display: none; }
+/* The sculpting toolbar (sculptbar.js) shares the corner's row with those buttons, and the painting tools' looks. */
+.sv-stagebox:has(> .ms-go-row:not([hidden])) > .pt-layer > .pt-dock { max-width: calc(100% - 360px); }
+/* Its glass holds two sliders: the two lines of help stand above it, not beside it. */
+.sc-row { flex-direction: column; align-items: flex-end; gap: 6px; }
+.sc-label { font-size: 11px; color: var(--text-3); user-select: none; }
+.sc-reset { display: inline-flex; align-items: center; justify-content: center; }
+.sc-reset .icon { width: 14px; height: 14px; }
+.sc-reset[hidden] { display: none; }
 .btn.ms-go {
   height: 42px; padding: 0 14px 0 12px; gap: 8px; font-size: 14px; font-weight: 650; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
 }

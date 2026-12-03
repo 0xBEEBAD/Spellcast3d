@@ -46,7 +46,7 @@ export const SLOTS = [
 const FACING = '<circle cx="13.5" cy="8.5" r="5.5"/><path d="M8.3 6.9L4.5 9.6l4.2 1"/><path d="M11.4 7.2v.1"/>'
   + '<path d="M19.5 19.5h-15M8 16l-3.5 3.5L8 23"/>';
 
-function facingIcon(view) {
+export function facingIcon(view) {
   const tpl = document.createElement('template');
   tpl.innerHTML = '<svg class="icon ip-facing" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" '
     + 'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
@@ -195,6 +195,31 @@ async function clipboardImage() {
   return null;
 }
 
+/** The artist picks a picture's file: `use(file)`, or said when what they picked is none. */
+export async function choosePicture(use) {
+  const file = await pickFile(IMAGE_TYPES);
+  if (!file) return;
+  if (file.type.startsWith('image/')) use(file);
+  else toast(NOT_AN_IMAGE, 'warn');
+}
+
+/** "Paste": the picture on the clipboard goes where a dropped one would (`use(file)`), or said why none did. */
+export async function pastePicture(use) {
+  let file = null;
+  try {
+    file = await clipboardImage();
+  } catch (e) {
+    // Not allowed, or a browser (or a page not on localhost) without clipboard reading
+    toast(e?.name === 'NotAllowedError' || !navigator.clipboard?.read ? NO_CLIPBOARD : NOTHING_COPIED, 'warn');
+    return;
+  }
+  if (file) use(file);
+  else toast(NOTHING_COPIED, 'warn');
+}
+
+/** A picture dropped that is none: said. */
+export const notAnImage = () => toast(NOT_AN_IMAGE, 'warn');
+
 /** A small picture of the prop's picture `src`, cropped to `rect` when it is a slice of it. */
 function thumb(p, src, rect) {
   const img = h('img', { src: boxFile(p, src, 'images'), alt: '', draggable: 'false' });
@@ -283,29 +308,9 @@ export function createImportPanel(propId) {
     if (next.chosen && next.chosen !== images().chosen) await selectImage(propId, next.chosen);
   });
 
-  async function choose(use) {
-    const file = await pickFile(IMAGE_TYPES);
-    if (!file) return;
-    if (file.type.startsWith('image/')) use(file);
-    else toast(NOT_AN_IMAGE, 'warn');
-  }
-
-  /** "Paste": the picture on the clipboard goes where a dropped one would (`use`). */
-  async function paste(use) {
-    let file = null;
-    try {
-      file = await clipboardImage();
-    } catch (e) {
-      // Not allowed, or a browser (or a page not on localhost) without clipboard reading
-      toast(e?.name === 'NotAllowedError' || !navigator.clipboard?.read ? NO_CLIPBOARD : NOTHING_COPIED, 'warn');
-      return;
-    }
-    if (file) use(file);
-    else toast(NOTHING_COPIED, 'warn');
-  }
-
+  const choose = choosePicture;
   const pasteButton = (title, use, off) => h('button', {
-    type: 'button', class: 'btn ghost small ip-paste', title, disabled: off, onclick: () => paste(use),
+    type: 'button', class: 'btn ghost small ip-paste', title, disabled: off, onclick: () => pastePicture(use),
   }, 'Paste');
 
   const head = (name, on) => h('div', { class: 'ip-head' }, h('h3', null, name),

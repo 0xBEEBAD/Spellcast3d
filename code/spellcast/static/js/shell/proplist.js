@@ -27,7 +27,7 @@ import { isNewest, isUndoKey, undoList, undoStamp } from '../undo.js';
 import { croppedPicture, propPicture } from '../cropped.js';
 import { VIEW_ORDER, effectiveViews, tileable } from '../stages/rules.js';
 import { VIEWS } from '../stages/slicer.js';
-import { SWIPE, fullMotion, pop, ring, settle, slideIn } from './anim.js';
+import { SWIPE, fullMotion, pop, ring, ripple, settle, slideIn } from './anim.js';
 import { hideTip, menuOpen, retip, showTip, tipShown } from './popups.js';
 
 // idle: nothing done here yet and nothing queued; waiting: queued (or waiting for its tool to install);
@@ -588,6 +588,17 @@ export function createPropList(handlers) {
     /** A ring around the tile, twice: what the prop is has just changed. */
     pulse(id) {
       ring(tileOf(id), 2);
+    },
+    /**
+     * "Look here": one ring out of the number boxes of every tile in view - the artist has just come to the stage
+     * that has them, and a size is set there, on the tiles, not in the stage's panel.
+     */
+    beckonSizes() {
+      const view = scroller.getBoundingClientRect();
+      for (const t of tiles.values()) {
+        const box = t.sizes.getBoundingClientRect();
+        if (!t.sizes.hidden && box.bottom > view.top && box.top < view.bottom) ripple(t.sizes, { spread: 16, times: 1 });
+      }
     },
     /** Scrolls the list so the tile shows. */
     reveal(id, smooth = false) {

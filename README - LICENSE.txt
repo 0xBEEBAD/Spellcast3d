@@ -52,6 +52,9 @@ This is a plain-language summary, not legal advice. Each tool's own license is i
 	"Hi3D is licensed under the Hi3D Open License Agreement Version 1.0. Copyright © 2026 OCEANO HK HOLDING LIMITED. All rights not expressly granted are reserved. The Hi3D trademarks are owned by OCEANO HK HOLDING LIMITED or its applicable affiliate(s)."
 	The page shows "Powered by Hi3D 1.0", as Hi3D's license asks.
 
+	"TriFlow: Copyright (c) 2026 Haoxuan Li. Licensed under the Automotive Development Public Non-Commercial License v1.0."
+	Spellcast3D runs a modified TriFlow, derived from the TriFlow provided by Haoxuan Li. Its repository above holds that license and lists every change (CHANGES.md).
+
 
 
 If you have info about alternatives that can be easily integrated, please write to Igor on discord:

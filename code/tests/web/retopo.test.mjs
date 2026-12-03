@@ -511,7 +511,6 @@ test('a prop picked shows its Low side with the edges on again, whatever was cho
     await settle();
   };
   await settle();
-  assert.equal(viewer.lightReach, 1.95, 'Retopo\'s clay lit by the same lights from further');
   assert.equal(wire().getAttribute('aria-pressed'), 'true');
   wire().click();
   assert.equal(wire().getAttribute('aria-pressed'), 'false', 'the artist turned it off');
@@ -791,6 +790,49 @@ test('while clean meshes are made, or textures baked, no model is drawn: the pro
     assert.deepEqual([busyWords(projection.host), viewer.shown.length], [null, drawn + 1]);
   } finally {
     PROJECTION.unmount();
+  }
+});
+
+test('the light the artist turned in the 3D stage stays from prop to prop there, and the other stages have theirs as made', async () => {
+  const two = () => ['a', 'b'].map((id) => made(prop(id, 'triflow'), 'triflow', { 2: 2000 }, { picked: 2 }));
+  // The bar listens on the document for the pointer: its listeners are kept here, to be told of moves.
+  const moves = [];
+  const listen = document.addEventListener;
+  document.addEventListener = (type, fn) => { if (type === 'pointermove') moves.push(fn); };
+  const move = (x, y, ctrlKey) => moves.forEach((fn) => fn({ target: viewer.renderer.domElement, clientX: x, clientY: y, ctrlKey, buttons: 0 }));
+  const asMade = [0, 0, 0, 1];
+  try {
+    const { pick } = await mountStage(MESH, 'mesh', two());
+    assert.deepEqual([viewer.lightTurns.at(-1), viewer.lightTurn.toArray()], [null, asMade]);
+    move(100, 100, false);
+    move(160, 100, false);
+    assert.deepEqual(viewer.lightTurn.toArray(), asMade, 'moving the pointer alone turns nothing');
+    move(160, 100, true);
+    move(162, 100, true);
+    assert.deepEqual(viewer.lightTurn.toArray(), asMade, 'nor do two pixels with Ctrl held: Ctrl+Z with a restless hand');
+    move(200, 130, true);
+    move(220, 130, true);
+    const left = viewer.lightTurn.toArray();
+    assert.deepEqual(left, [60, 30, 0, 1], 'Ctrl + moving over the model: the light goes with the pointer');
+    move(300, 130, false);
+    assert.deepEqual(viewer.lightTurn.toArray(), left, 'Ctrl let go: it stays');
+    await pick('b');
+    assert.deepEqual([viewer.shown.at(-1).includes('/b/'), viewer.lightTurns.at(-1), viewer.lightTurn.toArray()], [true, left, left], 'the next prop: as it was left');
+    MESH.unmount();
+    assert.deepEqual([viewer.lightTurns.at(-1), viewer.lightTurn.toArray()], [null, asMade], 'the stage left: as made');
+    const turns = viewer.lightTurns.length;
+    await mountStage(EXPORT, 'rig', two());
+    move(100, 100, true);
+    move(180, 100, true);
+    assert.deepEqual([viewer.lightTurns.length, viewer.lightTurn.toArray()], [turns, asMade], 'Export: nothing turns its light');
+    EXPORT.unmount();
+    await mountStage(MESH, 'mesh', two());
+    assert.deepEqual(viewer.lightTurn.toArray(), left, 'back in 3D: as the artist left it');
+  } finally {
+    document.addEventListener = listen;
+    MESH.unmount();
+    EXPORT.unmount();
+    viewer.setLightTurn(null);
   }
 });
 
