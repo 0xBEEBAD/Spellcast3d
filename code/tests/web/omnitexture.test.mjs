@@ -757,6 +757,17 @@ test('Alt + click on a painted view or on a repaint shows what Qwen-Image was gi
     assert.ok(told[0].startsWith('Picture 1: the depth map') && told[0].endsWith('(Qwen-Image sees it at 1152 px)'));
     assert.equal(told[1], 'Picture 2, the example: the prop’s own picture of its front (Qwen-Image sees it at 512 px)');
     assert.ok(told[2].startsWith('Not a picture it sees: what the painting starts from, one step in'));
+    // The examples as the worker makes them now (each figure as large as its picture lets it): the files in the
+    // picture's own folder are named the same way, one other side or several.
+    record.ref_sides = [1152, 512, 512];
+    for (const [sides, said] of [[['back'], 'Picture 3, an example too: the prop’s own picture of its back'],
+      [['back', 'right'], 'Picture 3, more examples in one picture: the prop’s own pictures of its back, right']]) {
+      Object.assign(record, { examples: sides,
+        pictures: ['picture 1: 1-render.png', 'picture 2: 2-example.png', 'picture 3: 3-examples.png'] });
+      told = await captions();
+      assert.equal(told[1], 'Picture 2, the example: the prop’s own picture of its front (Qwen-Image sees it at 512 px)');
+      assert.equal(told[2], `${said} (Qwen-Image sees it at 512 px)`);
+    }
   } finally {
     globalThis.fetch = real;
   }

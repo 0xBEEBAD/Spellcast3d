@@ -239,10 +239,12 @@ async function showInputs(prop, shown) {
       + (shown.sheet ? ', every view in its place' : '') + (record.painted_where ? '' : ', earlier views over it')
       : !own && name === 'model.png' ? ': the model with the texture the 3D stage gave it'
         : !own && name === record.mask_image ? ', the mask: white is painted'
-          : own && n === 2 && record.example ? `, the example: the prop’s own picture of its ${record.example}`
+          : record.example && (own ? n === 2 : name === '2-example.png')
+            ? `, the example: the prop’s own picture of its ${record.example}`
             : own && record.examples?.[n - 3] ? `, an example too: the prop’s own picture of its ${record.examples[n - 3]}`
-              : !own && name === '3-examples.png' ? `, more examples in one picture: the prop’s own pictures of its ${
-                (record.examples || []).join(', ')}`
+              : !own && name === '3-examples.png' ? (record.examples?.length === 1
+                ? `, an example too: the prop’s own picture of its ${record.examples[0]}`
+                : `, more examples in one picture: the prop’s own pictures of its ${(record.examples || []).join(', ')}`)
             : `: the prop’s own picture${!own && record.pictures_size
               ? `, blurred (shrunk to ${record.pictures_size} px and enlarged back)` : ''}`);
   // How large Qwen-Image's own copy of a picture is, when the request said (request.json's ref_sides).

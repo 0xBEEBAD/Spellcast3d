@@ -1080,8 +1080,8 @@ def test_qwen_image_gets_the_depth_map_and_the_props_own_front_picture_not_the_t
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The stage's view: picture 1 the depth map (also the start), picture 2 the example - the prop's own picture
     of its front, for every view alike -, as picture 3 its pictures of its other sides (the back before the left
-    and the right; a job's "examples" shows fewer) - together in one picture the worker makes of them when there
-    are several, the one alone when there is one -, and no mask. The model with the texture
+    and the right; a job's "examples" shows fewer), and no mask. The worker makes both pictures, once for the job:
+    each figure cut out and as large as its picture lets it, the other sides together in one. The model with the texture
     the 3D stage gave it is no picture any more (shown that, Qwen-Image copies it); it is still kept, and is picture 2 for a prop without pictures and for a job that asks for it.
     request.json names the pictures in their order and the example's side."""
     asked: list[dict[str, Any]] = []
@@ -1089,25 +1089,27 @@ def test_qwen_image_gets_the_depth_map_and_the_props_own_front_picture_not_the_t
     patch, worker, _ = _paint(tmp_path / "stage", monkeypatch, FakeAlbedo(), asked=asked, own=own)
     assert [c["show"] for c in worker.calls if c["cmd"] == "view"] == ["depth", "depth"]
     assert not [c for c in worker.calls if c["cmd"] == "blur"]
-    assert [[Path(p).name for p in c["pictures"]] for c in worker.calls if c["cmd"] == "together"] \
-        == [["2_back.png", "1_left.png"]], "once for the job; never the one from above"
+    together = lambda worker: [[Path(p).name for p in c["pictures"]] for c in worker.calls if c["cmd"] == "together"]
+    assert together(worker) == [["0_front.png"], ["2_back.png", "1_left.png"]], \
+        "once for the job; never the one from above"
     for body in asked:
-        assert [Path(p).name for p in body["ref_images"]] == ["1-render.png", "0_front.png", "3-examples.png"]
-        assert Path(body["ref_images"][2]).parent == Path(body["ref_images"][0]).parent, "kept with its inputs"
+        assert [Path(p).name for p in body["ref_images"]] == ["1-render.png", "2-example.png", "3-examples.png"]
+        assert {Path(p).parent for p in body["ref_images"]} == {Path(body["ref_images"][0]).parent}, \
+            "kept with its inputs"
         assert Path(body["init_image"]).name == "1-render.png"
         assert "mask_image" not in body, "no mask: Qwen-Image paints the whole picture"
     folder = tmp_path / "stage" / "prop" / Path(patch["views"][0]).parent
     record = json.loads((folder / "request.json").read_text(encoding="utf-8"))
-    assert record["pictures"] == ["picture 1: 1-render.png", "picture 2: prop: mesh/views/0_front.png",
-                                  "picture 3: 3-examples.png"]
+    assert record["pictures"] == ["picture 1: 1-render.png", "picture 2: 2-example.png", "picture 3: 3-examples.png"]
     assert (record["shown"], record["example"], record["examples"], record["pictures_size"],
             record["painted_where"]) == ("depth", "front", ["back", "left"], None, "2-mask.png")
-    for case, params, given in (("one", {"examples": 1}, ["1-render.png", "0_front.png"]),
-                                ("two", {"examples": 2}, ["1-render.png", "0_front.png", "2_back.png"])):
+    for case, params, given, made in (
+            ("one", {"examples": 1}, ["1-render.png", "2-example.png"], [["0_front.png"]]),
+            ("two", {"examples": 2}, ["1-render.png", "2-example.png", "3-examples.png"], [["0_front.png"], ["2_back.png"]])):
         asked.clear()
         _patch, worker, _ = _paint(tmp_path / case, monkeypatch, FakeAlbedo(), asked=asked, own=own, params=params)
         assert [Path(p).name for p in asked[0]["ref_images"]] == given
-        assert not [c for c in worker.calls if c["cmd"] == "together"], "one more: its own picture"
+        assert together(worker) == made, "one more: as large as its picture lets it too"
     assert [omnitexture.examples_asked(p) for p in (None, {}, {"examples": 2}, {"examples": "3"}, {"examples": 9},
                                                     {"examples": 0}, {"examples": "x"})] == [4, 4, 2, 3, 4, 4, 4]
     own = own[:1]
@@ -1134,14 +1136,18 @@ def test_a_painting_job_shows_qwen_image_the_picture_the_artist_gave(tmp_path: P
         return {"settings": {"examples": {"front": given}}}
 
     asked: list[dict[str, Any]] = []
-    patch, _worker, _ = _paint(tmp_path / "own", monkeypatch, FakeAlbedo(), asked=asked, had=gave)
-    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", Path(given).name]
+    together = lambda worker: [[Path(p).name for p in c["pictures"]] for c in worker.calls if c["cmd"] == "together"]
+    patch, worker, _ = _paint(tmp_path / "own", monkeypatch, FakeAlbedo(), asked=asked, had=gave)
+    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", "2-example.png"]
+    assert together(worker) == [[Path(given).name]], "the picture given, as large as its picture lets it"
     folder = tmp_path / "own" / "prop" / Path(patch["views"][0]).parent
     record = json.loads((folder / "request.json").read_text(encoding="utf-8"))
-    assert (record["example"], record["pictures"][1]) == ("front", f"picture 2: prop: {given}")
+    assert (record["example"], record["pictures"][1]) == ("front", "picture 2: 2-example.png")
     asked.clear()
-    _paint(tmp_path / "swapped", monkeypatch, FakeAlbedo(), asked=asked, had=gave, own=("0_front.png", "2_back.png"))
-    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", Path(given).name, "2_back.png"]
+    _patch, worker, _ = _paint(tmp_path / "swapped", monkeypatch, FakeAlbedo(), asked=asked, had=gave,
+                               own=("0_front.png", "2_back.png"))
+    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", "2-example.png", "3-examples.png"]
+    assert together(worker) == [[Path(given).name], ["2_back.png"]]
 
 
 def test_a_job_from_the_models_own_texture_asks_qwen_image_nothing(tmp_path: Path,
@@ -1283,7 +1289,7 @@ def test_the_settings_test_may_send_the_props_own_pictures_as_they_are_or_blurre
                               params={"pictures": 256, "examples": 1}, own=own)
     blurs = [(c["side"], c["size"], [Path(p).name for p in c["pictures"]]) for c in worker.calls if c["cmd"] == "blur"]
     assert blurs == [(256, omnitexture.SIZE, list(own[1:]))] * 2
-    assert [Path(p).name for p in asked[1]["ref_images"]] == ["1-render.png", "0_front.png", "3-1_left.png",
+    assert [Path(p).name for p in asked[1]["ref_images"]] == ["1-render.png", "2-example.png", "3-1_left.png",
                                                               "4-2_back.png"]
     folder = tmp_path / "blurred" / "prop" / Path(patch["views"][1]).parent
     record = json.loads((folder / "request.json").read_text(encoding="utf-8"))
@@ -1294,7 +1300,8 @@ def test_the_settings_test_may_send_the_props_own_pictures_as_they_are_or_blurre
     patch, worker, _ = _paint(tmp_path / "full", monkeypatch, FakeAlbedo(), asked=asked,
                               params={"pictures": "full", "examples": 1}, own=own)
     assert not [c for c in worker.calls if c["cmd"] == "blur"]
-    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", *own], "the prop's own files, each once"
+    assert [Path(p).name for p in asked[0]["ref_images"]] == ["1-render.png", "2-example.png", *own[1:]], \
+        "the example, then the prop's other files as they are, each once"
     asked.clear()
     _paint(tmp_path / "model", monkeypatch, FakeAlbedo(), asked=asked, params={"pictures": "full", "example": "model"},
            own=own)

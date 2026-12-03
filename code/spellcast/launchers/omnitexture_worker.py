@@ -142,7 +142,8 @@ goes onto its texels at its weight, mixed over what the paint holds so that ever
 the order.
 
 Pictures painted apart differ in tone, and they meet on the model: every picture after the first goes on in the tone
-of those before it (Prop._agree; omnitexture_tone).
+of those before it (Prop._agree; omnitexture_tone) - per colour over the whole picture, then place by place on the
+model, where one picture is darker than the others on one part and lighter on another.
 
 Answers are {"ok": true, ...} or {"error": "<words for the artist>", "kind": "user" | "internal"}.
 
@@ -174,11 +175,13 @@ from omnitexture_model import RASTER_PARTS, open_base_colour, pixels, read_model
 from omnitexture_pixels import between, four_around, nearest
 from omnitexture_repaint import Look, Repaints
 from omnitexture_sheets import Sheet, lay_out
-from omnitexture_tone import (LAYER_GREY, keep_colour, laid_over, match_tone, on_clay, recolour, to_bytes,
-                               tone_table)
+from omnitexture_tone import (LAYER_GREY, keep_colour, laid_over, match_tone, on_clay, recolour, retone, to_bytes,
+                               tone_by_place, tone_table)
 from omnitexture_views import VIEWS, Camera, PageLens, Sight, faced, page_lens, see
 
 WEBP_QUALITY = 95
+TOGETHER_GAP = 0.05          # of the largest figure's longer side: the white left between two figures (together)
+TOGETHER_OUTLINE = 384       # px: how large the figures' outlines are compared at the most
 QUICK_PNG = 3                # zlib level of a PNG texture written quickly (a third of level 6's time, 6 % larger)
 SEAM = 0.008                 # of the texture's width: the texels a seam's blend is across (16 at 2048, 8 at 1024)
 DEPTH_TOLERANCE = 0.003      # of the model's diagonal: a texel this close behind the surface a pixel sees is seen
@@ -695,8 +698,9 @@ class Prop:
         they join `shown` for the pictures after it, once this one is painted). What this picture shows of each
         texel its cameras can paint (the camera facing it best) is set against what the earlier pictures show
         there, wherever both do: only surface both have painted, never a picture's empty black. tone_table reads
-        the change from those pairs, recolour makes it on the model's part of the picture. Not `agree`: the
-        picture stays as it is, and only says what it shows."""
+        the change from those pairs, recolour makes it on the model's part of the picture; what then still differs
+        from part to part of the model, tone_by_place reads and the picture takes too (_toned_by_place). Not
+        `agree`: the picture stays as it is, and only says what it shows."""
         side = sheet.side * scale
         best = np.full(len(self.texel), -1.0, np.float32)
         place = np.zeros(len(self.texel), np.int64)                 # the pixel of the picture a texel is read at
@@ -721,6 +725,10 @@ class Prop:
             image[near] = recolour(image[near], table)
             colours = image.reshape(-1, 3)[place[mine]]
             pairs = int(np.count_nonzero(both))
+            gains = tone_by_place(self.point[mine], colours, self.shown[mine], both)
+            if gains is not None:
+                image[near] = retone(image[near], _pictured(gains, place[mine], side, scale)[near])
+                colours = image.reshape(-1, 3)[place[mine]]
         return image, pairs, (mine[~both], colours[~both])
 
     # ---- a repaint of what the artist masked, through the page's camera (omnitexture_repaint) ---------------------
@@ -935,6 +943,19 @@ def _larger(mask: np.ndarray, scale: int) -> np.ndarray:
     return mask if scale == 1 else np.repeat(np.repeat(mask, scale, axis=0), scale, axis=1)
 
 
+def _pictured(gains: np.ndarray, place: np.ndarray, side: int, scale: int) -> np.ndarray:
+    """Texels' gains (n, 3) as a picture's (side x side x 3, float32): `place` is the pixel each texel is read at.
+    A pixel of the sheet has the mean of the gains of the texels read in it; one none is read in - a surface no
+    camera of the sheet paints, the black round the model - is filled from those around it, so a place read
+    between two pixels meets no step."""
+    own = side // scale                                   # the sheet's own side: a larger picture has its pixels' gains
+    pixel = (place // side // scale) * own + place % side // scale
+    read = np.bincount(pixel, minlength=own * own)
+    total = np.stack([np.bincount(pixel, gains[:, c], minlength=own * own) for c in range(3)], axis=1)
+    picture = (total / np.maximum(read, 1)[:, None]).astype(np.float32).reshape(own, own, 3)
+    return _larger(fill.push_pull(picture, (read > 0).reshape(own, own)), scale)
+
+
 def model_with(data: bytes, kind: str, texture: np.ndarray, pixels: np.ndarray, quick: bool = False) -> bytes:
     """The 3D model (`data`, a GLB whose base colour is `texture` as stored, in the format `kind`) with `pixels`
     (h x w x 3, bytes) as its base colour, in that format (WebP at WEBP_QUALITY, PNG) and with that texture's
@@ -1069,10 +1090,37 @@ def _load(request: dict[str, Any]) -> Prop:
                 _path(request, "kept_plan"))
 
 
-def together(pictures: list[Path], out: Path, side: int = 1024, gap: int = 16) -> str:
-    """The pictures beside each other in one square picture of `side` px, on white (how the engine shows what is
-    see-through): each cut to what it shows, all at one scale, in the rows and columns that leave them largest
-    (three tall figures stand in a row, three wide ones lie in a column), `gap` between them."""
+def _row_places(shapes: list[np.ndarray], gap: int) -> tuple[list[int], int]:
+    """Where the figures of a row stand, left to right, each as far left as leaves `gap` px between its outline and
+    the outlines before it - an arm may reach into the room over another's leg. shapes: each figure's outline
+    ((h, w) bool), all middled on one line -> their left edges, and the row's width."""
+    tall = max(shape.shape[0] for shape in shapes)
+    reach = np.full(tall, -np.inf)                       # per line of the row: where the figures placed so far end
+    lefts: list[int] = []
+    width = 0
+    for shape in shapes:
+        h, w = shape.shape
+        top = (tall - h) // 2
+        there = shape.any(axis=1)
+        first = np.where(there, shape.argmax(axis=1), np.inf)
+        last = np.where(there, w - shape[:, ::-1].argmax(axis=1), -np.inf)
+        # (what stands within `gap` lines above or below counts too: the gap holds aslant as well)
+        near = np.lib.stride_tricks.sliding_window_view(
+            np.pad(reach, gap, constant_values=-np.inf), 2 * gap + 1).max(axis=1)[top:top + h]
+        beside = float((near - first).max()) + gap
+        left = 0 if not lefts else max(lefts[-1], int(np.ceil(beside)) if np.isfinite(beside) else width + gap)
+        reach[top:top + h] = np.maximum(reach[top:top + h], left + last)
+        lefts.append(left)
+        width = max(width, left + w)
+    return lefts, width
+
+
+def together(pictures: list[Path], out: Path, side: int = 1024) -> str:
+    """The pictures in one square picture of `side` px, on white (how the engine shows what is see-through): each
+    cut to what it shows, all at one scale and as large as the picture lets them - Qwen-Image sees it small, and
+    what is white in it shows it nothing. In the rows that leave them largest (three tall figures stand in a row,
+    three wide ones lie in a column), the figures of a row moved together until TOGETHER_GAP lies between their
+    outlines (_row_places): apart still, or they read as one thing. One picture alone: its figure, that large."""
     from PIL import ImageOps
 
     cut = []
@@ -1080,19 +1128,33 @@ def together(pictures: list[Path], out: Path, side: int = 1024, gap: int = 16) -
         with Image.open(src) as opened:
             picture = ImageOps.exif_transpose(opened).convert("RGBA")
         cut.append(picture.crop(picture.getchannel("A").getbbox() or (0, 0, *picture.size)))
+    largest = max(max(picture.size) for picture in cut)
+    coarse = -(-largest // TOGETHER_OUTLINE)             # the outlines are compared this many times smaller
+    shapes = [np.asarray(picture.getchannel("A").reduce(coarse)) > 0 for picture in cut]
+    gap = max(1, round(TOGETHER_GAP * largest / coarse))
 
-    def laid(rows: int) -> tuple[float, int]:
+    def laid(rows: int) -> tuple[float, list[tuple[list[int], int, int]]]:
+        """The layout in `rows` rows -> the scale it lets the pictures have, and per row its figures' left edges,
+        its width and its height (in the outlines' pixels)."""
         cols = -(-len(cut) // rows)
-        return min(min((side / cols - gap) / p.width, (side / rows - gap) / p.height) for p in cut), cols
+        lines = [(*_row_places(row, gap), max(shape.shape[0] for shape in row))
+                 for row in (shapes[i:i + cols] for i in range(0, len(shapes), cols))]
+        across = max(width for _lefts, width, _tall in lines)
+        down = sum(tall for _lefts, _width, tall in lines) + gap * (len(lines) - 1)
+        return side / ((max(across, down) + gap) * coarse), lines      # (half the gap at each edge)
 
-    rows = max(range(1, len(cut) + 1), key=lambda r: laid(r)[0])
-    scale, cols = laid(rows)
+    scale, lines = max((laid(rows) for rows in range(1, len(cut) + 1)), key=lambda made: made[0])
+    unit = scale * coarse                                # the picture's pixels per pixel of an outline
     sheet = Image.new("RGB", (side, side), "white")
-    for i, picture in enumerate(cut):
-        small = picture.resize((max(1, round(picture.width * scale)), max(1, round(picture.height * scale))),
-                               Image.Resampling.LANCZOS)
-        middle = ((i % cols + 0.5) * side / cols, (i // cols + 0.5) * side / rows)
-        sheet.paste(small, (round(middle[0] - small.width / 2), round(middle[1] - small.height / 2)), small)
+    y = (side / unit - sum(tall for _lefts, _width, tall in lines) - gap * (len(lines) - 1)) / 2
+    todo = iter(zip(cut, shapes))
+    for lefts, width, tall in lines:
+        x = (side / unit - width) / 2
+        for left, (picture, shape) in zip(lefts, todo):
+            small = picture.resize((max(1, round(picture.width * scale)), max(1, round(picture.height * scale))),
+                                   Image.Resampling.LANCZOS)
+            sheet.paste(small, (round((x + left) * unit), round((y + (tall - shape.shape[0]) / 2) * unit)), small)
+        y += tall + gap
     out.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out, compress_level=3)
     return str(out)

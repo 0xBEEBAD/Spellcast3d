@@ -1320,6 +1320,95 @@ def test_a_later_picture_goes_on_in_the_earlier_ones_tone_whatever_its_backgroun
     assert seen["apart"][1] == 0 and (seen["apart"][0] == later).all(), "told to leave them: its own colour"
 
 
+def test_a_pictures_tone_is_then_read_place_by_place_on_the_model() -> None:
+    """tone_by_place: a picture in the earlier ones' tone overall, but a quarter darker than them on one part of
+    the model (the Ork's top view on his upper back) - its gains there bring it up to them, leave the rest as it
+    is, and change evenly from the one part to the other; a part it alone shows takes the change of the shared
+    surface next to it. Texel by texel the two pictures differ far more than that (each has its own detail), so
+    the dark part's texels are told by that part's own middle difference: set against the whole picture's, most
+    of them would count as another thing. Too little lit surface in common: None."""
+    rng = np.random.default_rng(5)
+    side = 240
+    x, y = (v.reshape(-1) for v in np.meshgrid(np.linspace(0, 1, side), np.linspace(0, 1, side)))
+    points = np.stack([x, y, np.zeros_like(x)], axis=1)
+    dark = x < 0.3
+    ours = np.clip(np.array((95, 140, 60)) * rng.uniform(0.75, 1.3, (len(x), 1)), 0, 255).astype(np.uint8)
+    theirs = np.clip(np.array((95, 140, 60)) * rng.uniform(0.75, 1.3, (len(x), 1)) * np.where(dark, 0.86, 1.0)[:, None],
+                     0, 255).astype(np.uint8)                    # (levels: 0.86 ** 2.2 = 0.72 of the light)
+    both = y < 0.8                                              # the strip above is the later picture's alone
+    gains = ot_tone.tone_by_place(points, theirs, ours, both)
+    assert gains.shape == (len(x), 3) and gains.dtype == np.float32
+
+    def off(part: np.ndarray, gains: np.ndarray) -> float:
+        """How far the later picture's light lies from the earlier ones' on a part (their sums: 0 the same)."""
+        light = lambda rgb: float((ot_tone._linear(rgb) @ ot_tone.LUMA).sum())
+        return light(ot_tone.retone(theirs[part], gains[part])) / light(ours[part]) - 1.0
+
+    inner_dark, inner_light = x < 0.2, x > 0.45
+    assert off(inner_dark & both, np.ones_like(gains)) < -0.25, "as it came: a quarter darker there"
+    assert abs(off(inner_dark & both, gains)) < 0.03 and abs(off(inner_light & both, gains)) < 0.03
+    alone = ~both & (y < 0.83)                                 # (right beside the surface both show)
+    assert abs(float(gains[alone & inner_dark].mean()) - float(gains[both & inner_dark].mean())) < 0.06, \
+        "its own part beside the dark one: that part's change"
+    assert abs(float(gains[alone & inner_light].mean()) - 1.0) < 0.04
+    far = ~both & (y > 0.97) & inner_dark                       # deeper into its own part: of more of the surroundings
+    assert 1.05 < float(gains[far].mean()) < float(gains[alone & inner_dark].mean()) - 0.05
+    across = gains.reshape(side, side, 3)[side * 2 // 5, :, 1]  # along a line from the dark part into the rest
+    assert np.abs(np.diff(across)).max() < 0.05, "no step: the change goes over evenly"
+    assert ot_tone.tone_by_place(points[:900], theirs[:900], ours[:900], both[:900]) is None, "too little in common"
+    # Where the two show other things - a lamp in the earlier ones, none in this one - the patch has few texels that
+    # differ as most of its do, and takes the change of the surface around it: the lamp is not laid into this one.
+    lamp = (np.abs(x - 0.7) < 0.04) & (np.abs(y - 0.4) < 0.04)
+    lit = ours.copy()
+    lit[lamp] = rng.integers(0, 256, (int(lamp.sum()), 3))
+    assert np.abs(ot_tone.tone_by_place(points, theirs, lit, both)[lamp] - 1.0).max() < 0.12
+
+
+def test_a_later_pictures_own_part_takes_the_tone_the_earlier_ones_have_next_to_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The box's front painted lighter above than below, then the front right view in one colour between the two:
+    one change for the whole picture cannot make it meet the front both above and below. Read place by place it
+    does, and the side face - the front right picture's alone - comes out lighter above than below beside the
+    front, as the front is there; the picture kept of what went on shows the same. Without that step the side is
+    one colour."""
+    monkeypatch.setattr(ot_tone, "AGREE_PAIRS", 500)                # (the box's faces are small: 128 px of texture)
+    above, below, between = (150, 160, 180), (110, 118, 132), (128, 137, 154)
+    seen = {}
+    for label in ("by place", "whole picture alone"):
+        if label != "by place":
+            monkeypatch.setattr(w, "tone_by_place", lambda *given: None)
+        work = tmp_path / label
+        work.mkdir()
+        prop = w.Prop(box(tmp_path / f"{label}.glb"), work, SIZE, 3)
+        try:
+            for k in (0, 1):
+                prop.view(k)
+                picture = np.empty((SIZE, SIZE, 3), np.uint8)
+                picture[:SIZE // 2], picture[SIZE // 2:] = above, below
+                Image.fromarray(picture).save(work / f"{k}.png")
+                prop.project(k, work / f"{k}.png")
+            prop.view(2)
+            prop.project(2, solid(work / "2.png", between), keep=work / "went-on.png")
+            # the side face's texels beside the front (its island's first columns: FACES' +X runs from +z), above
+            # and below the box's middle
+            u0, v0, u1, v1 = island(list(FACES).index("+X"))
+            cols = np.arange(int(u0 * RES) + 3, int((u0 + (u1 - u0) * 0.2) * RES))
+            top, mid, bottom = (int((1 - v) * RES) for v in (v1, (v0 + v1) / 2, v0))
+            part = lambda rows: prop.paint[(rows[:, None] * RES + cols[None, :]).reshape(-1)]
+            light = lambda colours: float((ot_tone._linear(colours) @ ot_tone.LUMA).mean())
+            went = np.asarray(Image.open(work / "went-on.png").convert("RGB"))
+            seen[label] = (light(part(np.arange(top + 6, mid - 6))) / light(part(np.arange(mid + 6, bottom - 6))),
+                           prop.matched[prop.sheet_of[2]],
+                           light(went[SIZE // 4:SIZE // 2 - 8]) / light(went[SIZE // 2 + 8:3 * SIZE // 4]))
+        finally:
+            prop.close()
+    by_place, alone = seen["by place"], seen["whole picture alone"]
+    assert by_place[1] > 500 and alone[1] == by_place[1]
+    assert abs(alone[0] - 1.0) < 0.01, "one change for the whole picture: the side in one colour"
+    assert by_place[0] > 1.4, f"lighter above than below, as the front beside it: {by_place[0]}"
+    assert by_place[2] > 1.2 and abs(alone[2] - 1.0) < 0.01, f"the picture kept shows what went on: {by_place[2]}"
+
+
 def test_what_no_camera_painted_takes_the_paintings_tone_in_the_finished_model(tmp_path: Path) -> None:
     """The box painted from the front and the back alone, bluer and darker than its grey: its other faces keep the
     model's own texture - retinted like the painted ones in the finished GLB, unless the finish is told not to."""
@@ -2421,7 +2510,8 @@ def test_a_picture_is_mirrored_without_a_model(tmp_path: Path) -> None:
 
 def test_the_props_other_pictures_stand_together_in_one_without_a_model(tmp_path: Path) -> None:
     """The examples after the front share one picture: each cut to what it shows, all at one scale, on white - tall
-    figures side by side in a row, wide ones one above the other -, none over another."""
+    figures side by side in a row, wide ones one above the other -, none over another, and as large as the picture
+    lets them: Qwen-Image sees it small, and its white shows it nothing."""
     def figure(name: str, width: int, height: int, colour: tuple[int, int, int]) -> Path:
         pixels = np.zeros((300, 300, 4), np.uint8)              # see-through around what it shows
         pixels[20:20 + height, 30:30 + width] = (*colour, 255)
@@ -2446,11 +2536,41 @@ def test_the_props_other_pictures_stand_together_in_one_without_a_model(tmp_path
         sizes = {(x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes}
         assert len(sizes) == 1, "all at one scale"
         (wide, high), = sizes
-        assert max(wide, high) > 900 and abs(wide / high - width / height) < 0.02, "as large as a third of it lets"
+        assert max(wide, high) > 950 and abs(wide / high - width / height) < 0.02, "as large as the picture lets"
         along = 0 if case == "tall" else 1                      # tall ones in a row, wide ones in a column
         starts = sorted(box[along] for box in boxes)
-        assert all(b - a >= (wide, high)[along] for a, b in zip(starts, starts[1:])), "none over another"
+        between = w.TOGETHER_GAP * max(wide, high)              # the white left between two of them
+        assert all(abs(b - a - (wide, high)[along] - between) < 6 for a, b in zip(starts, starts[1:])), "that far apart"
         assert tuple(sheet[2, 2]) == (255, 255, 255)
+
+
+def test_examples_are_moved_together_by_their_outlines_and_one_alone_fills_its_picture(tmp_path: Path) -> None:
+    """Two figures whose boxes would keep them far apart - one's arm high on its right, the other's low on its
+    left - stand as near as their outlines allow: the arm over the room the other leaves, TOGETHER_GAP of white
+    between them everywhere (also aslant), so they still read as two. One picture alone: its figure as large as
+    the picture lets it."""
+    def figure(name: str, arm_rows: slice, arm_cols: slice, body_cols: slice, colour: tuple[int, int, int]) -> Path:
+        pixels = np.zeros((400, 300, 4), np.uint8)
+        pixels[40:360, body_cols] = (*colour, 255)
+        pixels[arm_rows, arm_cols] = (*colour, 255)
+        Image.fromarray(pixels, "RGBA").save(tmp_path / name)
+        return tmp_path / name
+
+    red = figure("red.png", slice(40, 100), slice(40, 240), slice(40, 100), (255, 0, 0))       # its arm high, to the right
+    green = figure("green.png", slice(300, 360), slice(60, 260), slice(200, 260), (0, 255, 0))  # its arm low, to the left
+    sheet = np.asarray(Image.open(w.together([red, green], tmp_path / "two.png"))).astype(int)
+    reds, greens = (np.abs(sheet - colour).sum(2) < 60 for colour in ((255, 0, 0), (0, 255, 0)))
+    box = lambda mask: (np.nonzero(mask.any(axis=0))[0][[0, -1]], np.nonzero(mask.any(axis=1))[0][[0, -1]])
+    (red_x, red_y), (green_x, _green_y) = box(reds), box(greens)
+    tall = red_y[1] + 1 - red_y[0]
+    assert tall > 0.9 * 1024, "as tall as the picture lets them"
+    assert green_x[0] < red_x[1], "the one's arm reaches over the room the other leaves: their boxes overlap"
+    gap = w.TOGETHER_GAP * tall                             # (the figures are taller than wide)
+    assert not (ot_masks.grow(reds, int(gap) - 4) & greens).any(), "white between their outlines everywhere"
+    assert (ot_masks.grow(reds, int(gap) + 6) & greens).any(), "and no more of it than that"
+    alone = np.asarray(Image.open(w.together([red], tmp_path / "one.png"))).astype(int)
+    (x0, x1), (y0, y1) = box(np.abs(alone - (255, 0, 0)).sum(2) < 60)
+    assert y1 + 1 - y0 > 0.93 * 1024 and abs((x0 + x1) / 2 - 512) < 4 and tuple(alone[2, 2]) == (255, 255, 255)
 
 
 def test_the_settings_test_blurs_the_props_pictures_without_a_model(tmp_path: Path) -> None:
