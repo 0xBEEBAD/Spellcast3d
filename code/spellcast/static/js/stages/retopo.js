@@ -385,7 +385,7 @@ function buildProp(prop) {
   const pane = modelPane({
     tools: [sides], maps: false,
     // Where the prop stands in its saved files: the handles are a press away, on the view's left edge.
-    placing: { stage: 'retopo', get: () => getProp(id)?.placement || null, set: (placement) => savePlacement(id, placement) },
+    placing: { stage: 'retopo', id, get: () => getProp(id)?.placement || null, set: (placement) => savePlacement(id, placement) },
   });
   for (const button of sides.buttons) button.addEventListener('pointerenter', () => pane.maps.ringWireframe());
   const busy = busyLayer('retopo');

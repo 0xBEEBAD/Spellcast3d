@@ -19,9 +19,10 @@ const EXPORTED = '“Export all” in Projection saves every finished prop into 
   + 'folder, ready to drag into your game engine. Press it again after a change. Rigging (skeletons for '
   + 'characters) is coming later.';
 
-const PLACING = 'A model is made centred on its middle. Move or turn it with the handles on the left of the view, or '
-  + 'stand it on the floor with one press: the grid is the floor of the saved files, its centre their origin. Every '
-  + 'file saved from then on holds the model there (press “Export all” again for the ones saved before).';
+const PLACING = 'A model is made centred on its middle. Move or turn it with the handles on the left of the view (W, E), '
+  + 'or stand it on the floor with one press: the grid is the floor of the saved files, its centre their origin. '
+  + 'Ctrl+Z takes a change back. Every file saved from then on holds the model there (press “Export all” again for '
+  + 'the ones saved before).';
 
 /** Opens the project's exports folder in File Explorer (Export all saves into it without opening it). */
 const openExports = () => attempt(() => api('POST', '/api/open-folder', { which: 'exports', project: projectId() }));
@@ -58,7 +59,7 @@ function buildProp(prop) {
     groundLights: true,
     // Where the prop stands in its saved files, the Move handles up from the start: this is the page for it.
     placing: {
-      stage: 'rig', start: 'move', get: () => getProp(prop.id)?.placement || null,
+      stage: 'rig', id: prop.id, start: 'move', get: () => getProp(prop.id)?.placement || null,
       set: (placement) => savePlacement(prop.id, placement),
     },
   });

@@ -178,7 +178,7 @@ export function createPropList(handlers) {
     const sizes = h('div', {
       class: 'tile-sizes', hidden: true,
       onclick: (e) => e.stopPropagation(), ondblclick: (e) => e.stopPropagation(),
-      onmouseenter: () => { hideTip(pic); hidePeek(); },
+      onmouseenter: offTile, onmouseleave: (e) => backOnTile(e),
     }, sizesUnit);
     const typed = () => {
       for (const input of t.numbers) input.value = boxText(input.value, t.sizesOffer);
@@ -199,17 +199,27 @@ export function createPropList(handlers) {
     const choice = h('div', {
       class: 'tile-choice', role: 'radiogroup', hidden: true,
       onclick: (e) => e.stopPropagation(), ondblclick: (e) => e.stopPropagation(),
-      onmouseenter: () => { hideTip(pic); hidePeek(); },
+      onmouseenter: offTile, onmouseleave: (e) => backOnTile(e),
     });
+    // The pointer on the tile: its tooltip and a deck's views. (A failed prop's words are no tooltip: they show also
+    // for a viewer who turned tooltips off.) On the view's controls over its picture neither shows, and they come
+    // back as the pointer goes from those onto the picture - the way into a tile from below.
+    const onTile = () => { showTip(pic, t.tip, 'right', t.badgeKind === 'error' ? 'problem' : ''); peekNow(t); };
+    function offTile() {
+      hideTip(pic);
+      hidePeek();
+    }
+    function backOnTile(e) {
+      if (tileEl.contains(e.relatedTarget)) onTile();
+    }
     const tileEl = h('div', {
       class: 'tile', role: 'listitem', tabindex: -1, 'data-id': prop.id,
       onclick: () => { hidePeek(); pick(t.id); },
       onkeydown: (e) => {
         if ((e.key === 'Enter' || e.key === ' ') && e.target === tileEl) { e.preventDefault(); pick(t.id); }
       },
-      // (A failed prop's words are no tooltip: they show also for a viewer who turned tooltips off.)
-      onmouseenter: () => { showTip(pic, t.tip, 'right', t.badgeKind === 'error' ? 'problem' : ''); peekNow(t); },
-      onmouseleave: () => { hideTip(pic); hidePeek(); },
+      onmouseenter: onTile,
+      onmouseleave: offTile,
       // Reached with the keyboard (not by a click, which says where the pointer is anyway).
       onfocus: () => { if (tileEl.matches(':focus-visible')) peekNow(t); },
       onblur: () => hidePeek(),

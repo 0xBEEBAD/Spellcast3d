@@ -63,6 +63,10 @@ export const viewer = {
     this.placed = { move: [0, 0, 0], turn: [0, 0, 0, 1] };
     return this.placed;
   },
+  placeAt(placement) {
+    this.placed = placement || { move: [0, 0, 0], turn: [0, 0, 0, 1] };
+    return this.placed;
+  },
   /** The viewer lets go of the model of `url`, its painting with it (as its cache does): shown again, it is loaded anew. */
   forget(url) {
     models.get(url)?.pivot.userData.paint?.dispose();

@@ -1272,6 +1272,40 @@ test('a stage may put buttons on each tile to pick one of: a click on another go
   assert.equal(row(1).hidden, true, 'a stage without them');
 });
 
+test('a deck\'s views show beside it however the pointer comes onto the tile: also from below, over the buttons or the number boxes', () => {
+  const deck = {
+    ...prop(1), images: { chosen: 'images/0001.png', candidates: ['images/0001.png', 'images/0002.png'],
+      views: [{ view: 'front', src: 'images/0001.png', rect: null }, { view: 'back', src: 'images/0002.png', rect: null }] },
+  };
+  reset({ props: [deck, prop(2)] });
+  const list = createPropList({ select() {}, choose() {}, sizes() {} });
+  document.body.append(list.el);
+  const shown = () => document.body.byClass('tile-views').length;
+  const offers = {
+    choice: { ...MESH, tileChoice: () => ({ options: [{ value: 'skip', label: 'Skip', title: '' }], value: 'skip', title: 'Pick' }) },
+    sizes: { ...MESH, tileSizes: () => ({ values: [2], count: 1, min: 0.1, max: 99, decimals: 2, unit: 'k', title: 'Sizes' }) },
+  };
+  for (const [name, stage] of Object.entries(offers)) {
+    list.render(ctxOf(), stage, null);
+    const tile = list.tile('p_1');
+    const [over] = tile.byClass(name === 'choice' ? 'tile-choice' : 'tile-sizes');
+    const [pic] = tile.byClass('tile-pic');
+    tile.fire('mouseenter');                 // (from below: the tile and its controls at once)
+    over.fire('mouseenter');
+    assert.equal(shown(), 0, `${name}: none over the controls`);
+    over.fire('mouseleave', { relatedTarget: pic });
+    assert.equal(shown(), 1, `${name}: the views as the pointer goes up onto the picture`);
+    // Out of the tile, down, over the controls: gone, whichever of the two hears it first.
+    for (const order of [[over, tile], [tile, over]]) {
+      tile.fire('mouseenter');
+      over.fire('mouseenter');
+      for (const el of order) el.fire('mouseleave', { relatedTarget: document.body });
+      assert.equal(shown(), 0, `${name}: gone with the pointer`);
+    }
+  }
+  list.el.remove();
+});
+
 test('a skipped stage is passed over: the stage after, the stage before, what holds the props back, and the call to action', async () => {
   const { callToAction, heldOnTheWay, nextStage, prevStage, skippedStages, SKIPPABLE } = await load('shell/stages.js');
   assert.deepEqual(SKIPPABLE, ['refine', 'omnitexture', 'retopo', 'projection'], 'never the first two stages, nor the last');

@@ -117,14 +117,25 @@ globalThis.window = globalThis;
 globalThis.addEventListener ??= () => {};
 globalThis.removeEventListener ??= () => {};
 globalThis.location = { href: 'http://127.0.0.1:7770/', origin: 'http://127.0.0.1:7770', hostname: '127.0.0.1' };
+// The page's key listeners, so that a test can press a key (press).
+const pageKeys = new Set();
 globalThis.document = {
-  addEventListener: () => {}, removeEventListener: () => {},
+  addEventListener: (type, fn) => { if (type === 'keydown') pageKeys.add(fn); },
+  removeEventListener: (type, fn) => { if (type === 'keydown') pageKeys.delete(fn); },
   hidden: false, activeElement: null, documentElement: { dataset: {} }, body: new FakeEl('body'),
   querySelector: () => null,
   getElementById: () => new FakeEl('div'),
   createElement: (tag) => (tag === 'template' ? new FakeTemplate(tag) : new FakeEl(tag)),
   createElementNS: (ns, tag) => new FakeEl(tag),
 };
+/** A key pressed on the page -> whether a listener took it (prevented its default). */
+function press(key, mods = {}) {
+  let taken = false;
+  const event = { key, type: 'keydown', repeat: false, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods,
+    preventDefault() { taken = true; }, stopImmediatePropagation() {}, stopPropagation() {} };
+  for (const fn of [...pageKeys]) fn(event);
+  return taken;
+}
 // The page's polls and toasts wait a second or more: here they never come.
 const realTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => (ms >= 1000 ? 0 : realTimeout(fn, ms, ...rest));
@@ -721,6 +732,7 @@ test('the Export page shows the finished model where it stands in its saved file
   const a = made(prop('a', 'triflow', { placement: placed, projection: { glb: 'projection/bake_001/projection.glb' } }),
     'triflow', { 2: 2000 }, { picked: 2 });
   RETOPO.unmount();
+  const listening = pageKeys.size;
   reset([a], { tools: tools(), install: { components: {} } });
   const host = new FakeEl('div');
   const ctx = { selectedId: 'a', stageId: 'rig', project: store.project, select() {}, goto() {}, moving: false, settled: Promise.resolve() };
@@ -730,6 +742,40 @@ test('the Export page shows the finished model where it stands in its saved file
     assert.match(viewer.shown.at(-1), /projection\.glb/);
     assert.deepEqual([viewer.placements.at(-1), viewer.gizmo], [placed, 'move']);
     assert.match(host.byClass('sv-place-hint')[0].textContent, /the grid is the floor of the saved files/);
+    // W and E take up the handles; Ctrl+Z takes a placement back, Ctrl+Y brings it back, each saved.
+    const saved = () => hub.bodies.filter((body, i) => hub.calls[i] === 'PATCH /api/projects/Props/props/a').at(-1);
+    assert.equal(press('e'), true);
+    assert.equal(viewer.gizmo, 'turn');
+    assert.equal(press('W'), true);
+    assert.equal(viewer.gizmo, 'move');
+    assert.deepEqual([press('w', { ctrlKey: true }), press('z')], [false, false], 'Ctrl+W and others are the browser\'s');
+    assert.equal(press('z', { ctrlKey: true }), false, 'nothing placed here yet');
+    const moved = { move: [0.2, 0.47, 0], turn: [0, 0, 0, 1] };
+    const turned = { move: [0.2, 0.47, 0], turn: [0, 0.7071068, 0, 0.7071068] };
+    viewer.drag(moved);
+    viewer.drag(turned);
+    await settle();
+    assert.equal(press('z', { ctrlKey: true }), true);
+    await settle();
+    assert.deepEqual([viewer.placed, store.project.props[0].placement, saved()], [moved, moved, { placement: moved }]);
+    press('z', { ctrlKey: true });
+    await settle();
+    assert.deepEqual([viewer.placed, saved()], [placed, { placement: placed }], 'back where it stood when the page opened');
+    assert.equal(press('z', { ctrlKey: true }), false, 'nothing older');
+    assert.equal(press('y', { ctrlKey: true }), true);
+    await settle();
+    assert.deepEqual([viewer.placed, saved()], [moved, { placement: moved }]);
+    // Back as it was made is a change of its own; a new change drops what was taken back.
+    host.byClass('sv-place')[0].all((e) => e.getAttribute?.('aria-label') === 'Back as it was made')[0].click();
+    await settle();
+    assert.equal(press('y', { ctrlKey: true }), false);
+    press('z', { ctrlKey: true });
+    await settle();
+    assert.deepEqual(store.project.props[0].placement, moved);
+    // Placed elsewhere meanwhile (the other page): this page's history no longer fits it and is let go.
+    store.project.props[0].placement = turned;
+    assert.equal(press('z', { ctrlKey: true }), false);
+    assert.equal(store.project.props[0].placement, turned);
     // Another page's model is shown as it was made, without handles.
     EXPORT.unmount();
     await mount([prop('b', 'triflow', { placement: placed })]);
@@ -737,6 +783,9 @@ test('the Export page shows the finished model where it stands in its saved file
   } finally {
     EXPORT.unmount();
   }
+  RETOPO.unmount();
+  assert.equal(press('w'), false, 'no page with the bar: the keys are nobody\'s');
+  assert.equal(pageKeys.size, listening, 'and the bar no longer listens');
 });
 
 // ---- the viewport while a stage works, and from prop to prop --------------------------------------------------------

@@ -490,11 +490,12 @@ pre.log {
 .tile-sizes-unit { margin-left: 2px; font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
 /* A stage's buttons to pick one of (view.tileChoice: 3D-Refine's Skip | 1024 | 1536, Omni-Texture's Skip | Include): a
    solid bar along the bottom of a one-picture tile's picture, edge to edge (the tile's padding), as wide on a deck's
-   tile; dark and grey like the panels' switches (.seg), the one picked a lighter grey. */
+   tile; dark and grey like the panels' switches (.seg), the one picked a lighter grey, and outlined so the bar stands
+   out from any picture. */
 .tile-choice {
   position: absolute; left: 4px; right: 4px; bottom: 4px; z-index: 2;
   display: flex; gap: 2px; padding: 3px; border-radius: 0 0 12px 12px;
-  background: var(--field); box-shadow: 0 -1px 0 var(--line-2); cursor: default;
+  background: var(--field); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); cursor: default;
 }
 .tile-choice[hidden] { display: none; }
 .tile-choice-btn {
