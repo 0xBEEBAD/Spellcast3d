@@ -878,6 +878,12 @@ def test_api_save_every_prop(hub: Any, tmp_path: Path, monkeypatch: pytest.Monke
                                                                        ["fbx", "obj"], "Lamp_high")]
     client.post("/api/projects/Demo/export-all")
     assert len(converter.calls) == 2                            # the conversions are kept
+    # The Export page saves them one by one: the props named alone; a prop with nothing to save says so.
+    one = client.post("/api/projects/Demo/export-all", json={"props": [ids[2]]}).json()
+    assert (one["files"], one["props"]) == (["Crate\\Crate_retopo.obj"], 1)
+    alone = client.post("/api/projects/Demo/export-all", json={"props": [ids[4]]})
+    assert alone.status_code == 404 and "nothing to save yet" in alone.json()["detail"]
+    assert client.post("/api/projects/Demo/export-all", json={"props": "all"}).status_code == 400
 
     # A bake whose files are gone falls back to the retopo; a conversion that fails leaves the rest saved.
     baked_glb.unlink()

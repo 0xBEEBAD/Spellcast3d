@@ -49,8 +49,12 @@
 .sv-mv-body > .progress { width: 100%; }
 .sv-mv-body > .btn .icon { color: var(--accent-2); }
 
-/* Export (.sv-rig): the note under the prop's name. */
-.sv-rig .sv-side-scroll > .sv-empty { padding: 12px 0; }
+/* The Export page (.sv-exporting): how far the saving is, or what came of it, under the prop's name. */
+.ex-box { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.ex-title { font-size: 14px; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
+.ex-box > .progress { width: 100%; }
+.ex-problems { margin: 0; padding-left: 18px; color: var(--warn); font-size: 12.5px; line-height: 1.45; }
+.ex-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ---- painting a model in the viewport: Projection's bake, Omni-Texture's result (js/stages/paintbar.js, paint3d.js) */
 

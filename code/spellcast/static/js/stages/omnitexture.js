@@ -28,7 +28,7 @@ import { icon } from '../icons.js';
 import { ACTIVE_JOB, boxesOf, getProp, jobFor, projectId, store } from '../store.js';
 import { queueSettings, replaceProp, startJob } from '../actions.js';
 import { field, segmented, spinner } from '../controls.js';
-import { attempt, confirmDialog, modal, toast, toastError } from '../ui.js';
+import { attempt, confirmDialog, modal, toastError } from '../ui.js';
 import {
   INPUTS_KEY, afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn,
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,

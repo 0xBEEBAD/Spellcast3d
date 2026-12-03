@@ -96,9 +96,10 @@ export function modelPane({
      * Shows the GLB / OBJ at `url` (see viewer3d.js show()); view: the map view to pick (the one the
      * artist picked last, where the stage keeps it), else DEFAULT_VIEW, else the lit render; after: a
      * promise to wait for first (the stages swiping: stages/common.js afterMove), with the picture
-     * `snapshot` meanwhile. Resolves true once shown, false when superseded; a failure shows a message.
+     * `snapshot` meanwhile; placement: where the model stands in its saved files, shown without handles (a pane with
+     * `placing` reads the prop's own). Resolves true once shown, false when superseded; a failure shows a message.
      */
-    async show(url, kind, { extraMaps, keepView = false, view = DEFAULT_VIEW, after = null, snapshot = null } = {}) {
+    async show(url, kind, { extraMaps, keepView = false, view = DEFAULT_VIEW, after = null, snapshot = null, placement = null } = {}) {
       const mine = ++token;
       shown = false;
       msg.hidden = true;
@@ -122,7 +123,7 @@ export function modelPane({
         viewer.attach(host, stage);
         viewer.setGroundLights(groundLights);
         const ok = await viewer.show(url, kind, {
-          onProgress: (f) => bar.set(f), extraMaps, keepView, placement: placing ? placing.get() : null,
+          onProgress: (f) => bar.set(f), extraMaps, keepView, placement: placing ? placing.get() : placement,
         });
         if (!ok || destroyed || mine !== token) return false;
         showStill(null);

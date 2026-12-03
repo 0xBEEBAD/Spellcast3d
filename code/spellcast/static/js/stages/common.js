@@ -17,7 +17,7 @@ import { cancelJob, startJob, updateUi } from '../actions.js';
 import { attempt } from '../ui.js';
 import { progressBar, segmented, spinner } from '../controls.js';
 import { FASTER, fasterOn } from './faster.js';
-import { carryPlan, planCount, planSummary, reaches, rowPlan } from './rules.js';
+import { carryPlan, finishedStage, planCount, planSummary, reaches, rowPlan } from './rules.js';
 
 // A view that replaced another one fades in (the shell's motion, quicker with reduced motion).
 export { fadeIn } from '../shell/anim.js';
@@ -33,6 +33,14 @@ export const boxFile = (box, rel, stage) => fileUrl(projectId(), box.id, rel, bu
 export function thumbUrl(box, stage) {
   const t = thumbOf(box, stage);
   return t ? fileUrl(projectId(), box.id, t.path, t.v) : null;
+}
+
+/** The prop's finished model (rules.finishedStage) as a model pane shows it: {url, kind, snapshot}, or null. */
+export function finishedModel(box) {
+  const stage = finishedStage(box);
+  if (!stage) return null;
+  const obj = stage === 'retopo';
+  return { url: boxFile(box, obj ? box.retopo.obj : box[stage].glb, stage), kind: obj ? 'obj' : 'glb', snapshot: thumbUrl(box, stage) };
 }
 
 export const findBox = (id) => (id ? boxesOf().find((b) => b.id === id) || null : null);

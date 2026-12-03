@@ -1063,6 +1063,8 @@ MAX_IMAGE_UPLOADS = 16          # pictures in one upload (each read into memory)
 DEFAULT_UI: dict[str, Any] = {"stage": "images"}
 _OLD_UI_KEYS = ("unlocked_row", "active_row", "positions")
 _OLD_UI_ROWS: tuple[str, ...] = ("images", "mesh", "retopo", "projection", "rig")
+# A page renamed: a project saved on it opens on the page it became (the Move / Rotate page was "rig").
+_RENAMED_STAGES = {"rig": "pivots"}
 
 PROP_ID_RE = re.compile(r"^p_[0-9a-f]{6}$")
 # A deleted prop's folder in its project's deleted/ (delete_prop): <prop id>_<time>, and in it the prop's entry and
@@ -1372,11 +1374,11 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
     data.setdefault("updated", data["created"])
     ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
     stage = ui.get("stage")
-    if stage not in paths.PAGE_STAGES:
+    if stage not in (*paths.PAGE_STAGES, *_RENAMED_STAGES):     # (a hand-edited file may hold anything)
         row = ui.get("active_row")
         old = isinstance(row, int) and not isinstance(row, bool) and 0 <= row < len(_OLD_UI_ROWS)
         stage = _OLD_UI_ROWS[row] if old else DEFAULT_UI["stage"]
-    data["ui"] = {**{k: v for k, v in ui.items() if k not in _OLD_UI_KEYS}, "stage": stage}
+    data["ui"] = {**{k: v for k, v in ui.items() if k not in _OLD_UI_KEYS}, "stage": _RENAMED_STAGES.get(stage, stage)}
     props = data.get("props") if isinstance(data.get("props"), list) else []
     data["props"] = [p for p in props if isinstance(p, dict) and PROP_ID_RE.match(str(p.get("id", "")))]
     old_uv_default = data.get(_UV_DEFAULT_KEY) != UV_LENIENCY

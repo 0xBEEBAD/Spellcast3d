@@ -1019,12 +1019,15 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         return saved.answer(opened)
 
     @app.post("/api/projects/{project}/export-all")
-    async def export_all(project: str, request: Request) -> dict[str, Any]:
+    async def export_all(project: str, body: dict[str, Any] | None = Body(None)) -> dict[str, Any]:
         """Every prop's best result (the bake, else the retopo, else the 3D model) into the project's export
-        folder, each prop in its own folder there -> {"folder", "folder_path", "files", "props", "opened": false,
-        "warnings"}. The folder is not opened: the artist goes on to the Export stage to place the props, and its
-        panel has the button that opens it."""
-        saved = await saving(project, lambda: hub.exporter.save_all(project))
+        folder, each prop in its own folder there - or {"props": [prop ids]} those alone (the Export page saves them
+        one by one, to say how far it is) -> {"folder", "folder_path", "files", "props", "opened": false,
+        "warnings"}. The folder is not opened: the Export page has the button that opens it."""
+        only = (body or {}).get("props")
+        if only is not None and not (isinstance(only, list) and all(isinstance(i, str) for i in only)):
+            raise ProjectError("Name the props to save by their ids.")
+        saved = await saving(project, lambda: hub.exporter.save_all(project, only))
         return {**saved.answer(False), "props": saved.props, "warnings": saved.warnings}
 
     @app.post("/api/pick-folder")

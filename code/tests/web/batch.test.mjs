@@ -1163,12 +1163,13 @@ test('the header shows where the artist is among the stages, and a stage clicked
   const host = new FakeEl('header');
   mountHeader(host);
   const steps = () => host.byClass('st-step');
-  assert.deepEqual(steps().map((s) => s.byClass('st-name')[0].textContent), ['Images', '3D', '3D-Refine', 'Omni-Texture', 'Retopo', 'Projection', 'Export']);
-  assert.deepEqual(steps().map((s) => s.byClass('st-n')[0].textContent), ['1', '2', '3', '4', '5', '6', '7']);
+  assert.deepEqual(steps().map((s) => s.byClass('st-name')[0].textContent),
+    ['Images', '3D', '3D-Refine', 'Omni-Texture', 'Retopo', 'Projection', 'All Pivots', 'Export']);
+  assert.deepEqual(steps().map((s) => s.byClass('st-n')[0].textContent), ['1', '2', '3', '4', '5', '6', '7', '8']);
   const marks = () => steps().map((s) => (s.classList.contains('on') ? 'on' : s.classList.contains('past') ? 'past' : '')).join(',');
-  assert.equal(marks(), 'past,past,past,on,,,');
-  assert.deepEqual(steps().map((s) => s.getAttribute('aria-current')), [null, null, null, 'step', null, null, null]);
-  assert.deepEqual(host.byClass('st-link').map((l) => l.classList.contains('past')), [true, true, true, false, false, false], 'the line is lit as far as the artist is');
+  assert.equal(marks(), 'past,past,past,on,,,,');
+  assert.deepEqual(steps().map((s) => s.getAttribute('aria-current')), [null, null, null, 'step', null, null, null, null]);
+  assert.deepEqual(host.byClass('st-link').map((l) => l.classList.contains('past')), [true, true, true, false, false, false, false], 'the line is lit as far as the artist is');
   assert.equal(host.byClass('tagline').length, 0);
   // A click asks; the shell moves the page and says where it is.
   const asked = [];
@@ -1176,13 +1177,13 @@ test('the header shows where the artist is among the stages, and a stage clicked
   steps()[5].click();
   steps()[0].click();
   assert.deepEqual(asked, ['projection', 'images']);
-  assert.equal(marks(), 'past,past,past,on,,,', 'not there until the shell says so');
+  assert.equal(marks(), 'past,past,past,on,,,,', 'not there until the shell says so');
   store.project.ui.stage = 'images';
   emit('stage', 'images');
-  assert.equal(marks(), 'on,,,,,,');
+  assert.equal(marks(), 'on,,,,,,,');
   store.project.ui.stage = STAGES.at(-1);
   emit('stage', STAGES.at(-1));
-  assert.equal(marks(), 'past,past,past,past,past,past,on');
+  assert.equal(marks(), 'past,past,past,past,past,past,past,on');
   // No project open: no stages.
   const open = store.project;
   store.project = null;
@@ -1202,10 +1203,10 @@ test('a stage clicked in the header: back to any, on to a later one as far as no
   assert.equal(heldOnTheWay('images', 'retopo', gateOf), null, 'up to the stage that holds them');
   assert.deepEqual(asked, ['images', 'mesh', 'refine', 'omnitexture'], 'only the stages left behind are asked');
   assert.deepEqual(heldOnTheWay('images', 'projection', gateOf), { stage: 'retopo', hint: 'Every prop needs a picked clean mesh first.' });
-  assert.deepEqual(heldOnTheWay('retopo', 'rig', gateOf), { stage: 'retopo', hint: 'Every prop needs a picked clean mesh first.' });
-  assert.equal(heldOnTheWay('projection', 'rig', gateOf), null, 'a stage with work to do holds nothing back');
+  assert.deepEqual(heldOnTheWay('retopo', 'export', gateOf), { stage: 'retopo', hint: 'Every prop needs a picked clean mesh first.' });
+  assert.equal(heldOnTheWay('projection', 'export', gateOf), null, 'a stage with work to do holds nothing back');
   asked.length = 0;
-  assert.equal(heldOnTheWay('rig', 'images', gateOf), null);
+  assert.equal(heldOnTheWay('export', 'images', gateOf), null);
   assert.equal(heldOnTheWay('retopo', 'retopo', gateOf), null);
   assert.deepEqual(asked, [], 'the way back is always free');
 });
@@ -1308,15 +1309,17 @@ test('a deck\'s views show beside it however the pointer comes onto the tile: al
 
 test('a skipped stage is passed over: the stage after, the stage before, what holds the props back, and the call to action', async () => {
   const { callToAction, heldOnTheWay, nextStage, prevStage, skippedStages, SKIPPABLE } = await load('shell/stages.js');
-  assert.deepEqual(SKIPPABLE, ['refine', 'omnitexture', 'retopo', 'projection'], 'never the first two stages, nor the last');
-  const way = (skip) => ['images', 'mesh', 'omnitexture', 'retopo', 'projection', 'rig'].map((s) => `${prevStage(s, skip) || '-'}<${s}>${nextStage(s, skip) || '-'}`);
+  assert.deepEqual(SKIPPABLE, ['refine', 'omnitexture', 'retopo', 'projection', 'pivots'], 'never the first two stages, nor the last');
+  const way = (skip) => ['images', 'mesh', 'omnitexture', 'retopo', 'projection', 'pivots', 'export'].map((s) => `${prevStage(s, skip) || '-'}<${s}>${nextStage(s, skip) || '-'}`);
   assert.deepEqual(way(['refine']), ['-<images>mesh', 'images<mesh>omnitexture', 'mesh<omnitexture>retopo', 'omnitexture<retopo>projection',
-    'retopo<projection>rig', 'projection<rig>-']);
+    'retopo<projection>pivots', 'projection<pivots>export', 'pivots<export>-']);
+  assert.deepEqual(way(['refine', 'pivots']).slice(4), ['retopo<projection>export', 'projection<pivots>export', 'projection<export>-'],
+    'All Pivots skipped: Projection leads to Export');
   assert.deepEqual([nextStage('mesh', []), prevStage('omnitexture', []), prevStage('refine', []), nextStage('refine', [])],
     ['refine', 'refine', 'mesh', 'omnitexture'], '3D-Refine taken in: between 3D and Omni-Texture');
-  assert.deepEqual(way(['refine', 'omnitexture', 'retopo', 'projection']), ['-<images>mesh', 'images<mesh>rig', 'mesh<omnitexture>rig',
-    'mesh<retopo>rig', 'mesh<projection>rig', 'mesh<rig>-'], 'from a skipped stage too, should the artist have gone there');
-  assert.deepEqual(way(['refine', 'retopo']).slice(2, 5), ['mesh<omnitexture>projection', 'omnitexture<retopo>projection', 'omnitexture<projection>rig']);
+  assert.deepEqual(way(['refine', 'omnitexture', 'retopo', 'projection']), ['-<images>mesh', 'images<mesh>pivots', 'mesh<omnitexture>pivots',
+    'mesh<retopo>pivots', 'mesh<projection>pivots', 'mesh<pivots>export', 'pivots<export>-'], 'from a skipped stage too, should the artist have gone there');
+  assert.deepEqual(way(['refine', 'retopo']).slice(2, 5), ['mesh<omnitexture>projection', 'omnitexture<retopo>projection', 'omnitexture<projection>pivots']);
   // The setting is read as the stages that may be skipped, whatever else a file holds.
   store.settings = { skip_stages: ['projection', 'images', 'omnitexture', 'nonsense'] };
   assert.deepEqual(skippedStages(), ['omnitexture', 'projection']);
@@ -1326,8 +1329,8 @@ test('a skipped stage is passed over: the stage after, the stage before, what ho
   // A skipped stage holds nothing back.
   const held = { enabled: false, blocked: true, hint: 'Pick them first.' };
   const gateOf = (stage) => (stage === 'retopo' ? held : { enabled: true });
-  assert.deepEqual(heldOnTheWay('mesh', 'rig', gateOf, []), { stage: 'retopo', hint: 'Pick them first.' });
-  assert.equal(heldOnTheWay('mesh', 'rig', gateOf, ['retopo']), null);
+  assert.deepEqual(heldOnTheWay('mesh', 'export', gateOf, []), { stage: 'retopo', hint: 'Pick them first.' });
+  assert.equal(heldOnTheWay('mesh', 'export', gateOf, ['retopo']), null);
   const R = ['refine'];       // (the views below are those of the stages without 3D-Refine)
   // The call to action is the entered stage's: its words, its explanation, its work; the stage left says whether
   // its props may go, and the entered one whether it takes them.
@@ -1338,7 +1341,8 @@ test('a skipped stage is passed over: the stage after, the stage before, what ho
     retopo: { enter: { label: 'Retopo', hover: () => 'Clean meshes.', gate: () => ({ enabled: false, hint: 'Models first.' }), run: () => ran.push('retopo') },
       ctaEnabled: () => held },
     projection: { enter: { label: 'Project textures', hover: 'Bake.' }, ctaEnabled: () => ({ enabled: true }) },
-    rig: { enter: { label: 'Export all', hover: 'Save.', gate: () => ({ enabled: true }) } },
+    pivots: { enter: { label: 'All Pivots', hover: 'Place.' }, ctaEnabled: () => ({ enabled: true }) },
+    export: { enter: { label: 'Export all', hover: 'Save.', gate: () => ({ enabled: true }) } },
   };
   const asked = [];
   const call = (stage, skip) => callToAction(views, stage, (s) => { asked.push(s); return {}; }, skip);
@@ -1347,22 +1351,24 @@ test('a skipped stage is passed over: the stage after, the stage before, what ho
   assert.deepEqual(asked, ['mesh', 'omnitexture', 'retopo', 'retopo'], 'each view is asked with its own context');
   assert.deepEqual(call('retopo', R), { next: 'projection', label: 'Project textures', hover: 'Pick them first.', gate: held },
     'held back: the hover says why, whatever the next stage would explain');
-  assert.deepEqual(call('mesh', [...R, 'omnitexture', 'retopo', 'projection']), { next: 'rig', label: 'Export all', hover: 'Save.', gate: { enabled: true } });
+  assert.deepEqual(call('mesh', [...R, 'omnitexture', 'retopo', 'projection']), { next: 'pivots', label: 'All Pivots', hover: 'Place.', gate: { enabled: true } });
+  assert.deepEqual(call('mesh', [...R, 'omnitexture', 'retopo', 'projection', 'pivots']), { next: 'export', label: 'Export all', hover: 'Save.', gate: { enabled: true } });
   assert.deepEqual(call('mesh', [...R, 'omnitexture']).label, 'Retopo');
-  assert.equal(call('rig', R), null, 'the last stage has none');
+  assert.equal(call('export', R), null, 'the last stage has none');
   assert.deepEqual(ran, [], 'asking never does the work');
 });
 
-test('the stages as they are: every call to action is the next stage\'s, and with the three in the middle skipped 3D leads to Export', async () => {
+test('the stages as they are: every call to action is the next stage\'s, and with those in the middle skipped 3D leads to Export', async () => {
   const { callToAction, loadViews } = await load('shell/stages.js');
   const views = await loadViews();
   reset({ props: [prop(1)] });
   const label = (stage, skip = []) => callToAction(views, stage, () => ctxOf(), skip)?.label ?? null;
-  assert.deepEqual(['images', 'mesh', 'refine', 'omnitexture', 'retopo', 'projection', 'rig'].map((s) => label(s)),
-    ['Generate 3D', '3D-Refine', 'Omni-Texture', 'Retopo', 'Project textures', 'Export all', null]);
+  assert.deepEqual(['images', 'mesh', 'refine', 'omnitexture', 'retopo', 'projection', 'pivots', 'export'].map((s) => label(s)),
+    ['Generate 3D', '3D-Refine', 'Omni-Texture', 'Retopo', 'Project textures', 'All Pivots', 'Export all', null]);
   assert.equal(label('mesh', ['refine']), 'Omni-Texture', 'as a new installation has it: 3D-Refine passed over');
   const skip = ['refine', 'omnitexture', 'retopo', 'projection'];
-  assert.deepEqual([label('images', skip), label('mesh', skip)], ['Generate 3D', 'Export all']);
+  assert.deepEqual([label('images', skip), label('mesh', skip), label('mesh', [...skip, 'pivots'])],
+    ['Generate 3D', 'All Pivots', 'Export all']);
   for (const view of Object.values(views)) assert.equal('onCta' in view || 'ctaLabel' in view || 'ctaHover' in view, false, view.id);
 });
 
@@ -1385,7 +1391,7 @@ test('the header: a "Skip" button under each stage that may be skipped; a skippe
     mountHeader(host);
     const cells = host.byClass('st-cell');
     const name = (cell) => cell.byClass('st-name')[0].textContent;
-    assert.deepEqual(cells.filter((c) => c.byClass('st-skip').length).map(name), ['3D-Refine', 'Omni-Texture', 'Retopo', 'Projection']);
+    assert.deepEqual(cells.filter((c) => c.byClass('st-skip').length).map(name), ['3D-Refine', 'Omni-Texture', 'Retopo', 'Projection', 'All Pivots']);
     const retopo = cells.find((c) => name(c) === 'Retopo');
     const [step] = retopo.byClass('st-step');
     const [skip] = retopo.byClass('st-skip');
@@ -1406,7 +1412,7 @@ test('the header: a "Skip" button under each stage that may be skipped; a skippe
     // The setting changed elsewhere: the header follows.
     store.settings = { skip_stages: ['projection'] };
     emit('settings');
-    assert.deepEqual(host.byClass('st-step').map((s) => s.classList.contains('skipped')), [false, false, false, false, false, true, false]);
+    assert.deepEqual(host.byClass('st-step').map((s) => s.classList.contains('skipped')), [false, false, false, false, false, true, false, false]);
   } finally {
     globalThis.fetch = fetchWas;
     store.settings = null;

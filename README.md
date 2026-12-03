@@ -31,7 +31,9 @@ So - the more 3D assets you create at once, the more time you save.
 | 3D-Refine | optional: goes over the 3D models you choose once more, for cleaner, crisper shapes | [Hi3D](http://hi3d.ai/) |
 | Omni-Texture | optional: repaints the colours, sharper, from 8 sides | Qwen-Image 2.1</br>Our albedo LoRA: [Marigold V2](https://github.com/huawei-bayerlab/marigold-v2)'s recipe</br>Detail: [4xNomos2](https://huggingface.co/Phips/4xNomos2_hq_mosr) (Upscaled) or [SeedVR2-3B](https://huggingface.co/ByteDance-Seed/SeedVR2-3B) (Detailed) |
 | Retopo | clean low-poly mesh with UVs | [TriFlow](https://github.com/IgorAherne/triflow), [LATO.2](https://github.com/IgorAherne/LATO2-stableprojectorz) or [Instant Meshes](https://github.com/IgorAherne/instant-meshes-py) |
-| Projection | bakes the detailed textures onto the clean mesh</br>Export GLB, FBX, OBJ + PBR maps | Spellcast3D's own baker |
+| Projection | bakes the detailed textures onto the clean mesh | Spellcast3D's own baker |
+| All Pivots | optional: stands each model on the floor, or moves and turns it, as its saved files will have it | |
+| Export | saves every prop: GLB, FBX, OBJ + PBR maps | |
 
 ## Requirements
 

@@ -80,16 +80,17 @@ def test_projects_saved_before_omnitexture_open_on_the_stage_they_had(tmp_path: 
     root = tmp_path / "projects"
     for name, ui in (("Row2", {"active_row": 2}), ("Row4", {"active_row": 4, "positions": {}}),
                      ("Bool", {"active_row": True}), ("Far", {"active_row": 9}), ("Named", {"stage": "omnitexture"}),
-                     ("Retopo", {"stage": "retopo"})):
+                     ("Retopo", {"stage": "retopo"}), ("Placing", {"stage": "rig"}), ("Saving", {"stage": "export"})):
         (root / name).mkdir(parents=True)
         (root / name / "project.json").write_text(json.dumps({"name": name, "ui": ui, "props": [
             {"id": "p_025d38", "name": "Barrel", "images": {"settings": {}}, "mesh": {"glb": "mesh/mesh.glb"},
              "omnitexture": {"settings": {"chosen": "yes"}, "views": "nope"}}]}), encoding="utf-8")
     store = ProjectStore(root)
-    names = ("Row2", "Row4", "Bool", "Far", "Named", "Retopo")
+    names = ("Row2", "Row4", "Bool", "Far", "Named", "Retopo", "Placing", "Saving")
     stages = {name: store.get_project(name)["ui"]["stage"] for name in names}
-    assert stages == {"Row2": "retopo", "Row4": "rig", "Bool": "images", "Far": "images", "Named": "omnitexture",
-                      "Retopo": "retopo"}
+    # (the page that placed the models was "rig": a project saved on it opens on All Pivots)
+    assert stages == {"Row2": "retopo", "Row4": "pivots", "Bool": "images", "Far": "images", "Named": "omnitexture",
+                      "Retopo": "retopo", "Placing": "pivots", "Saving": "export"}
     # A block that is not right is repaired: chosen is True or False, views a list of paths.
     block = store.get_prop("Row2", "p_025d38")["omnitexture"]
     assert block == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25}, "views": [], "projected": [],

@@ -288,6 +288,9 @@ export function queueSettings(propId, stage, patch) {
 
 let placing = Promise.resolve();   // the placements on their way to the hub, one after the other
 
+/** Resolves once every placement asked for so far is with the hub (before the props are saved with it). */
+export const placementsSaved = () => placing;
+
 /**
  * Where the prop's model stands in its saved files (the Move / Rotate handles of Retopo and Export; null: as it was
  * made): kept on the prop at once and sent to the hub, which saves every file with it from then on.

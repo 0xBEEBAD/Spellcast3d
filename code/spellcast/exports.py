@@ -36,7 +36,7 @@ import re
 import shutil
 import subprocess
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -327,18 +327,18 @@ class Exporter:
         saved.shown = name
         return saved
 
-    def save_all(self, project: str) -> Saved:
-        """Every prop's best result, each prop in its own folder: the bake (GLB, FBX, OBJ + MTL + maps), else
-        the retopo OBJ, else the 3D model (GLB, FBX, OBJ; its Omni-Texture instead while that is used:
-        projects.omnitexture_used) - always the latter for a prop whose retopology is skipped
-        (projects.retopo_skipped). A prop with a picture only has nothing to save. A
-        prop whose FBX or OBJ cannot be made keeps what could be saved, and a warning says why."""
+    def save_all(self, project: str, only: Collection[str] | None = None) -> Saved:
+        """Every prop's best result - or the props `only` names -, each prop in its own folder: the bake (GLB,
+        FBX, OBJ + MTL + maps), else the retopo OBJ, else the 3D model (GLB, FBX, OBJ; its Omni-Texture instead while
+        that is used: projects.omnitexture_used) - always the latter for a prop whose retopology is skipped
+        (projects.retopo_skipped); rules.js finishedStage says the same. A prop with a picture only has nothing to
+        save. A prop whose FBX or OBJ cannot be made keeps what could be saved, and a warning says why."""
         data = self.store.get_project(project)
         stems = file_stems(data["props"])
         folder = self.store.export_dir(data)
         saved = Saved(folder, folder)
         for prop in data["props"]:
-            if prop["draft"]:
+            if prop["draft"] or (only is not None and prop["id"] not in only):
                 continue
             stem, before = stems[prop["id"]], len(saved.files)
             saved.into = folder / stem

@@ -377,6 +377,19 @@ export const omnitextureUsed = (box) => omnitextureFresh(box) && (omniOwn(box)
   ? box.omnitexture.painted === true || (box.omnitexture.repaints || []).length > 0 : omniChosen(box));
 
 /**
+ * Which of the prop's results Export saves - its most finished, as the hub's exports.Exporter.save_all picks it: the
+ * bake, else the clean mesh, else its Omni-Texture while used, else its 3D model (one of the last two when its
+ * retopology is skipped). -> 'projection' | 'retopo' | 'omnitexture' | 'mesh', or null: nothing to save yet.
+ */
+export function finishedStage(box) {
+  const skipped = retopoSkipped(box);
+  if (box?.projection?.glb && !skipped) return 'projection';
+  if (box?.retopo?.obj && !skipped) return 'retopo';
+  if (omnitextureUsed(box)) return 'omnitexture';
+  return box?.mesh?.glb ? 'mesh' : null;
+}
+
+/**
  * The detailed model a prop's bake reads: its Omni-Texture while used, else its 3D model (Retopo always reads the 3D
  * model). The same as the hub's projects.high_poly.
  */

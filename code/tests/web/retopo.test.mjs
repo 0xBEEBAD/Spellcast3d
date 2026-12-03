@@ -169,7 +169,8 @@ const {
 const { default: PROJECTION } = await load('stages/projection.js');
 const { licenseOf, nonCommercial } = await load('licenses.js');
 const { default: RETOPO, methodFollowers, pickMethod, settingsChanged, waitingHint } = await load('stages/retopo.js');
-const { default: EXPORT } = await load('stages/rig.js');
+const { default: PIVOTS } = await load('stages/pivots.js');
+const { default: EXPORT } = await load('stages/export.js');
 const { callToAction } = await load('shell/stages.js');
 const { default: MESH } = await load('stages/mesh.js');
 const { placementOrNone } = await load('stages/placebar.js');
@@ -212,6 +213,8 @@ function reset(props, status = { tools: tools() }) {
 
 // What the page asked of the hub (its polls left out), and how the hub answers: a job queued, a clean mesh picked.
 const hub = { calls: [], bodies: [], saved: null };      // saved(prop): the prop as the hub has it after a save
+// The answer to POST .../export-all (the Export page saves the props one by one with it).
+hub.exportAll = () => ({ status: 200, text: async () => JSON.stringify({ folder: 'exports\\Props', files: [], props: 1, warnings: [] }) });
 const answer = (body) => ({ status: 200, text: async () => JSON.stringify(body) });
 globalThis.fetch = async (path, init = {}) => {
   const method = init.method || 'GET';
@@ -220,6 +223,7 @@ globalThis.fetch = async (path, init = {}) => {
   hub.calls.push(`${method} ${path}`);
   hub.bodies.push(body);
   if (path === '/api/jobs') return answer(hubJob({ id: `j${hub.calls.length}`, status: 'queued', progress: {}, ...body }));
+  if (path.endsWith('/export-all')) return hub.exportAll(body);
   const pick = /\/props\/([^/]+)\/retopo\/pick$/.exec(path);
   if (pick) {
     const p = structuredClone(store.project.props.find((x) => x.id === pick[1]));
@@ -541,7 +545,7 @@ test('the call to action goes on to Projection only once every prop has a picked
   const gate = RETOPO.ctaEnabled();
   assert.deepEqual(gate, { enabled: false, blocked: true, hint: 'Every prop needs a picked clean mesh first: 1 prop needs a '
     + 'pick (click a size under the model), 1 prop needs its clean meshes (Retopo All).' });
-  const callTo = () => callToAction({ retopo: RETOPO, projection: PROJECTION, rig: EXPORT }, 'retopo', () => ({}), []);
+  const callTo = () => callToAction({ retopo: RETOPO, projection: PROJECTION, pivots: PIVOTS }, 'retopo', () => ({}), []);
   assert.deepEqual([callTo().next, callTo().label, callTo().gate], ['projection', 'Project textures', gate]);
   assert.equal(callTo().hover, gate.hint, 'its hover says why');
   made(none, 'triflow', { 2: 2100 }, { picked: 2 });
@@ -727,7 +731,7 @@ test('the Move / Rotate bar: where the prop stands in its saved files - off at f
   assert.equal(viewer.gizmo, null);
 });
 
-test('the Export page shows the finished model where it stands in its saved files, the Move handles up from the start', async () => {
+test('All Pivots shows the finished model where it stands in its saved files, the Move handles up from the start', async () => {
   const placed = { move: [0, 0.47, 0], turn: [0, 0, 0, 1] };
   const a = made(prop('a', 'triflow', { placement: placed, projection: { glb: 'projection/bake_001/projection.glb' } }),
     'triflow', { 2: 2000 }, { picked: 2 });
@@ -735,8 +739,8 @@ test('the Export page shows the finished model where it stands in its saved file
   const listening = pageKeys.size;
   reset([a], { tools: tools(), install: { components: {} } });
   const host = new FakeEl('div');
-  const ctx = { selectedId: 'a', stageId: 'rig', project: store.project, select() {}, goto() {}, moving: false, settled: Promise.resolve() };
-  EXPORT.mount(host, ctx);
+  const ctx = { selectedId: 'a', stageId: 'pivots', project: store.project, select() {}, goto() {}, moving: false, settled: Promise.resolve() };
+  PIVOTS.mount(host, ctx);
   await settle();
   try {
     assert.match(viewer.shown.at(-1), /projection\.glb/);
@@ -777,15 +781,88 @@ test('the Export page shows the finished model where it stands in its saved file
     assert.equal(press('z', { ctrlKey: true }), false);
     assert.equal(store.project.props[0].placement, turned);
     // Another page's model is shown as it was made, without handles.
-    EXPORT.unmount();
+    PIVOTS.unmount();
     await mount([prop('b', 'triflow', { placement: placed })]);
     assert.deepEqual([viewer.placements.at(-1), viewer.gizmo], [placed, null]);
   } finally {
-    EXPORT.unmount();
+    PIVOTS.unmount();
   }
   RETOPO.unmount();
   assert.equal(press('w'), false, 'no page with the bar: the keys are nobody\'s');
   assert.equal(pageKeys.size, listening, 'and the bar no longer listens');
+});
+
+test('Export saves the props one after another, the page there at once: the tiles and the panel say how far it is', async () => {
+  const placed = { move: [0, 0.47, 0], turn: [0, 0, 0, 1] };
+  const baked = made(prop('a', 'triflow', { placement: placed, projection: { glb: 'projection/bake_001/projection.glb' } }),
+    'triflow', { 2: 2000 }, { picked: 2 });
+  const plain = prop('b', 'triflow');
+  const picture = prop('c', 'triflow', { mesh: { glb: null } });
+  const last = prop('d', 'triflow');
+  RETOPO.unmount();
+  reset([baked, plain, picture, last], { tools: tools(), install: { components: {} } });
+  hub.calls = [];
+  hub.bodies = [];
+  const toasts = new FakeEl('div');
+  const byId = document.getElementById;
+  document.getElementById = (id) => (id === 'toasts' ? toasts : byId(id));
+  const held = [];
+  const answerWas = hub.exportAll;
+  hub.exportAll = (body) => new Promise((resolve) => held.push([body, resolve]));
+  const host = new FakeEl('div');
+  const ctx = { selectedId: 'a', stageId: 'export', project: store.project, select() {}, goto() {}, moving: false, settled: Promise.resolve() };
+  const states = () => ['a', 'b', 'c', 'd'].map((id) => EXPORT.status(store.project.props.find((p) => p.id === id))?.state ?? null);
+  const panel = () => host.byClass('ex-box')[0];
+  const said = () => [panel().byClass('ex-title')[0].textContent, panel().byClass('hint')[0].textContent];
+  try {
+    assert.deepEqual([EXPORT.enter.label, EXPORT.enter.gate().enabled], ['Export all', true]);
+    assert.deepEqual(states(), [null, null, 'unreachable', null], 'before: only what has nothing to save says so');
+    EXPORT.mount(host, ctx);
+    await settle();
+    assert.deepEqual([viewer.shown.at(-1).includes('projection.glb'), viewer.placements.at(-1), viewer.gizmo], [true, placed, null],
+      'the finished model where it stands, no handles');
+    assert.equal(said()[0], 'Not saved yet');
+    // The call to action starts the saving and leaves at once: the shell moves the page while it runs.
+    assert.equal(EXPORT.enter.run(), undefined);
+    await settle();
+    EXPORT.update(ctx);
+    assert.deepEqual(states(), ['processing', 'waiting', 'unreachable', 'waiting']);
+    assert.deepEqual(said(), ['Saving 1 of 3 props…', 'a']);
+    EXPORT.enter.run();                 // (pressed again meanwhile: nothing more)
+    await settle();
+    assert.deepEqual(held.map(([body]) => body), [{ props: ['a'] }]);
+    held[0][1]({ status: 200, text: async () => JSON.stringify({ folder: 'exports\\Props', files: ['a\\a.glb'], props: 1,
+      warnings: ['a: its roughness map is missing.'] }) });
+    await settle();
+    EXPORT.update(ctx);
+    assert.deepEqual([states(), said()], [['done', 'processing', 'unreachable', 'waiting'], ['Saving 2 of 3 props…', 'b']]);
+    assert.deepEqual(held.map(([body]) => body), [{ props: ['a'] }, { props: ['b'] }], 'one prop at a time, those with a model');
+    // A prop that cannot be saved says why; the next one is saved all the same.
+    held[1][1]({ status: 409, text: async () => JSON.stringify({ detail: 'b_high.fbx is open in another program.' }) });
+    await settle();
+    EXPORT.update(ctx);
+    assert.deepEqual([states(), said()[0]], [['done', 'error', 'unreachable', 'processing'], 'Saving 3 of 3 props…']);
+    held[2][1]({ status: 200, text: async () => JSON.stringify({ folder: 'exports\\Props', files: ['d\\d_high.glb'], props: 1, warnings: [] }) });
+    await settle();
+    EXPORT.update(ctx);
+    assert.deepEqual(states(), ['done', 'error', 'unreachable', 'done']);
+    assert.equal(EXPORT.status(store.project.props[1]).message, 'b_high.fbx is open in another program.');
+    assert.equal(said()[0], 'Saved 2 props into exports\\Props');
+    assert.deepEqual(panel().byClass('ex-problems')[0].children.map((li) => li.textContent),
+      ['a: its roughness map is missing.', 'b: b_high.fbx is open in another program.']);
+    const again = panel().all((e) => e.tagName === 'BUTTON' && e.textContent === 'Export all again')[0];
+    assert.equal(again.disabled, false);
+    assert.match(toasts.textContent, /Saved 2 props to exports\\Props\. a: its roughness map is missing\./);
+    assert.match(toasts.textContent, /b: b_high\.fbx is open in another program\./);
+    // Another project: its own page, nothing of this saving.
+    store.project = { ...store.project, id: 'Other' };
+    assert.deepEqual(states(), [null, null, 'unreachable', null]);
+    assert.deepEqual(EXPORT.ctaEnabled(), { enabled: false, hint: 'This is the last stage.' });
+  } finally {
+    EXPORT.unmount();
+    hub.exportAll = answerWas;
+    document.getElementById = byId;
+  }
 });
 
 // ---- the viewport while a stage works, and from prop to prop --------------------------------------------------------
@@ -874,25 +951,25 @@ test('the light the artist turned in the 3D stage stays from prop to prop there,
     MESH.unmount();
     assert.deepEqual([viewer.lightTurns.at(-1), viewer.lightTurn.toArray()], [null, asMade], 'the stage left: as made');
     const turns = viewer.lightTurns.length;
-    await mountStage(EXPORT, 'rig', two());
+    await mountStage(PIVOTS, 'pivots', two());
     move(100, 100, true);
     move(180, 100, true);
-    assert.deepEqual([viewer.lightTurns.length, viewer.lightTurn.toArray()], [turns, asMade], 'Export: nothing turns its light');
-    EXPORT.unmount();
+    assert.deepEqual([viewer.lightTurns.length, viewer.lightTurn.toArray()], [turns, asMade], 'All Pivots: nothing turns its light');
+    PIVOTS.unmount();
     await mountStage(MESH, 'mesh', two());
     assert.deepEqual(viewer.lightTurn.toArray(), left, 'back in 3D: as the artist left it');
   } finally {
     document.addEventListener = listen;
     MESH.unmount();
-    EXPORT.unmount();
+    PIVOTS.unmount();
     viewer.setLightTurn(null);
   }
 });
 
-test('the map view the artist picked stays from prop to prop: in 3D and in Export, as in Projection', async () => {
+test('the map view the artist picked stays from prop to prop: in 3D and in All Pivots, as in Projection', async () => {
   const two = () => ['a', 'b'].map((id) => made(prop(id, 'triflow', { projection: { glb: 'projection/bake_001/projection.glb' } }),
     'triflow', { 2: 2000 }, { picked: 2 }));
-  for (const [stage, id] of [[MESH, 'mesh'], [EXPORT, 'rig'], [PROJECTION, 'projection']]) {
+  for (const [stage, id] of [[MESH, 'mesh'], [PIVOTS, 'pivots'], [PROJECTION, 'projection']]) {
     const { host, pick } = await mountStage(stage, id, two());
     try {
       const button = (words) => host.all((e) => e.tagName === 'BUTTON' && e.textContent === words)[0];
