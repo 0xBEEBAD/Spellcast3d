@@ -47,7 +47,14 @@ a second until it ends, as the hub polls. --props lists the props, each one of:
   QUALITY:PICTURE[:SEED]                 one picture (a path, or a file name in code\\pixal3d\\assets\\images)
   <file>.json                            props listed in a JSON file: [{"id", "resolution", "seed", "picture": path}
                                          | {..., "views": [[path, azimuth], ...]}], paths relative to the file;
-                                         "geometry": "hi3d" makes the shape with Hi3D
+                                         "geometry": "hi3d" makes the shape with Hi3D; "refine_from": a GLB made
+                                         here and "refine_passes" (the grids: [1024], [1536], [1024, 1536] or
+                                         [1536, 1536]; the last one as "resolution") refine that model instead (the
+                                         hub's 3D-Refine: adapters/pixal3d.py _refining) - with "refine_imported":
+                                         true it is the artist's own, drawn for its picture (no "picture" then),
+                                         from the four sides with "refine_all_round": true;
+                                         "shape_picture": a front picture Hi3D reads the refined shape by;
+                                         "textured": false makes the shape alone
   mixed4                                 [mv1024, sv1024, mv1024b, sv1536] (design note 10, 4.3.5)
   ten                                    sv1024, mv1024 and 8 more pictures of assets\\images at 1024 (two waves of 8)
     code\\venvs\\pixal3d\\Scripts\\python.exe code\\spellcast\\profiling\\pixal3d_membench.py --batch
@@ -242,7 +249,8 @@ def props_from_file(path: Path) -> list[dict[str, Any]]:
     props = []
     for n, entry in enumerate(listed, 1):
         views = entry.get("views")
-        picture = entry.get("picture")
+        own = entry.get("refine_imported") is True
+        picture = entry.get("refine_from") if own else entry.get("picture")
         if views:
             views = [(folder / str(source), int(azimuth)) for source, azimuth in views]
             picture = None
@@ -252,9 +260,15 @@ def props_from_file(path: Path) -> list[dict[str, Any]]:
             raise ValueError(f"--props: prop {n} of {path} names neither a picture nor views")
         stem = Path(views[0][0] if views else picture).stem
         default_id = "".join(c if c.isalnum() or c in "_-" else "-" for c in f"p{n}-{stem}")[:40]
+        refine_from = entry.get("refine_from")
         props.append({"id": str(entry.get("id") or default_id), "resolution": int(entry.get("resolution", 1024)),
                       "seed": int(entry.get("seed", 0)), "picture": picture, "views": views,
-                      "geometry": str(entry.get("geometry", "pixal3d"))})
+                      "geometry": str(entry.get("geometry", "hi3d" if refine_from else "pixal3d")),
+                      "refine_from": folder / str(refine_from) if refine_from else None,
+                      "refine_passes": [int(grid) for grid in entry.get("refine_passes") or [1536]],
+                      "refine_imported": own, "refine_all_round": own and entry.get("refine_all_round") is True,
+                      "textured": entry.get("textured") is not False,
+                      "shape_picture": folder / str(entry["shape_picture"]) if entry.get("shape_picture") else None})
     return props
 
 
@@ -263,13 +277,22 @@ def project_dir(work: Path) -> Path:
 
 
 def stage_inputs(props: list[dict[str, Any]], work: Path) -> list[dict[str, Any]]:
-    """The pictures copied into the bench's project (the launcher takes files from its projects root only)."""
+    """The pictures, and a model to refine, copied into the bench's project (the launcher takes files from its
+    projects root only)."""
     staged = []
     for prop in props:
         folder = project_dir(work) / "input" / prop["id"]
         folder.mkdir(parents=True, exist_ok=True)
         copy = dict(prop)
-        if prop.get("views"):
+        if prop.get("refine_from"):
+            copy["refine_from"] = folder / Path(prop["refine_from"]).name
+            shutil.copy2(prop["refine_from"], copy["refine_from"])
+        if prop.get("shape_picture"):
+            copy["shape_picture"] = folder / Path(prop["shape_picture"]).name
+            shutil.copy2(prop["shape_picture"], copy["shape_picture"])
+        if prop.get("refine_imported"):
+            copy["picture"] = copy["refine_from"]
+        elif prop.get("views"):
             copy["views"] = []
             for source, azimuth in prop["views"]:
                 target = folder / Path(source).name
@@ -325,7 +348,13 @@ def batch_body(props: list[dict[str, Any]], work: Path, batch_id: str, wave_size
                       "decimation_target": int(faces), "texture_size": int(texture),
                       "views": views, "views_dir": str((mesh / "views").resolve()) if views else None,
                       "out_path": str((mesh / f"mesh.{batch_id}.partial.glb").resolve()),
-                      **({"geometry": prop["geometry"]} if prop.get("geometry", "pixal3d") != "pixal3d" else {})})
+                      **({"geometry": prop["geometry"]} if prop.get("geometry", "pixal3d") != "pixal3d" else {}),
+                      **({"refine_from": str(Path(prop["refine_from"]).resolve()),
+                          "refine_passes": list(prop["refine_passes"])} if prop.get("refine_from") else {}),
+                      **({"refine_imported": True} if prop.get("refine_imported") else {}),
+                      **({"refine_all_round": True} if prop.get("refine_all_round") else {}),
+                      **({"shape_picture": str(Path(prop["shape_picture"]).resolve())} if prop.get("shape_picture") else {}),
+                      **({"textured": False} if prop.get("textured") is False else {})})
     return {"batch_id": batch_id, "work_dir": str((project / "temp" / f"mesh-{batch_id}").resolve()),
             "wave_size": int(wave_size), "resume": bool(resume), "spill": bool(spill), "items": items}
 

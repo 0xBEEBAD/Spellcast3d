@@ -74,6 +74,9 @@ _CHECKS: list[tuple[tuple[str, ...], Callable[[Any], bool], str]] = [
     *((("ports", t), _is_port, "a port number between 1024 and 65535") for t in paths.ALL_VENV_IDS),
     (("open_browser",), _is_bool, "true or false"),
     (("gpu_exclusive",), _is_bool, "true or false"),
+    # The stages the page's buttons pass over: how the artist works, in every project (paths.SKIPPABLE_STAGES)
+    (("skip_stages",), lambda v: _is_str_list(v) and set(v) <= set(paths.SKIPPABLE_STAGES),
+     f"a list of: {', '.join(paths.SKIPPABLE_STAGES)}"),
     (("forge", "ckpt_dirs"), _is_str_list, "a list of folder paths"),
     (("forge", "extra_args"), _is_str_list, "a list of command-line arguments"),
     # Nothing reads pixal3d.low_vram and no screen offers it: it is only kept so that an older settings.json

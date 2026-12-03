@@ -11,7 +11,7 @@ import { h } from '../dom.js';
 import { icon } from '../icons.js';
 import { spinner } from '../controls.js';
 import { fadeIn, nudge, shake } from './anim.js';
-import { STAGE_INFO, nextStage, prevStage } from './stages.js';
+import { STAGE_INFO, prevStage } from './stages.js';
 import { hideTip, showTip, tipShown } from './popups.js';
 
 const PLUS = {
@@ -64,10 +64,12 @@ export function createColumn(parts, handlers) {
   // ---- the heading ----
 
   function renderHead(ctx) {
-    if (ctx.stageId === stage) return;
+    const before = prevStage(ctx.stageId);      // (it changes when a stage is skipped, too)
+    if (ctx.stageId === stage && before === upTo) return;
     const first = stage === null;
+    const moved = ctx.stageId !== stage;
     stage = ctx.stageId;
-    upTo = prevStage(stage);
+    upTo = before;
     // The first stage has no way back up: its heading is the top of the column (no empty place is kept:
     // between stages the whole page moves, so nothing is seen to jump).
     up.hidden = !upTo;
@@ -79,7 +81,7 @@ export function createColumn(parts, handlers) {
     heading.textContent = STAGE_INFO[stage]?.heading || stage;
     heading.title = STAGE_INFO[stage]?.tip || '';
     // During a move the whole page swipes, heading and all.
-    if (!first && !ctx.moving) fadeIn(head, 220);
+    if (moved && !first && !ctx.moving) fadeIn(head, 220);
   }
 
   // ---- the call to action's popover ----
@@ -124,8 +126,11 @@ export function createColumn(parts, handlers) {
 
   // ---- rendering ----
 
-  /** The heading, the "+", the stage's own button and the call to action of `view` for this context. */
-  function render(view, ctx, shownId = null) {
+  /**
+   * The heading, the "+", the stage's own button of `view` for this context, and the call to action `callTo` that
+   * leads on from it (stages.js callToAction; null for the last stage).
+   */
+  function render(view, ctx, shownId = null, callTo = null) {
     renderHead(ctx);
     const plus = PLUS[view.plus] || null;
     plusBtn.hidden = !plus;
@@ -137,13 +142,10 @@ export function createColumn(parts, handlers) {
       plusBtn.classList.toggle('current', current);
       plusBtn.setAttribute('aria-current', String(current));
     }
-    let gate = { enabled: false };
+    const gate = callTo?.gate || { enabled: false };
     let row = null;
-    let words = '';
     try {
-      gate = view.ctaEnabled?.(ctx) || gate;
       row = view.rowAction?.(ctx) || null;
-      words = typeof view.ctaHover === 'function' ? view.ctaHover(ctx) : view.ctaHover;
     } catch (e) {
       console.error(e);
     }
@@ -156,21 +158,21 @@ export function createColumn(parts, handlers) {
         rowIcon.replaceChildren(row.icon ? icon(row.icon) : '');
       }
     }
-    ctaSlot.hidden = !view.ctaLabel;   // the last stage has none: only the way back up
-    if (view.ctaLabel) {
-      ctaText.textContent = view.ctaLabel;
-      paintCtaIcon(nextStage(ctx.stageId) ? 'down' : view.ctaIcon || '');
-      // With nothing to make yet the button still leads down to the next stage (shell.onCta); only a last
-      // stage's button, or one whose view holds the props back (gate.blocked: Retopo, until every prop has its
-      // clean mesh picked), can refuse: the press reaches the handler, which shakes it and says why.
-      const stuck = !gate.enabled && (gate.blocked || !nextStage(ctx.stageId));
+    ctaSlot.hidden = !callTo;   // the last stage has none: only the way back up
+    if (callTo) {
+      ctaText.textContent = callTo.label;
+      paintCtaIcon('down');
+      // With nothing to make yet the button still leads down to the next stage (shell.onCta); only one whose stage
+      // holds the props back (gate.blocked: Retopo, until every prop has its clean mesh picked) can refuse: the
+      // press reaches the handler, which shakes it and says why.
+      const stuck = !gate.enabled && !!gate.blocked;
       cta.setAttribute('aria-disabled', String(stuck));
       cta.classList.toggle('disabled', stuck);
     } else if (refusing === cta || tipShown(cta)) {
       refusing = null;
       hideTip(cta);
     }
-    const text = (words || '').trim();
+    const text = (callTo?.hover || '').trim();
     if (text !== aboutText) {
       aboutText = text;
       about.textContent = text;

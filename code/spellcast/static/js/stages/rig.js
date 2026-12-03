@@ -3,25 +3,26 @@
 // same viewer and navigation as 3D and Projection) where it stands in its saved files, with the Move / Rotate handles
 // that put it there (placebar.js), and says where the exported props are.
 
-import { api } from '../api.js';
-import { h } from '../dom.js';
+import { api, projectApi } from '../api.js';
+import { h, plural } from '../dom.js';
 import { icon } from '../icons.js';
-import { getProp, projectId } from '../store.js';
+import { boxesOf, getProp, projectId } from '../store.js';
 import { savePlacement } from '../actions.js';
 import { attempt } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, discordCorner, donateCorner, emptyState, fadeIn, focusBox, thumbUrl,
 } from './common.js';
-import { DEFAULT_VIEW, modelPane } from './preview.js';
+import { DEFAULT_VIEW, modelPane, toastSaved } from './preview.js';
 import { omnitextureUsed, retopoSkipped } from './rules.js';
 
 const EXPORTED = '“Export all” in Projection saves every finished prop into its own folder in the project’s exports '
   + 'folder, ready to drag into your game engine. Press it again after a change. Rigging (skeletons for '
   + 'characters) is coming later.';
 
-const PLACING = 'A model is made centred on its middle. Move or turn it with the handles on the left of the view, or '
-  + 'stand it on the floor with one press: the grid is the floor of the saved files, its centre their origin. Every '
-  + 'file saved from then on holds the model there (press “Export all” again for the ones saved before).';
+const PLACING = 'A model is made centred on its middle. Move or turn it with the handles on the left of the view (W, E), '
+  + 'or stand it on the floor with one press: the grid is the floor of the saved files, its centre their origin. '
+  + 'Ctrl+Z takes a change back. Every file saved from then on holds the model there (press “Export all” again for '
+  + 'the ones saved before).';
 
 /** Opens the project's exports folder in File Explorer (Export all saves into it without opening it). */
 const openExports = () => attempt(() => api('POST', '/api/open-folder', { which: 'exports', project: projectId() }));
@@ -58,7 +59,7 @@ function buildProp(prop) {
     groundLights: true,
     // Where the prop stands in its saved files, the Move handles up from the start: this is the page for it.
     placing: {
-      stage: 'rig', start: 'move', get: () => getProp(prop.id)?.placement || null,
+      stage: 'rig', id: prop.id, start: 'move', get: () => getProp(prop.id)?.placement || null,
       set: (placement) => savePlacement(prop.id, placement),
     },
   });
@@ -111,7 +112,19 @@ function render() {
 export default {
   id: 'rig',
   title: 'Export',
-  ctaLabel: null,
+  // The call to action that leads here saves every prop's best result (the bake, else the clean mesh, else the 3D
+  // model) into the project's export folder, each prop in its own folder there; the hub opens the project's folder
+  // in File Explorer. A failure reaches the shell, which toasts it.
+  enter: {
+    label: 'Export all',
+    hover: 'Saves every prop’s finished model, each prop in its own folder of the project’s exports folder, ready to drag into your game engine.',
+    gate: () => (boxesOf().some((b) => b.projection?.glb || b.retopo?.obj || b.mesh?.glb) ? { enabled: true }
+      : { enabled: false, hint: 'Nothing to export yet: make a 3D model first.' }),
+    async run() {
+      const answer = await api('POST', `${projectApi(projectId())}/export-all`, {});
+      toastSaved(plural(answer?.props ?? boxesOf().length, 'prop'), answer);
+    },
+  },
   plus: null,
 
   mount(el, c) {
@@ -138,6 +151,4 @@ export default {
   shownId: () => shownId,
 
   ctaEnabled: () => ({ enabled: false, hint: 'This is the last stage.' }),
-
-  async onCta() {},
 };

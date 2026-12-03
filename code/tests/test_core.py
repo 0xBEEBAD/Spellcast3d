@@ -259,6 +259,25 @@ def test_settings_patch_and_validation(tmp_path: Path) -> None:
         s.patch(["not", "a", "dict"])  # type: ignore[arg-type]
 
 
+def test_the_stages_the_page_passes_over_are_a_setting(tmp_path: Path) -> None:
+    """The header's "Skip": kept for every project, only stages that may be skipped, and the page knows the same."""
+    import re
+
+    s = make_settings(tmp_path)
+    assert s.get()["skip_stages"] == []               # (every stage is on the way until the artist skips one)
+    assert s.patch({"skip_stages": ["retopo", "projection"]})["skip_stages"] == ["retopo", "projection"]
+    assert make_settings(tmp_path).get()["skip_stages"] == ["retopo", "projection"]         # read again from the file
+    assert s.patch({"skip_stages": []})["skip_stages"] == []
+    for refused in (["images"], ["rig"], ["mesh", "retopo"], "retopo", [3]):
+        with pytest.raises(SettingsError, match="skip_stages"):
+            s.patch({"skip_stages": refused})
+    assert set(paths.SKIPPABLE_STAGES) < set(paths.PAGE_STAGES) and "rig" not in paths.SKIPPABLE_STAGES
+    assert [s for s in paths.PAGE_STAGES if s != "refine"] == list(paths.STAGE_TOOLS)
+    page = (paths.PACKAGE / "static" / "js" / "shell" / "stages.js").read_text(encoding="utf-8")
+    listed = re.search(r"export const SKIPPABLE = \[([^\]]*)\];", page)
+    assert listed and tuple(re.findall(r"'(\w+)'", listed.group(1))) == paths.SKIPPABLE_STAGES
+
+
 def test_settings_warn_about_missing_model_folder(tmp_path: Path) -> None:
     s = make_settings(tmp_path)
     s.patch({"forge": {"ckpt_dirs": [str(tmp_path), str(tmp_path / "typo")]}})
@@ -545,6 +564,13 @@ def test_start_ready_log_and_graceful_stop(tmp_path: Path) -> None:
             assert "loading 100%" in lines and "loading 10%" not in lines      # \r progress collapsed
             assert "stderr line" in lines and "ready \u2713" in lines
             assert pm.log_tail("forge", 2) == lines[-2:]
+            # the file says when each line was read (a slow start is read step by step); the live log does not
+            import re
+
+            written = next(tmp_path.rglob("forge.log")).read_text(encoding="utf-8").splitlines()
+            assert any(re.fullmatch(r"\d\d:\d\d:\d\d stderr line", line) for line in written), written[-6:]
+            assert any(line.startswith("==== ") and " starting " in line for line in written)
+            assert not any(re.match(r"\d\d:\d\d:\d\d ", line) for line in lines)
             pm.set_busy("forge", True)
             assert pm.status("forge")["state"] == "busy"
             pm.set_busy("forge", False)

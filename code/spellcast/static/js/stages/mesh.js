@@ -1,8 +1,8 @@
 // Stage 2, 3D: each prop's picture (or the views sliced from its pictures) becomes a textured 3D model
 // (Pixal3D). Nothing is made by arriving here: "Generate 3D" in the viewport's lower-left corner makes the model
-// of every prop that lacks one, and "Without textures" to its right makes them without their texture (the shape
-// and its UVs, plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on
-// to Omni-Texture once every prop that can have a 3D model has one.
+// of every prop that lacks one, with its texture or - "Textures: OFF" to its right - without (the shape and its UVs,
+// plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on to
+// Omni-Texture once every prop that can have a 3D model has one.
 // The workbench shows the prop's model in the 3D viewer with its map bar (and a Wireframe toggle
 // at its right end, for the model's triangles), the Smooth and Sharpen brushes in the viewport's lower-right corner
 // (sculptbar.js: they change the model's shape, saved into its file), its settings, "Make 3D again" and the [.glb]
@@ -11,27 +11,27 @@
 // workbench) brings the artist's own 3D model in as a new prop. Several views need Pixal3D's multi-view
 // models, a one-time download the panel offers. The settings start with the prop's Shape: Pixal3D's own or Hi3D (a
 // new prop takes its project's, the Shape picked last in it, Pixal3D at first; Hi3D only where its code is), with
-// "Powered by Hi3D 1.0" (a link to its site: Hi3D's licence asks for it) while Hi3D is picked or made the model
-// shown. Hi3D's AI models are a one-time download of their own (/api/status "hi3d"): picking Hi3D while they are
-// not on this PC asks first (agreeToHi3d: the download, slower, the front picture alone, the project's Shape from
-// then on), then starts it; the note under Shape follows the download, or offers it to a prop set to Hi3D already.
+// "Powered by Hi3D 1.0" (a link to its site: Hi3D's licence asks for it) while Hi3D is picked, or made or refined
+// the model shown. Hi3D's AI models come with the installation (hi3d.js): picking Hi3D while they are not on this PC
+// asks first (agreeToHi3d), and the note under Shape follows their download for a prop set to Hi3D.
 // Under More: "Faster 3D generation" (faster.js), the hub's, on RTX 30xx and newer only.
 
 import { formatBytes, formatCount, h, plural } from '../dom.js';
 import { icon } from '../icons.js';
 import { boxesOf, getProp, jobFor, projectId, store } from '../store.js';
-import { downloadHi3d, downloadMultiview, queueSettings, startJob } from '../actions.js';
+import { downloadMultiview, queueSettings, startJob } from '../actions.js';
 import { progressBar, rowField, segmented, seedInput, sliderField, spinner } from '../controls.js';
-import { ShellRefusal, attempt, confirmDialog, modal, toast } from '../ui.js';
+import { ShellRefusal, attempt, confirmDialog, toast } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox,
-  gateLine, gateOpen, jobState, liveDeps, stageJob, thumbUrl, toolGate,
+  gateLine, gateOpen, jobState, liveDeps, modelHeld, stageJob, texturesBox, texturesOn, thumbUrl, toolGate,
 } from './common.js';
 import {
   asideHint, effectiveViews, frontOnly, madeWith, meshFresh, meshGeometry, meshMissing, meshPlan, meshTextured,
   planCount, planSummary, smallViewsHint, tileable,
 } from './rules.js';
 import { fasterSwitch } from './faster.js';
+import { agreeToHi3d, hi3dDownloadNote, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { createSculptBar } from './sculptbar.js';
 import { DEFAULT_VIEW, exportButtons, modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
@@ -71,70 +71,9 @@ export const SHAPES = [
   { value: 'hi3d', label: 'Hi3D', title: 'Hi3D: finer carved detail, slower; from the front picture alone.' },
   { value: 'pixal3d', label: 'Pixal3D', title: 'Pixal3D: faster, follows the picture closely.' },
 ];
-// Hi3D's licence (section 7) asks for these words, linked to its site, in the interface of a product that uses it.
-export const POWERED_BY_HI3D = 'Powered by Hi3D 1.0';
-export const HI3D_SITE = 'http://hi3d.ai/';
-const HI3D_BYTES = 11_364_913_260;     // its AI models (install/models.py HI3D_BYTES), until the hub says
-const gb = (bytes) => `${(bytes / 1e9).toFixed(1)} GB`;
 
-/**
- * What the Shape note says while the prop is set to Hi3D and its AI models are not on this PC (/api/status "hi3d"),
- * or null: {text, button (its words, or null: none), failed, fraction (the download's, or null)}. The download is the
- * page's own (downloadHi3d; agreeToHi3d starts it when Hi3D is picked); a prop set to Hi3D already (a project from
- * another PC, say) gets the button; once the files are there the hub measures Hi3D's convolutions ("finishing").
- */
-export function hi3dNote(prop, status) {
-  if (meshGeometry(prop) !== 'hi3d') return null;
-  const hi3d = status?.hi3d;
-  if (!hi3d || (hi3d.available && !hi3d.finishing)) return null;
-  // Without its code no download makes Hi3D work (this Spellcast3D does not have it yet).
-  if (hi3d.code === false) {
-    return { text: 'Hi3D is not part of this Spellcast3D yet. Pick Pixal3D.', button: null, failed: false, fraction: null };
-  }
-  if (hi3d.finishing) {
-    return { text: 'Hi3D’s AI models are here. Measuring its convolutions on the graphics card (a few minutes; keep heavy programs closed)…',
-      button: null, failed: false, fraction: null };
-  }
-  const size = gb(hi3d.total_bytes || HI3D_BYTES);
-  if (hi3d.downloading) {
-    const f = hi3d.total_bytes ? hi3d.done_bytes / hi3d.total_bytes : null;
-    return { text: hi3d.waiting ? 'Hi3D’s AI models wait for the installer to finish…'
-      : `Downloading Hi3D’s AI models (${size})…${f == null ? '' : ` ${Math.round(f * 100)}%`}`,
-    button: null, failed: false, fraction: f };
-  }
-  if (hi3d.error) return { text: hi3d.error, button: 'Try again', failed: true, fraction: null };
-  return { text: `Hi3D needs a one-time ${size} download of its AI models.`, button: `Download (${size})`,
-    failed: false, fraction: null };
-}
-
-/**
- * The artist picks Hi3D for a prop. With its AI models on this PC (or their download running) nothing is asked.
- * Without them, a question first - the download, slower, the front picture alone, the project's Shape from then on -
- * and, agreed, the download starts. Resolves whether Hi3D is to be set.
- */
-export async function agreeToHi3d() {
-  const hi3d = store.status?.hi3d;
-  if (!hi3d || hi3d.available || hi3d.downloading) return true;
-  if (hi3d.code === false) {
-    await confirmDialog({ title: 'Hi3D is not here', message: 'Hi3D is not part of this Spellcast3D yet. Pick Pixal3D.', cancel: null });
-    return false;
-  }
-  const size = gb(hi3d.total_bytes || HI3D_BYTES);
-  const m = modal({
-    title: 'Use Hi3D for this prop?',
-    body: h('div', { class: 'modal-text' },
-      h('p', null, 'Hi3D carves finer detail than Pixal3D. Before it runs:'),
-      h('ul', null,
-        h('li', null, `Its AI models are a one-time ${size} download, into the models folder, in the background.`),
-        h('li', null, 'It is slower than Pixal3D.'),
-        h('li', null, 'It works from the front picture alone: a prop’s other views are not used.'),
-        h('li', null, 'It becomes this project’s Shape for new props, until you pick Pixal3D again.'))),
-    actions: [{ label: 'Cancel', value: false }, { label: `Download ${size} and use Hi3D`, kind: 'primary', value: true }],
-  });
-  if ((await m.done) !== true) return false;
-  await attempt(() => downloadHi3d());
-  return true;
-}
+/** What the Shape note says while the prop is set to Hi3D and Hi3D cannot work yet (hi3d.js hi3dNote), or null. */
+export const shapeNote = (prop, status) => (meshGeometry(prop) === 'hi3d' ? hi3dNote(status, 'Pick Pixal3D.') : null);
 
 let host = null;
 let root = null;         // host > root: the prop view and the import progress over it
@@ -211,29 +150,25 @@ async function dropped(files) {
   }
 }
 
-// ---- "Generate 3D" and "Without textures", in the viewport's lower-left corner ---------------------------------
-
-const PLAIN = 'Without textures';
-const PLAIN_DOES = 'Each gets its shape and its UVs, with plain grey maps in place of a texture: quicker, for props '
-  + 'that Omni-Texture paints anyway.';
+// ---- "Generate 3D" and "Textures: ON | OFF", in the viewport's lower-left corner ------------------------------
 
 /**
- * The two buttons that start the job for every prop that lacks an up-to-date 3D model (rules.meshPlan): the first
- * makes them with their texture, the second, to its right, without (the job's "textured": false). "… again" once
- * no prop lacks one (asked first: every 3D model made from a picture is made anew). Hidden where this computer
- * makes no 3D models.
+ * The button that starts the job for every prop that lacks an up-to-date 3D model (rules.meshPlan), and to its right
+ * whether they get their texture (common.texturesBox; OFF: the job's "textured": false). "… again" once no prop lacks
+ * one (asked first: every 3D model made from a picture is made anew). Hidden where this computer makes no 3D models.
  */
 function goButtons() {
   const words = h('span');
   const count = h('span', { class: 'go-count' });
   const glyph = h('span', { class: 'ms-glyph' });
   let starting = false;
-  const whole = h('button', { type: 'button', class: 'btn primary ms-go', onclick: () => go(true) }, glyph, words, count);
-  const plain = h('button', { type: 'button', class: 'btn ms-go ms-plain', onclick: () => go(false) }, PLAIN);
-  const el = h('div', { class: 'ms-go-row' }, whole, plain);
+  const whole = h('button', { type: 'button', class: 'btn primary ms-go', onclick: () => go() }, glyph, words, count);
+  const textures = texturesBox('mesh', () => sync());
+  const el = h('div', { class: 'ms-go-row' }, whole, textures);
 
-  async function go(textured) {
+  async function go() {
     if (starting) return;
+    const textured = texturesOn('mesh');
     const deps = liveDeps();
     let plan = meshPlan(boxesOf(), deps);
     if (!plan.length) {
@@ -242,8 +177,8 @@ function goButtons() {
       if (!n || !(await confirmDialog({
         title: `Make ${n === 1 ? 'the 3D model' : `${n} 3D models`} again${textured ? '' : ', without textures'}?`,
         ok: 'Make them again',
-        message: 'Every prop has its 3D model already. Making them again replaces them; their clean meshes, '
-          + 'Omni-Textures and bakes are then of the old models and need making again too.',
+        message: 'Every prop has its 3D model already. Making them again replaces them, refined ones too; their '
+          + 'clean meshes, Omni-Textures and bakes are then of the old models and need making again too.',
       }))) return;
     }
     starting = true;
@@ -263,7 +198,8 @@ function goButtons() {
     const again = todo.length ? [] : meshPlan(boxesOf(), deps, { again: true });
     const busy = starting || (!todo.length && !!stageJob('mesh'));
     const n = planCount(todo.length ? todo : again, 'mesh');
-    whole.disabled = plain.disabled = busy || !n;
+    whole.disabled = busy || !n;
+    textures.sync();
     whole.classList.toggle('working', busy);
     words.textContent = busy ? 'Generating 3D…' : todo.length || !again.length ? 'Generate 3D' : 'Generate 3D again';
     count.textContent = n && !busy ? String(n) : '';
@@ -275,10 +211,10 @@ function goButtons() {
     }
     const does = todo.length ? planSummary(todo) : n ? `${planSummary(again)} Every one is made anew.` : '';
     whole.title = busy ? 'The 3D models are being made. The props’ tiles say how far each one is.'
-      : n ? `${does} Each gets its shape and its texture.`
+      : n ? `${does} ${texturesOn('mesh') ? 'Each gets its shape and its texture.'
+        : 'Each gets its shape alone, with plain grey maps in place of a texture (Textures: OFF).'}`
         : boxesOf().length ? 'Every prop has its 3D model. A prop needs a picture before it can become 3D.'
           : 'Make some props in Images first.';
-    plain.title = busy ? whole.title : n ? `${does} ${PLAIN_DOES}` : whole.title;
   }
   el.sync = sync;
   return el;
@@ -300,10 +236,11 @@ function buildProp(prop) {
   const convertText = h('div', { class: 'sv-busy-text' });
   const converting = h('div', { class: 'sv-busy', hidden: true }, spinner(), convertText);
   const go = goButtons();
-  // The brushes wait while a job of the prop replaces its 3D model or reads it (the hub would refuse the shape:
-  // server.py check_sculpt), and while the model is converted.
+  // The brushes wait while a job of the prop has its 3D model (the hub would refuse the shape), and while the model
+  // is converted.
   const sculpt = createSculptBar({
-    busy: () => ['mesh', 'omnitexture', 'retopo', 'projection'].some((stage) => !!jobFor(stage, id)) || !converting.hidden,
+    busy: () => modelHeld(id) || !converting.hidden,
+    brushUp: () => pane.maps.select('none', true),
   });
   pane.stage.append(busy, converting, go, sculpt.el);
   const media = h('div', { class: 'sv-media' }, pane.el);
@@ -368,46 +305,18 @@ function buildProp(prop) {
     syncShape(cur());
   });
   shape.setAttribute('aria-label', 'Shape');
-  const poweredBy = h('a', {
-    class: 'chip hi3d', href: HI3D_SITE, target: '_blank', rel: 'noopener noreferrer',
-    title: 'Hi3D’s website (opens in your browser)',
-  }, POWERED_BY_HI3D);
+  const poweredBy = poweredByHi3d();
   // Every setting on one line, its control beside its name (rowField): the panel is half as tall. Hi3D's credit,
   // while it shows, has the line under the Shape.
   const shapeField = rowField('Shape', shape);
   shapeField.classList.add('sv-shape');
   shapeField.append(poweredBy);
-  const hi3dText = h('span');
-  const hi3dBar = progressBar(0);
-  const hi3dWords = h('span');
-  const hi3dBtn = h('button', {
-    class: 'btn ghost small', onclick: () => getHi3d(),
-    title: 'Spellcast3D downloads them once, in the background, into its models folder. You can go on working meanwhile.',
-  }, icon('download'), hi3dWords);
-  const hi3dBox = h('div', { class: 'sv-mv-note', hidden: true }, icon('info'),
-    h('div', { class: 'sv-mv-body' }, hi3dText, hi3dBar, hi3dBtn));
-  let askingHi3d = false;   // until the hub has started the download: a double click asks once
-  async function getHi3d() {
-    if (askingHi3d) return;
-    askingHi3d = hi3dBtn.disabled = true;
-    await attempt(() => downloadHi3d());
-    askingHi3d = false;
-    sync(cur());
-  }
-  /** The Shape as the prop has it, Hi3D's credit while it is picked or made the model, and its download's state. */
+  const hi3dBox = hi3dDownloadNote(() => sync(cur()));
+  /** The Shape as the prop has it, Hi3D's credit while it is picked, or made or refined the model, and its download's state. */
   function syncShape(p) {
     shape.set(meshGeometry(p));
-    poweredBy.hidden = meshGeometry(p) !== 'hi3d' && madeWith(p) !== 'hi3d';
-    const note = unsupported() ? null : hi3dNote(p, store.status);
-    hi3dBox.hidden = !note;
-    if (!note) return;
-    hi3dText.textContent = note.text;
-    hi3dBtn.hidden = !note.button;
-    hi3dBtn.disabled = askingHi3d;
-    hi3dWords.textContent = note.button || '';
-    hi3dBar.hidden = note.fraction == null;
-    if (note.fraction != null) hi3dBar.set(note.fraction);
-    hi3dBox.classList.toggle('failed', note.failed);
+    poweredBy.hidden = meshGeometry(p) !== 'hi3d' && madeWith(p) !== 'hi3d' && !p.mesh?.refined;
+    hi3dBox.sync(unsupported() ? null : shapeNote(p, store.status));
   }
   const quality = segmented([
     { value: 1024, label: 'Standard 1K', title: '1024 voxel grid' },
@@ -646,9 +555,12 @@ function render() {
 export default {
   id: 'mesh',
   title: '3D',
-  ctaLabel: 'Omni-Texture',
-  ctaHover: 'Goes on to Omni-Texture, where you may choose props whose colour texture is painted anew. Nothing starts '
-    + 'by itself there: props you do not choose keep their own texture.',
+  // The call to action that leads here. It queues nothing: this stage loads the 3D generator, and the artist starts
+  // the models here - with their texture or without (the stage's own buttons).
+  enter: {
+    label: 'Generate 3D',
+    hover: 'Loads 3D-generation neural nets, so you can create 3D models for all the images in one pass.',
+  },
   plus: 'import',
 
   mount(el, c) {
@@ -687,8 +599,6 @@ export default {
     const missing = meshMissing(boxesOf()).length;
     return missing ? { enabled: false, blocked: true, hint: missingHint(missing) } : { enabled: true };
   },
-
-  async onCta() {},
 
   /** Imports the artist's own 3D model (its files, or a .zip) as a new prop. */
   async onPlus() {

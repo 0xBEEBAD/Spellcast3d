@@ -23,7 +23,7 @@ import { field, segmented, seedInput, sliderField, spinner } from '../controls.j
 import { attempt, confirmDialog, toast } from '../ui.js';
 import { licenseChip, licenseLine } from '../licenses.js';
 import {
-  afterMove, boxFile, boxHeading, busyLayer, carryDown, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine,
+  afterMove, boxFile, boxHeading, busyLayer, canCarry, carryDown, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine,
   gateOpen, jobState, liveDeps, stageJob, thumbUrl, toolGate,
 } from './common.js';
 import { modelPane, rememberWireframe, wireframeOn } from './preview.js';
@@ -57,8 +57,6 @@ const TRIFLOW_QUADS = 0.95;
 const TRIFLOW_VRAM_MB = 5500;
 const SIZES_TITLE = 'How many thousand vertices its clean meshes get (0.25 is 250): one for each number, then you '
   + 'pick one. Leave a box empty for fewer.';
-const CTA_HOVER = 'Bakes the detail and colours of every 3D model (or its Omni-Texture) onto its picked clean mesh, in '
-  + 'one pass.';
 
 let host = null;
 let ctx = null;
@@ -387,7 +385,7 @@ function buildProp(prop) {
   const pane = modelPane({
     tools: [sides], maps: false,
     // Where the prop stands in its saved files: the handles are a press away, on the view's left edge.
-    placing: { stage: 'retopo', get: () => getProp(id)?.placement || null, set: (placement) => savePlacement(id, placement) },
+    placing: { stage: 'retopo', id, get: () => getProp(id)?.placement || null, set: (placement) => savePlacement(id, placement) },
   });
   for (const button of sides.buttons) button.addEventListener('pointerenter', () => pane.maps.ringWireframe());
   const busy = busyLayer('retopo');
@@ -879,8 +877,19 @@ export function settingsChanged(prop) {
 export default {
   id: 'retopo',
   title: 'Retopo',
-  ctaLabel: 'Project textures',
-  ctaHover: () => waitingHint(boxesOf()) || CTA_HOVER,
+  // The call to action that leads here: it makes the missing 3D models, then retopologizes every prop. Never an
+  // Omni-Texture: that is its own button's.
+  enter: {
+    label: 'Retopo',
+    hover: 'Goes on to Retopo, where every 3D model gets clean polygons and UVs in the sizes you ask for. Nothing '
+      + 'starts by itself there either: its “Retopo All” does. It paints nothing: Omni-Texture only starts from '
+      + '“Omni-Texture the chosen”.',
+    gate: () => (canCarry('retopo') ? { enabled: true } : {
+      enabled: false,
+      hint: boxesOf().length ? 'Make the 3D models first.' : 'Make some props in Images first, or import a 3D model of your own.',
+    }),
+    run: () => carryDown('retopo'),
+  },
   plus: null,
 
   mount(el, c) {
@@ -934,10 +943,5 @@ export default {
   ctaEnabled() {
     const hint = waitingHint(boxesOf().filter(inStage));
     return hint ? { enabled: false, blocked: true, hint } : { enabled: true };
-  },
-
-  /** Bakes the textures of every prop that lacks a fresh bake. */
-  async onCta() {
-    await carryDown('projection');
   },
 };

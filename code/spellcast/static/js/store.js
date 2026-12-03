@@ -18,7 +18,7 @@ export const TOOL_ROLES = {
 };
 // The same per stage: Instant Meshes is the texture baker in the Projection stage.
 export const STAGE_ROLES = {
-  images: 'image generator', mesh: '3D generator', omnitexture: 'image generator', retopo: 'retopology tool',
+  images: 'image generator', mesh: '3D generator', refine: '3D generator', omnitexture: 'image generator', retopo: 'retopology tool',
   projection: 'texture baker',
 };
 // Said while a tool loads: "Loading the image generator… (the first time takes about a minute)".
@@ -40,10 +40,15 @@ export const PROP_ENDED = new Set(['done', 'failed', 'cancelled']);
 // The stages from top to bottom, and the tool that runs each one by default (Instant Meshes does two).
 // Retopo has a choice of tools (STAGE_TOOLS): each prop's own method runs it (stageTool). Images runs on the
 // image generator spellcast3d-config.ini picks (imageTool); Omni-Texture on Qwen-Image 2.1 only (omniTool).
-export const STAGES = ['images', 'mesh', 'omnitexture', 'retopo', 'projection', 'rig'];
+// 3D-Refine is a page of its own, not a stage of the hub's: its jobs, tool and snapshots are the 3D stage's
+// (workStage; the hub's paths.PAGE_STAGES).
+export const STAGES = ['images', 'mesh', 'refine', 'omnitexture', 'retopo', 'projection', 'rig'];
+/** The hub's stage whose jobs, tool and snapshots a stage of the page shows. */
+export const workStage = (stage) => (stage === 'refine' ? 'mesh' : stage);
 export const STAGE_TOOL = {
   get images() { return imageTool(); },
   mesh: 'pixal3d',
+  refine: 'pixal3d',
   get omnitexture() { return omniTool(); },
   retopo: 'imesh',
   projection: 'imesh',

@@ -3,6 +3,7 @@
             "qwen": 7776},
   "open_browser": true,
   "gpu_exclusive": true,
+  "skip_stages": [],
   "forge":   {"ckpt_dirs": [], "extra_args": []},
   "pixal3d": {"low_vram": "auto", "attn_backend": "auto", "sage": "auto", "int8": "auto", "coarse_exact": true,
               "wave_size": 0, "allow_spill": false},

@@ -122,11 +122,12 @@ function putShape({ project, propId, glb }, shape) {
 }
 
 /**
- * busy() -> true while the stage works on the model: no stroke begins, Ctrl+Z / Ctrl+Y wait.
+ * busy() -> true while the stage works on the model: no stroke begins, Ctrl+Z / Ctrl+Y wait. brushUp() follows a
+ * click on Smooth or Sharpen that takes the brush up (the stage shows the bare shape: the map view None).
  * Returns {el (the layer over the viewport), bind({viewer, project, propId, glb, sculpted}), unbind(), flush(),
- * destroy()}.
+ * forget(), destroy()}.
  */
-export function createSculptBar({ busy = () => false } = {}) {
+export function createSculptBar({ busy = () => false, brushUp = () => {} } = {}) {
   let viewer = null;
   let sculptor = null;      // sculpt3d.js's, once a brush was taken up on this viewer
   let binding = null;       // {project, propId, glb, sculpted}
@@ -224,6 +225,7 @@ export function createSculptBar({ busy = () => false } = {}) {
       toast(sculptor.why, 'warn');
       brush.tool = null;
     }
+    if (toolUp()) brushUp();
     sync();
   }
 
@@ -322,6 +324,12 @@ export function createSculptBar({ busy = () => false } = {}) {
     }
   }
 
+  /** The model's file holds another shape than the one on screen now: nothing of this one is ever saved again. */
+  function forget() {
+    const s = session();
+    if (s) s.dead = true;
+  }
+
   async function resetShape() {
     const mine = binding;
     if (!mine || busy() || resetting || sculptor?.sculpting()) return;
@@ -335,7 +343,7 @@ export function createSculptBar({ busy = () => false } = {}) {
       // What the brushes did last goes into the file first: the hub then has the shape it was made with beside it.
       await s?.saver?.flush();
       const prop = await api('DELETE', `${propApi(mine.project, mine.propId)}/mesh/shape?glb=${encodeURIComponent(mine.glb)}`);
-      if (s) s.dead = true;           // the model on screen holds the sculpted shape: it is never saved again, ...
+      forget();                       // the model on screen holds the sculpted shape, ...
       bump('mesh', mine.propId);      // ... and the stage loads the file anew (bind() ends the reset)
       if (prop && projectId() === mine.project) replaceProp(prop);
     } catch (e) {
@@ -382,6 +390,8 @@ export function createSculptBar({ busy = () => false } = {}) {
       const s = session();
       return s ? saver(s).flush() : Promise.resolve();
     },
+    /** The stage put another model into the file (3D-Refine's "Reset to the original mesh") and loads it anew. */
+    forget,
     destroy() {
       this.unbind();
       stopList();

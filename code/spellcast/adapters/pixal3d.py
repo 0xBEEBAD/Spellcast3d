@@ -45,7 +45,8 @@ import httpx
 
 from .. import gpu, paths
 from ..install import models
-from ..projects import (GEOMETRIES, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views, mesh_geometry, mesh_source,
+from ..projects import (GEOMETRIES, REFINED_BEFORE, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views,
+                        front_given, mesh_fresh, mesh_geometry, mesh_source, refine_passes, refine_textured,
                         tileable_prop)
 from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, BatchItem, LaunchSpec, StageError,
                    ToolAdapter, ToolNeedsRestart)
@@ -90,6 +91,18 @@ HI3D_MISSING = ("Hi3D’s AI models are not on this PC yet, so this prop could n
                 "3D stage, press “Download” (or wait for the download to finish), or pick Pixal3D.")
 OUT_OF_VIDEO_MEMORY = "This prop needs more video memory than the card has free."
 CLOSE_GPU_PROGRAMS = "Close other programs that use the graphics card"
+# A 3D job's parameter "refine" (true): Hi3D goes over each prop's 3D model in the prop's own passes
+# (projects.refine_passes: at the grid the model was made at unless the artist picked others), and the model is then of
+# the last pass's grid. Hi3D reads the shape by the Front picture the artist gave (projects.front_given), else by the
+# prop's own; the texture is painted by the picture that lies over the model - the prop's own, or for the artist's own
+# model one Pixal3D draws of it (refine_imported), which is refined only with a Front picture given.
+REFINE_NO_MODEL = "This prop has no 3D model to refine yet: make it in 3D first."
+REFINE_NO_FRONT = ("This 3D model is your own, made from no picture: give it a Front picture in 3D-Refine's panel "
+                   "first. Hi3D refines its shape by that picture.")
+REFINE_OLDER_PICTURE = ("This prop's 3D model was made from another picture than the prop has now. Make it again in 3D "
+                        "first, then refine it.")
+REFINE_NEEDS_HI3D = ("Hi3D’s AI models are not on this PC yet, so this 3D model could not be refined. Refine it once "
+                     "their download is through (3D-Refine shows how far it is).")
 NO_GLB = ("Pixal3D reported success but no GLB file appeared. Check the Pixal3D log (Settings > Debugging) and "
           "try again.")
 
@@ -138,6 +151,8 @@ class Pixal3DAdapter(ToolAdapter):
         """The geometry a job asks for must be one there is (a prop's own is repaired when its project is read)."""
         if "geometry" in settings and settings["geometry"] not in GEOMETRIES:
             raise StageError("The shape must be made by Hi3D or Pixal3D. Pick it again under Shape in 3D.")
+        if settings.get("refine") is not None and settings["refine"] is not True:
+            raise StageError("A job either refines its props' 3D models or makes them. Reload the page and try again.")
 
     # ---- process lifecycle ----------------------------------------------
     def launch_spec(self, port: int, settings: dict[str, Any]) -> LaunchSpec:
@@ -225,12 +240,14 @@ class Pixal3DAdapter(ToolAdapter):
         makes it within the card's memory); without the multi-view models (several_ok false), from the front view
         alone. The artist hears of both. A seed below
         0 asks for a random one, which is drawn here and written into `params` (the job's BatchItem.params, the
-        same dict for its second attempt). Raises StageError for what the artist has to fix first."""
+        same dict for its second attempt). The artist's own model, refined, goes by a picture drawn from it, never by
+        the prop's (_refining). Raises StageError for what the artist has to fix first."""
         if tileable_prop(prop):
             raise StageError(TILEABLE)
         images = prop.get("images") or {}
-        views = sorted((v for v in effective_views(images) if v.get("view") in VIEW_AZIMUTH),
-                       key=lambda v: VIEW_ORDER.index(v["view"]))     # the front first
+        own = bool(params.get("refine")) and bool((prop.get("mesh") or {}).get("imported"))
+        views = [] if own else sorted((v for v in effective_views(images) if v.get("view") in VIEW_AZIMUTH),
+                                      key=lambda v: VIEW_ORDER.index(v["view"]))     # the front first
         warning: str | None = None
         if len(views) >= 2:
             if views[0]["view"] != "front":
@@ -243,6 +260,8 @@ class Pixal3DAdapter(ToolAdapter):
                  "rect": v.get("rect"), "azimuth": VIEW_AZIMUTH[v["view"]]} for v in views]
         if sent:
             image = sent[0]["image_path"]
+        elif own:
+            image = None
         else:
             chosen = images.get("chosen")
             if not chosen:
@@ -273,6 +292,8 @@ class Pixal3DAdapter(ToolAdapter):
         except (TypeError, ValueError):
             raise StageError("A mesh setting is not a number. Check seed, quality, detail and "
                              "texture size of this prop in 3D.") from None
+        if params.get("refine"):
+            body.update(self._refining(prop, params, prop_dir))
         out = prop_dir / "mesh" / "mesh.glb"
         out.parent.mkdir(parents=True, exist_ok=True)
         for stale in out.parent.glob("mesh.*.partial.glb"):   # left over if the hub was closed mid-run
@@ -281,6 +302,35 @@ class Pixal3DAdapter(ToolAdapter):
         partial = out.with_name(f"mesh.{uuid.uuid4().hex[:8]}.partial.glb")
         body["out_path"] = str(partial.resolve())
         return _Request(body, out, partial, warning)
+
+    @staticmethod
+    def _refining(prop: dict[str, Any], params: dict[str, Any], prop_dir: Path) -> dict[str, Any]:
+        """What a request that refines the prop's 3D model says over one that makes it (the parameter "refine": Hi3D's
+        passes, the prop's own): the model's file, Hi3D at the last pass's grid, a texture where the model has one
+        (refine_textured) and the job did not ask for the shape alone, and the model's own seed where it is known (the
+        same refinement gives the same model again). The Front picture the artist gave is the one Hi3D reads the shape by
+        (shape_picture). The artist's own model is its texture picture's source too: Pixal3D draws it
+        (refine_imported) - from the four sides where the prop's settings say so (refine_all_round). StageError where
+        there is no model, or the artist's own has no Front picture."""
+        made = prop.get("mesh") or {}
+        model = prop_dir / str(made.get("glb") or "missing")
+        if not made.get("glb") or not model.is_file():
+            raise StageError(REFINE_NO_MODEL)
+        if not mesh_fresh(prop):        # (Hi3D would carve one picture's shape by another)
+            raise StageError(REFINE_OLDER_PICTURE)
+        front = front_given(prop)
+        front_file = prop_dir / front if front else None
+        if made.get("imported") and (front_file is None or not front_file.is_file()):
+            raise StageError(REFINE_NO_FRONT)
+        seed = (made.get("stats") or {}).get("seed")
+        passes = refine_passes(made)
+        own = {"image_path": str(model.resolve()), "refine_imported": True,
+               "refine_all_round": params.get("refine_all_round") is True} if made.get("imported") else {}
+        shape = {"shape_picture": str(front_file.resolve())} if front_file is not None and front_file.is_file() else {}
+        return {"geometry": "hi3d", "resolution": passes[-1],
+                "textured": refine_textured(made) and params.get("textured") is not False,
+                "refine_from": str(model.resolve()), "refine_passes": list(passes), **own, **shape,
+                **({"seed": seed} if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else {})}
 
     def _result(self, prop: dict[str, Any], request: _Request, result: dict[str, Any]) -> dict[str, Any]:
         """The patch of a prop Pixal3D made (`result`: its entry's "result" in the batch). Everything the
@@ -293,14 +343,30 @@ class Pixal3DAdapter(ToolAdapter):
         # fraction of the time it really took, so it shows none.
         stats = {"seconds": None if result.get("resumed") else result.get("seconds"),
                  "seed": result.get("seed", request.body["seed"]),
+                 # the grid it was made at: Pixal3D lowers one that does not fit this PC's memory; Hi3D's mesh is
+                 # always the request's (what it reports is its texture's grid, which may be lower)
+                 "resolution": request.body["resolution"] if request.body["geometry"] == "hi3d"
+                 else _count(result.get("resolution"), request.body["resolution"]),
                  "views": _count(result.get("views"), used),
                  "mode": result["mode"] if result.get("mode") in MODES else "multi" if used > 1 else "single",
                  "warning": " ".join(warnings) or None,
                  "ss_retries": _count(result.get("ss_retries"), 0)}
-        return {"glb": f"mesh/{request.out.name}", "source": mesh_source(prop.get("images") or {}), "stats": stats,
-                "geometry": request.body["geometry"],
-                # (as Pixal3D says it made it: one that knows no such choice made the texture)
-                "textured": result.get("textured") is not False}
+        patch = {"glb": f"mesh/{request.out.name}", "source": mesh_source(prop.get("images") or {}), "stats": stats,
+                 "geometry": request.body["geometry"],
+                 # (as Pixal3D says it made it: one that knows no such choice made the texture)
+                 "textured": result.get("textured") is not False}
+        if request.body.get("refine_from"):
+            # The model stays the one its geometry made - or the artist's own, with its import's record and source -,
+            # refined: in which passes so far, and what the model said of itself before the first of them
+            # (projects.ProjectStore.unrefine gives that back with the model kept beside it).
+            was = prop.get("mesh") or {}
+            earlier = was.get("refined") if isinstance(was.get("refined"), dict) else {}
+            before = earlier.get("before") or {key: was.get(key) for key in REFINED_BEFORE}
+            done = earlier.get("passes") if isinstance(earlier.get("passes"), list) else []
+            patch.update(geometry=was.get("geometry"), source=was.get("source"), imported=was.get("imported"),
+                         unrefined=f"mesh/{UNREFINED}",
+                         refined={"passes": [*done, *request.body["refine_passes"]], "before": before})
+        return patch
 
     async def _start(self, ctx: BatchContext, requests: dict[str, _Request]) -> None:
         """POST /spellcast/batch. Raises ToolNeedsRestart when Pixal3D cannot take it now (no answer, or it
@@ -492,6 +558,11 @@ class Pixal3DAdapter(ToolAdapter):
                     return
                 raise StageError(NO_GLB)
             try:
+                # The model as it was - the file refined - is kept once: a model the record calls refined has its
+                # original beside it (a file of that name without the record's word is an older model's, left by a
+                # save that failed).
+                if request.body.get("refine_from") and not (item.prop.get("mesh") or {}).get("unrefined"):
+                    shutil.copy2(request.body["refine_from"], request.out.with_name(UNREFINED))
                 os.replace(request.partial, request.out)
             except OSError:
                 raise StageError(f"Could not save mesh/{request.out.name}: it may be open in another program. "
@@ -521,12 +592,13 @@ def _failure(error: Any, request: _Request) -> str:
     the hub's own (see MV_MISSING), and for "missing_file" of a prop set to Hi3D while Hi3D's networks are not here
     (HI3D_MISSING); for every other kind Pixal3D's."""
     error = error if isinstance(error, dict) else {}
-    if error.get("kind") == "oom":
-        return _oom_message(request.body["resolution"])
+    refining = bool(request.body.get("refine_from"))
+    if error.get("kind") == "oom":      # (a refinement has one quality: none lower to offer)
+        return _oom_message(1024 if refining else request.body["resolution"])
     if error.get("kind") == "mv_missing":
         return MV_MISSING
     if error.get("kind") == "missing_file" and request.body.get("geometry") == "hi3d" and not models.hi3d_on_disk():
-        return HI3D_MISSING if paths.hi3d_code_here() else HI3D_NOT_HERE
+        return HI3D_NOT_HERE if not paths.hi3d_code_here() else REFINE_NEEDS_HI3D if refining else HI3D_MISSING
     detail = error.get("detail")
     if isinstance(detail, str) and detail:
         return detail

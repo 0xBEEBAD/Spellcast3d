@@ -350,13 +350,16 @@ def test_a_progress_file_of_an_earlier_run_is_ignored(tmp_path: Path) -> None:
     asyncio.run(main())
 
 
-def test_the_installer_dies_with_the_hub_and_can_run_again(tmp_path: Path) -> None:
+def test_the_installer_can_run_again_and_dies_with_the_hub_for_good(tmp_path: Path) -> None:
     pidfile = tmp_path / "installer.pid"
-    installer = Installer(tmp_path, [["pid", str(pidfile)], ["progress", progress("pixal3d", pixal3d=(
-        "running", "Downloading the AI models", 0.1))], ["wait_for", str(tmp_path / "never")]])
+    installer = Installer(tmp_path, [["exit", 3]])
 
     async def main() -> None:
         installer.bg.start()
+        await until(lambda: installer.bg.snapshot()["finished"], what="the run that fails")
+        installer.set_steps([["pid", str(pidfile)], ["progress", progress("pixal3d", pixal3d=(
+            "running", "Downloading the AI models", 0.1))], ["wait_for", str(tmp_path / "never")]])
+        installer.bg.restart()                                      # "Try again" after a failure
         await until(lambda: pidfile.exists() and pidfile.read_text(), what="the installer")
         pid = int(pidfile.read_text())
         with pytest.raises(ToolError) as e:
@@ -364,12 +367,13 @@ def test_the_installer_dies_with_the_hub_and_can_run_again(tmp_path: Path) -> No
         assert e.value.status_code == 409
         await installer.bg.close()
         assert not pid_alive(pid)
-
-        installer.set_steps([["exit", 0]])
-        installer.bg.restart()                                      # "Try again" after a failure
-        await until(lambda: installer.bg.snapshot()["finished"], what="the second run")
-        assert installer.bg.snapshot()["error"] is None
-        await installer.bg.close()
+        # The hub is going: who waited for the installer to be through (Hi3D's measurement runs it once more) starts
+        # no new one behind the hub's back.
+        killed = installer.bg.proc
+        pidfile.unlink()
+        installer.bg.restart()
+        await asyncio.sleep(0.5)
+        assert installer.bg.proc is killed and installer.bg.finished() and not pidfile.exists()
 
     asyncio.run(main())
 

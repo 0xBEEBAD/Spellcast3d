@@ -433,8 +433,49 @@ def test_the_shape_a_prop_makes_is_the_hubs() -> None:
     choices, page = json.loads(run.stdout)
     assert choices == list(GEOMETRIES)
     assert page == [mesh_geometry(s) for s in settings] == ["pixal3d", "hi3d", "pixal3d", "pixal3d", "pixal3d"]
-    mesh_js = (RULES.parent / "mesh.js").read_text(encoding="utf-8")
-    assert f"const HI3D_BYTES = {models.HI3D_BYTES:_};" in mesh_js
+    hi3d_js = (RULES.parent / "hi3d.js").read_text(encoding="utf-8")
+    assert f"const HI3D_BYTES = {models.HI3D_BYTES:_};" in hi3d_js
+
+
+def test_the_passes_a_refinement_runs_are_the_hubs() -> None:
+    """rules.js REFINE_PASSES / meshGrid / refineChoices / refinePasses == projects.REFINE_PASSES / mesh_grid /
+    refine_choices / refine_passes, for models made at either grid (or with none noted), the artist's own, and every
+    pick, also ones that are none."""
+    from spellcast.projects import REFINE_PASSES, mesh_grid, refine_choices, refine_passes
+
+    picks = [None, *[list(passes) for passes in REFINE_PASSES], [512], [1536, 1024], "1536", []]
+    meshes = [{"glb": "mesh/mesh.glb", "stats": stats, "imported": imported,
+               "settings": {"resolution": quality, "refine_passes": picked}}
+              for stats in ({"resolution": 1024}, {"resolution": 1536}, {"resolution": 1280}, {})
+              for imported in (None, {"materials": []})
+              for quality in (1024, 1536) for picked in picks]
+    script = (f"import {{ REFINE_PASSES, meshGrid, refineChoices, refinePasses }} from {json.dumps(RULES.as_uri())};\n"
+              f"console.log(JSON.stringify([REFINE_PASSES, {json.dumps(meshes)}"
+              f".map((mesh) => [meshGrid({{ mesh }}), refineChoices({{ mesh }}), refinePasses({{ mesh }})])]));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    known, page = json.loads(run.stdout)
+    assert [tuple(passes) for passes in known] == list(REFINE_PASSES)
+    assert page == [[mesh_grid(mesh), [list(p) for p in refine_choices(mesh)], list(refine_passes(mesh))]
+                    for mesh in meshes]
+
+
+def test_whether_a_refinement_makes_the_texture_again_is_the_hubs() -> None:
+    """rules.js refineTextured == projects.refine_textured: a model made with or without its texture, the artist's own
+    with or without a base colour map, and one of theirs refined already (its own flag then)."""
+    from spellcast.projects import refine_textured
+
+    maps = [[], [{"role": "normal"}], [{"role": "basecolor"}], [{"role": "orm"}, {"role": "basecolor"}]]
+    meshes = [{"glb": "mesh/mesh.glb", "textured": textured} for textured in (True, False, None)]
+    meshes += [{"glb": "mesh/imported_001.glb", "textured": textured, "refined": refined,
+                "imported": {"materials": [{"name": "a", "maps": found}, {"name": "b", "maps": []}]}}
+               for found in maps for textured in (True, False) for refined in (None, {"passes": [1536]})]
+    script = (f"import {{ refineTextured }} from {json.dumps(RULES.as_uri())};\n"
+              f"console.log(JSON.stringify({json.dumps(meshes)}.map((mesh) => refineTextured({{ mesh }}))));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == [refine_textured(mesh) for mesh in meshes]
+    assert [refine_textured(mesh) for mesh in meshes[3::4]] == [False, False, True, True], "imported, not refined"
 
 
 _ST = "omnitexture/ot_002/omnitexture.glb"

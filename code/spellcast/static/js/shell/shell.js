@@ -6,13 +6,13 @@
 
 import { api } from '../api.js';
 import { h, isTyping } from '../dom.js';
-import { STAGES, boxesOf, draftOf, emit, on, stageTool, store } from '../store.js';
+import { STAGES, boxesOf, draftOf, emit, on, stageTool, store, workStage } from '../store.js';
 import { updateUi, warmTool } from '../actions.js';
 import { warmAsk } from '../stages/rules.js';
 import { spinner } from '../controls.js';
 import { ShellRefusal, dialogOpen, toast, toastError } from '../ui.js';
 import { syncThumbs } from '../stages/thumbs.js';
-import { heldOnTheWay, loadViews, nextStage } from './stages.js';
+import { callToAction, heldOnTheWay, loadViews } from './stages.js';
 import { createPropList } from './proplist.js';
 import { createColumn } from './column.js';
 import { createBench } from './bench.js';
@@ -113,8 +113,8 @@ function renderNow() {
   if (state.mounted === state.stage) guard(() => view.update(ctx));
   const shown = shownId();
   list.render(ctx, view, shown);
-  column.render(view, ctx, shown);
-  statusLine.render(state.stage, shown);
+  column.render(view, ctx, shown, guard(() => callToAction(state.views, state.stage, makeCtx)) || null);
+  statusLine.render(workStage(state.stage), shown);
   // The tiles' small pictures (and the views' snapshots) are made in the background.
   syncThumbs(state.stage, state.settled);
 }
@@ -192,17 +192,6 @@ function pick(id) {
 }
 
 /**
- * A click on the box beside a prop's tile (view.tileCheck): the view on screen ticks it or not (view.checkTile), and
- * the page is drawn again so the box shows it at once (a box that lags gets a second click, which undoes the first).
- */
-function check(id) {
-  const view = state.views?.[state.stage];
-  if (!view?.checkTile || state.mounted !== state.stage || state.moving) return;
-  guard(() => view.checkTile(id, makeCtx()));
-  refresh();
-}
-
-/**
  * The artist typed in the boxes on a prop's tile (view.tileSizes): the view on screen keeps the numbers
  * (view.sizeTile), and the page is drawn again with them.
  */
@@ -210,6 +199,17 @@ function sizes(id, values, places) {
   const view = state.views?.[state.stage];
   if (!view?.sizeTile || state.mounted !== state.stage) return;
   guard(() => view.sizeTile(id, values, makeCtx(), places));
+  refresh();
+}
+
+/**
+ * A click on one of the buttons on a prop's tile (view.tileChoice): the view on screen keeps the pick (view.chooseTile),
+ * and the page is drawn again so the buttons show it at once (one that lags gets a second click).
+ */
+function choose(id, value) {
+  const view = state.views?.[state.stage];
+  if (!view?.chooseTile || state.mounted !== state.stage || state.moving) return;
+  guard(() => view.chooseTile(id, value, makeCtx()));
   refresh();
 }
 
@@ -289,22 +289,21 @@ const working = { cta: false, plus: false, row: false };
 
 async function onCta() {
   const view = state.views?.[state.stage];
-  if (!view || state.moving || working.cta) return;
-  const ctx = makeCtx();
-  const gate = guard(() => view.ctaEnabled(ctx)) || { enabled: false };
-  if (!gate.enabled) {
-    // Nothing to make here yet (no picture, no model...): the button still leads down, as the only way to
-    // the next stage (its own "+" may import what this stage has not made). The last stage, and one that holds
-    // the props back (gate.blocked), say why not.
-    const down = nextStage(state.stage);
-    if (down && !gate.blocked) await goto(down, { follow: true });
-    else column.refuse('cta', gate.hint);
+  const cta = view && guard(() => callToAction(state.views, state.stage, makeCtx));
+  if (!cta || state.moving || working.cta) return;
+  if (!cta.gate.enabled) {
+    // Nothing to make yet (no picture, no model...): the button still leads down, as the only way to the next
+    // stage (its own "+" may import what this stage has not made). A stage that holds the props back
+    // (gate.blocked) says why not.
+    if (!cta.gate.blocked) await goto(cta.next, { follow: true });
+    else column.refuse('cta', cta.gate.hint);
     return;
   }
   working.cta = true;
   column.busy('cta', true);
   try {
-    await view.onCta(ctx);
+    await view.leave?.(makeCtx());                                  // what this stage still has on its way
+    await state.views[cta.next].enter.run?.(makeCtx(cta.next));     // what the stage entered needs queued
   } catch (e) {
     if (e instanceof ShellRefusal) column.refuse('cta', e.message);
     else toastError(e);
@@ -313,9 +312,7 @@ async function onCta() {
     working.cta = false;
     column.busy('cta', false);
   }
-  const next = nextStage(state.stage);
-  if (next) await goto(next, { follow: true });
-  else refresh();
+  await goto(cta.next, { follow: true });
 }
 
 /** The stage's own button: works on the props right in this stage (view.rowAction), without moving on. */
@@ -381,7 +378,7 @@ export async function mountShell(host) {
   initMotion();
   initTooltips();
   statusLine = createStatusLine({ go: (s) => goto(s) });
-  list = createPropList({ select, pick, check, sizes });
+  list = createPropList({ select, pick, sizes, choose });
   column = createColumn({ list, statusLine }, {
     go: (s) => goto(s), cta: onCta, plus: onPlus, row: onRowAction,
   });
@@ -397,6 +394,12 @@ export async function mountShell(host) {
   document.addEventListener('keydown', onKey);
 
   state.views = await loadViews();
+  // Which stages the artist skips (stages.js): known a moment after the page opens, none skipped until then.
+  api('GET', '/api/settings').then((settings) => {
+    store.settings ??= settings;
+    emit('settings');
+  }).catch((e) => console.error(e));
+  on('settings', refresh);
   on('project', ({ opened } = {}) => (opened ? enterProject() : refresh()));
   on('prop', refresh);
   on('jobs', refresh);

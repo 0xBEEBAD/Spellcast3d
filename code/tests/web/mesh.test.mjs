@@ -149,7 +149,8 @@ const load = (path) => import(new URL(`js/${path}`, STATIC));
 
 const { store } = await load('store.js');
 const { GEOMETRIES, madeWith, meshGeometry } = await load('stages/rules.js');
-const { HI3D_SITE, POWERED_BY_HI3D, SHAPES, agreeToHi3d, hi3dNote, default: MESH } = await load('stages/mesh.js');
+const { HI3D_SITE, POWERED_BY_HI3D, agreeToHi3d } = await load('stages/hi3d.js');
+const { SHAPES, shapeNote, default: MESH } = await load('stages/mesh.js');
 
 const IDS = ['qwen', 'pixal3d', 'imesh', 'lato2', 'triflow'];
 const tools = () => Object.fromEntries(IDS.map((t) => [t, {
@@ -279,35 +280,54 @@ test('the credit stays while the model shown was made with Hi3D, whatever the pr
   view = mount(prop('pixal3d', 'pixal3d'));
   assert.equal(view.chip.hidden, true, 'made with Pixal3D, set to Pixal3D');
   MESH.unmount();
+  const refined = prop('pixal3d', 'pixal3d');
+  refined.mesh.refined = { passes: 1 };
+  view = mount(refined);
+  assert.equal(view.chip.hidden, false, 'made with Pixal3D and refined by Hi3D');
+  MESH.unmount();
   view = mount(prop(undefined));
   assert.ok(view.seg.children[1].classList.contains('on') && view.chip.hidden, 'a prop of before the choice: Pixal3D');
+  MESH.unmount();
+});
+
+test('the artist\'s own model, refined in 3D-Refine: its import\'s maps are said to be those of the model as imported', () => {
+  const own = prop('pixal3d', 'pixal3d');
+  own.mesh = { ...own.mesh, source: 'mesh/import_001/dragon.obj', imported: { materials: [{ name: 'default', maps: [] }] } };
+  const said = (view) => view.host.byClass('hint').map((e) => e.textContent).filter((words) => words.startsWith('Refined in 3D-Refine'));
+  let view = mount(own);
+  assert.deepEqual(said(view), []);
+  MESH.unmount();
+  own.mesh.refined = { passes: [1536] };
+  view = mount(own);
+  assert.equal(said(view).length, 1);
+  assert.match(said(view)[0], /Apply converts it again, in the refined model’s place/);
   MESH.unmount();
 });
 
 test('Hi3D\'s AI models missing: the panel says so, its button starts their download, and the note follows it', async () => {
   const missing = { available: false, code: true, downloading: false, waiting: false, finishing: false, done_bytes: 0,
     total_bytes: HI3D_BYTES, error: null };
-  assert.equal(hi3dNote(prop('hi3d'), status()), null, 'they are here');
-  assert.equal(hi3dNote(prop('pixal3d'), status(missing)), null, 'a prop set to Pixal3D needs none');
-  assert.equal(hi3dNote(prop('hi3d'), { tools: tools() }), null, 'a hub that says nothing of them: nothing to say');
-  assert.deepEqual(hi3dNote(prop('hi3d'), status(missing)), {
+  assert.equal(shapeNote(prop('hi3d'), status()), null, 'they are here');
+  assert.equal(shapeNote(prop('pixal3d'), status(missing)), null, 'a prop set to Pixal3D needs none');
+  assert.equal(shapeNote(prop('hi3d'), { tools: tools() }), null, 'a hub that says nothing of them: nothing to say');
+  assert.deepEqual(shapeNote(prop('hi3d'), status(missing)), {
     text: 'Hi3D needs a one-time 11.4 GB download of its AI models.', button: 'Download (11.4 GB)', failed: false,
     fraction: null,
   });
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, downloading: true, done_bytes: HI3D_BYTES * 0.4 })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, downloading: true, done_bytes: HI3D_BYTES * 0.4 })), {
     text: 'Downloading Hi3D’s AI models (11.4 GB)… 40%', button: null, failed: false, fraction: 0.4,
   }, 'the download runs');
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, downloading: true, waiting: true })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, downloading: true, waiting: true })), {
     text: 'Hi3D’s AI models wait for the installer to finish…', button: null, failed: false, fraction: 0,
   });
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, available: true, finishing: true, done_bytes: HI3D_BYTES })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, available: true, finishing: true, done_bytes: HI3D_BYTES })), {
     text: 'Hi3D’s AI models are here. Measuring its convolutions on the graphics card (a few minutes; keep heavy programs closed)…',
     button: null, failed: false, fraction: null,
   }, 'the files are there: the hub measures Hi3D\'s convolutions');
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, error: 'The drive ran out of space.' })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, error: 'The drive ran out of space.' })), {
     text: 'The drive ran out of space.', button: 'Try again', failed: true, fraction: null,
   }, 'the download stopped: the hub says why');
-  assert.deepEqual(hi3dNote(prop('hi3d'), status({ ...missing, code: false })), {
+  assert.deepEqual(shapeNote(prop('hi3d'), status({ ...missing, code: false })), {
     text: 'Hi3D is not part of this Spellcast3D yet. Pick Pixal3D.', button: null, failed: false, fraction: null,
   }, 'without its code no download makes it work');
   // picking Hi3D asks nothing while its models are here, or on their way (the question itself needs a browser's dialog)
@@ -379,7 +399,7 @@ test('a tileable texture is no object: the 3D stage says it gets no 3D model and
   MESH.unmount();
 });
 
-test('"Generate 3D" and "Without textures" in the viewport\'s corner make the models that are missing; nothing starts by arriving, and the stage holds its props until each has one', async () => {
+test('"Generate 3D" and "Textures: ON | OFF" in the viewport\'s corner make the models that are missing; nothing starts by arriving, and the stage holds its props until each has one', async () => {
   const sent = [];
   globalThis.fetch = async (path, init = {}) => {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : null;
@@ -402,24 +422,29 @@ test('"Generate 3D" and "Without textures" in the viewport\'s corner make the mo
   store.project.props = [picture('p_1'), picture('p_2'), model('made'), texture, own, blank];
   update();
   const [row] = host.byClass('ms-go-row');
-  const [whole, plain] = row.children;
+  const [whole, textures] = row.children;
+  const [on, off] = textures.byClass('seg-btn');
   assert.equal(row.parentNode, host.byClass('sv-stagebox')[0], 'in the viewport');
-  assert.deepEqual([whole.textContent, plain.textContent, whole.disabled, plain.disabled],
-    ['Generate 3D2', 'Without textures', false, false], 'the two props with a picture and no model');
+  assert.deepEqual([whole.textContent, textures.textContent, whole.disabled, on.classList.contains('on')],
+    ['Generate 3D2', 'Textures:ONOFF', false, true], 'the two props with a picture and no model, with their textures');
   assert.match(whole.title, /^Makes the 3D models of 2 props\. Each gets its shape and its texture\.$/);
-  assert.match(plain.title, /^Makes the 3D models of 2 props\. Each gets its shape and its UVs, with plain grey maps/);
   assert.deepEqual(sent, [], 'arriving in the stage starts nothing');
   // The stage holds its props back until each that can have a 3D model has one: never for a tileable texture, a
   // prop without a picture, or the artist's own model.
   assert.deepEqual(MESH.ctaEnabled(), { enabled: false, blocked: true,
     hint: '2 props have no 3D model yet: press “Generate 3D” in the corner of the viewport first.' });
-  plain.click();
+  // Textures OFF: the shapes alone, and the project keeps that choice for the stage.
+  off.click();
+  assert.deepEqual(store.project.ui.textures, { mesh: false });
+  assert.match(whole.title, /^Makes the 3D models of 2 props\. Each gets its shape alone, with plain grey maps/);
+  whole.click();
   await settle();
   assert.deepEqual(sent, [{ stage: 'mesh', project: 'Props', prop_ids: ['p_1', 'p_2'], tool: 'pixal3d', params: { textured: false } }]);
   store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', status: 'running', prop_ids: ['p_1', 'p_2'],
     progress: { fraction: 0.1, message: 'Sculpting the shape' }, errors: {} })];
   update();
-  assert.deepEqual([whole.textContent, whole.disabled, plain.disabled], ['Generating 3D…', true, true]);
+  assert.deepEqual([whole.textContent, whole.disabled], ['Generating 3D…', true]);
+  on.click();
   assert.deepEqual(MESH.ctaEnabled(), { enabled: false, blocked: true, hint: 'The 3D models are being made. Wait until they are done.' });
   // Made: nothing waits, and the buttons offer every model made from a picture again - asked first.
   store.jobs = [];

@@ -8,8 +8,8 @@ picks, into models/qwen-image (the one file the installer no longer fetches sinc
 default; the default --model, as before there was a choice), or "flux3", FLUX.3 Image Klein's three files (its
 denoiser of that size, its text encoder and its VAE) into models/flux3-klein. A denoiser of a bigger size already in
 the folder stands in for the configured one (install/models.py size_on_disk): only what is missing besides is fetched.
-Or "hi3d", Hi3D's AI models (the 3D stage's second Shape: install/models.py HI3D_FILES, 11.4 GB in four folders) into
-models/hi3d, when a prop is set to Hi3D (--quality is Qwen-Image's then, unused). A file put into the folder by hand is
+Or "hi3d", Hi3D's AI models (3D-Refine and the 3D stage's second Shape: install/models.py HI3D_FILES, 11.4 GB in four
+folders) into models/hi3d, which the hub asks for once the installer is through (--quality is Qwen-Image's then, unused). A file put into the folder by hand is
 checked once against its pin before anything is fetched (a wrong one is removed and fetched again), as the installer
 does with its own.
 It is the installer's own downloader (install/models.py download_file: HTTPS from the pinned HuggingFace commit,

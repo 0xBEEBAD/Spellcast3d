@@ -197,6 +197,12 @@ STAGE_TOOLS: dict[str, tuple[str, ...]] = {
     "projection": (IMESH,),
     "rig": (),
 }
+# The page's stages (store.js STAGES): the hub's own, and "refine" after the 3D models - a page of its own for a
+# second pass over them, whose jobs are the 3D stage's with the parameter "refine" (adapters/pixal3d.py).
+PAGE_STAGES: tuple[str, ...] = ("images", "mesh", "refine", "omnitexture", "retopo", "projection", "rig")
+# The stages an artist may have the page pass over (the setting "skip_stages", the header's "Skip"): the page's
+# buttons that lead from stage to stage go round them. The hub makes nothing of it: every stage's work can be asked for.
+SKIPPABLE_STAGES: tuple[str, ...] = ("refine", "omnitexture", "retopo", "projection")
 
 
 def venv_dir(venv_id: str) -> Path:

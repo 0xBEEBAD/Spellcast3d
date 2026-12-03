@@ -927,11 +927,19 @@ class Viewer {
 
   /** The model back as it was made, no move and no turn -> that placement, or null without a model. */
   placeBack() {
+    return this.placeAt(null);
+  }
+
+  /**
+   * The model where `placement` ({move, turn}; null: as it was made) puts it in its saved files (Ctrl+Z, Ctrl+Y)
+   * -> that placement, read back, or null without a model.
+   */
+  placeAt(placement) {
     const object = this.current?.children[0];
     if (!object) return null;
     const origin = this.fileOrigin();
-    object.position.copy(origin);
-    object.quaternion.identity();
+    object.position.copy(origin).add(new THREE.Vector3().fromArray(placement?.move || [0, 0, 0]));
+    object.quaternion.fromArray(placement?.turn || [0, 0, 0, 1]);
     return this.readPlaced(origin);
   }
 

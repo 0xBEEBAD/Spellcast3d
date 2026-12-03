@@ -24,12 +24,14 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from spellcast import model_downloads, paths
+from spellcast import installer_bg, model_downloads, paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.install import components, models
 from spellcast.install.components import InstallError
+from spellcast.installer_bg import BackgroundInstall
 from spellcast.jobs import JobError
+from spellcast.procman import ToolError
 from spellcast.projects import (DEFAULT_GEOMETRY, GEOMETRIES, ProjectError, ProjectStore, check_mesh_settings,
                                 default_geometry, mesh_geometry)
 from spellcast.server import create_app
@@ -241,6 +243,52 @@ def test_api_status_says_whether_hi3d_is_on_this_pc(tmp_path: Path, monkeypatch:
         assert refused.status_code == 409 and "not part of this Spellcast3D" in refused.json()["detail"]
 
 
+def test_the_hub_fetches_hi3d_after_the_installer_only_where_it_was_started_to(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """create_app(fetch_hi3d=True), the real hub's choice: /api/status says Hi3D's models wait for the installer,
+    then the download is started. Without the choice (every other test's hub) an installer starts no download."""
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<h1>Spellcast3D</h1>", encoding="utf-8")
+    started: list[str] = []
+    monkeypatch.setattr(model_downloads.BackgroundDownload, "start", lambda self: started.append(self.model))
+    go = tmp_path / "go"
+
+    def hub(name: str, **choice: Any) -> Any:
+        script = f"import pathlib, time\nwhile not pathlib.Path({str(go)!r}).exists():\n    time.sleep(0.05)\n"
+        installer = BackgroundInstall([sys.executable, "-c", script], progress_file=tmp_path / f"{name}.json",
+                                      lock_file=tmp_path / f"{name}.lock")
+        return create_app({"pixal3d": FakeAdapter("pixal3d", "mesh", True, tmp_path)}, settings=make_settings(tmp_path),
+                          store=ProjectStore(tmp_path / name), static_dir=static, logs_dir=tmp_path / "logs",
+                          installer=installer, **choice)
+
+    def hi3d(client: TestClient) -> dict[str, Any]:
+        return client.get("/api/status").json()["hi3d"]
+
+    with TestClient(hub("chosen", fetch_hi3d=True), base_url="http://127.0.0.1") as chosen, \
+            TestClient(hub("plain"), base_url="http://127.0.0.1") as plain:
+        waiting = hi3d(chosen)
+        assert (waiting["downloading"], waiting["waiting"], waiting["available"]) == (True, True, False)
+        assert hi3d(plain)["downloading"] is False and started == []
+        go.write_text("", encoding="utf-8")
+        deadline = time.monotonic() + 20
+        while started != ["hi3d"] or chosen.get("/api/status").json()["install"]["running"] \
+                or plain.get("/api/status").json()["install"]["running"]:
+            assert time.monotonic() < deadline, started
+            time.sleep(0.05)
+        time.sleep(0.3)
+        assert started == ["hi3d"], "the hub that was not started to fetch it starts no download"
+        assert hi3d(chosen)["waiting"] is False
+        # the installer run again by the artist (a part had failed): once it is through, Hi3D is asked for again
+        assert chosen.post("/api/install/start").status_code == 200 and plain.post("/api/install/start").status_code == 200
+        deadline = time.monotonic() + 20
+        while started != ["hi3d", "hi3d"] or plain.get("/api/status").json()["install"]["running"]:
+            assert time.monotonic() < deadline, started
+            time.sleep(0.05)
+        time.sleep(0.3)
+        assert started == ["hi3d", "hi3d"]
+
+
 FAKE_HI3D_DOWNLOAD = r'''
 import json, sys, time
 from pathlib import Path
@@ -305,6 +353,98 @@ def test_the_download_runs_the_stand_in_script_then_measures_hi3ds_convolutions(
         await bg.close()
 
     asyncio.run(main())
+
+
+def test_hi3ds_models_are_fetched_once_the_installer_is_through(tmp_path: Path) -> None:
+    """hi3d_with_the_installation: the download starts by itself after the installer, where Hi3D can be used; never
+    before the installer has finished, nor where Pixal3D or Hi3D's code is missing; a drive without room is the
+    download's error, which the page shows with its "Try again"."""
+    class Download:
+        def __init__(self, refuse: str = "") -> None:
+            self.started, self.error, self.refuse = 0, None, refuse
+
+        def start(self) -> None:
+            if self.refuse:
+                raise ToolError(self.refuse)
+            self.started += 1
+
+    class Install:
+        through = False
+
+        def finished(self) -> bool:
+            return self.through
+
+    async def main() -> None:
+        install, download = Install(), Download()
+        fetch = asyncio.create_task(model_downloads.hi3d_with_the_installation(download, install, lambda: True, 0.01))
+        await asyncio.sleep(0.05)
+        assert download.started == 0 and not fetch.done(), "the installer is still at work"
+        install.through = True
+        await asyncio.wait_for(fetch, 5)
+        assert download.started == 1
+        unusable = Download()
+        await model_downloads.hi3d_with_the_installation(unusable, install, lambda: False, 0.01)
+        assert unusable.started == 0 and unusable.error is None
+        full = Download("There is not enough free space on drive C: for Hi3D's AI models.")
+        await model_downloads.hi3d_with_the_installation(full, install, lambda: True, 0.01)
+        assert full.started == 0 and full.error == "There is not enough free space on drive C: for Hi3D's AI models."
+
+    asyncio.run(main())
+    never_ran = BackgroundInstall([sys.executable, "-c", "pass"], progress_file=tmp_path / "progress.json",
+                                  lock_file=tmp_path / ".install.lock")
+    assert never_ran.finished() and never_ran.settled()
+
+
+def test_hi3ds_convolutions_are_measured_by_the_installer_run_once_more(tmp_path: Path,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    """hi3d_measured: with an installer the step is the installer's - run again once it is through with its own work,
+    and waited for - so the card is freed and the GPU jobs wait as for every measurement; without one, the step runs
+    here (hi3d_calibration)."""
+    class Install:
+        def __init__(self) -> None:
+            self.busy, self.runs = True, 0
+
+        def finished(self) -> bool:
+            return not self.busy
+
+        def restart(self) -> None:
+            assert not self.busy, "never while a run is under way"
+            self.runs, self.busy = self.runs + 1, True
+
+    alone: list[Path] = []
+
+    async def calibration(log_file: Path) -> None:
+        alone.append(log_file)
+
+    monkeypatch.setattr(model_downloads, "hi3d_calibration", calibration)
+
+    async def main() -> None:
+        install = Install()
+        measured = asyncio.create_task(model_downloads.hi3d_measured(tmp_path / "log", install, 0.01))
+        await asyncio.sleep(0.05)
+        assert install.runs == 0 and not measured.done(), "the installer is still at its own work"
+        install.busy = False
+        await _until(lambda: install.runs == 1, what="the installer's run for the measurement")
+        await asyncio.sleep(0.05)
+        assert not measured.done(), "the measurement is under way"
+        install.busy = False
+        await asyncio.wait_for(measured, 5)
+        assert install.runs == 1 and alone == []
+        await model_downloads.hi3d_measured(tmp_path / "log")
+        assert alone == [tmp_path / "log"]
+
+    asyncio.run(main())
+    waiting = BackgroundInstall([sys.executable, "-c", "pass"], progress_file=tmp_path / "progress.json",
+                                lock_file=tmp_path / ".install.lock")
+
+    async def another_installer_holds_the_lock() -> None:
+        monkeypatch.setattr(installer_bg, "lock_held", lambda lock_file: True)
+        waiting.start()
+        await asyncio.sleep(0.05)
+        assert not waiting.finished(), "waiting for another installer is not being through"
+        await waiting.close()
+
+    asyncio.run(another_installer_holds_the_lock())
 
 
 def test_hi3ds_calibration_step_runs_pixal3ds_calibration_for_spconv_alone(tmp_path: Path,
@@ -470,7 +610,7 @@ def test_hi3ds_models_are_no_part_of_pixal3ds_install(hi3d_small: dict[str, byte
     assert "Hi3D" not in pixal.missing_files() and components.hi3d_work() is None
     assert pixal.models_gb == pytest.approx(components.PIXAL3D_MODELS_BYTES / 1e9)
     assert pixal.size_gb == pytest.approx(40.0 + models.PIXAL3D_COPIES_BYTES / 1e9 + components.HI3D_PACKAGES_GB)
-    assert "separate 11.4 GB download" in pixal.about and "33 GB" in pixal.about
+    assert "11.4 GB more: their download follows by itself" in pixal.about and "33 GB" in pixal.about
     monkeypatch.setattr(models, "download_file", lambda *a: pytest.fail("downloaded"))
     _install_quietly(monkeypatch)
     ctx = _RecordingCtx()

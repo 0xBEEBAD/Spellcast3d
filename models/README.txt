@@ -122,11 +122,11 @@
 
 	Keep the models on the same drive as Spellcast3D.
 
-	HI3D  (the 3D stage's "Shape": finer shapes, refined from Pixal3D's)
+	HI3D  (3D-Refine, and the 3D stage's "Shape": finer shapes, refined from Pixal3D's)
 
-		hi3d\             Hi3D's AI models, about 11.4 GB. Optional, and never part of the
-		                  installation: this folder stays empty until you press
-		                  "Download (11.4 GB)" in the 3D stage (pick Hi3D under Shape).
+		hi3d\             Hi3D's AI models, about 11.4 GB. Their download starts by itself
+		                  once the installation is through; nothing waits for it but
+		                  3D-Refine and props set to Hi3D, which say so meanwhile.
 		                  Hi3Dv1.0\ (Hi3D's networks with its LICENSE and NOTICE, from
 		                  huggingface.co/hi3d-official/Hi3Dv1.0),
 		                  dinov2-large\ (huggingface.co/facebook/dinov2-large),
@@ -135,10 +135,10 @@
 		                  shape_enc_next_dc_f16c32_fp16 files of
 		                  huggingface.co/microsoft/TRELLIS.2-4B)
 
-	Already have them? Put them here in these folders before you press Download (or
+	Already have them? Put them here in these folders before the first start (or
 	Spellcast3D finds the ones in your HuggingFace download folder by itself, on the same
 	drive): only what is missing is then downloaded. Without them, props set to Pixal3D work
-	as before, and the 3D stage offers the download for props set to Hi3D.
+	as before; 3D-Refine and the 3D stage offer to try the download again where it stopped.
 
 	Hi3D is under the Hi3D Open License Agreement Version 1.0 (models\hi3d\Hi3Dv1.0\LICENSE),
 	with its Acceptable Use Policy; DINOv2 is Apache-2.0, CLIP and TRELLIS.2's encoder MIT.

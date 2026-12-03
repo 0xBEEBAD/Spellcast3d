@@ -1,5 +1,5 @@
-"""The optional models (two of the Images stage's, and Hi3D's): whether they are on disk, and their download when the
-artist asks for one.
+"""The models that are a download of their own (two of the Images stage's, on the artist's request, and Hi3D's, which
+the hub fetches with the installation): whether they are on disk, and their download.
 
 Three of them (install/models.py OPTIONAL_MODELS; MODELS here says how the hub names and places each):
 - "full", the full Qwen-Image 2.1 (4.2 GB at the default size Q4_K_M).
@@ -14,13 +14,14 @@ Three of them (install/models.py OPTIONAL_MODELS; MODELS here says how the hub n
   install/sdcpp.py ENGINE_HAS_FLUX3 / engine_draws): without, the page shows it disabled and the hub refuses its
   download. A copy already on this PC is linked instead of downloaded (the download script: the installer's sources,
   and by name a file already in models\\qwen-image, where an artist may have put FLUX.3's GGUF first).
-- "hi3d", Hi3D's AI models (11.4 GB in four folders: install/models.py HI3D_FILES), the 3D stage's second Shape, into
-  models\\hi3d, its progress in /api/status "hi3d" (POST /api/hi3d/download). They
-  are no part of Pixal3D's install: the 3D stage asks before a prop is set to Hi3D while they are not on this PC
-  (mesh.js agreeToHi3d: the download, slower, the front picture alone, the project's Shape from then on), then starts
-  it. Once the files are there, the download runs Pixal3D's calibration for Hi3D's convolutions alone
-  (hi3d_calibration: `pixal3d.calibrate --only spconv`, a few minutes with the card quiet; "finishing" in the status
-  meanwhile), the step the installer leaves out while Hi3D's models are not here.
+- "hi3d", Hi3D's AI models (11.4 GB in four folders: install/models.py HI3D_FILES), which refine 3D models (3D-Refine)
+  and make the 3D stage's second Shape, into models\\hi3d, its progress in /api/status "hi3d". They are part of the
+  installation, yet no part of Pixal3D's install - nobody waits for them before the first 3D model: the hub starts
+  their download once the installer is through (hi3d_with_the_installation), and the page starts it again where it
+  stopped (POST /api/hi3d/download). Once the files are there, Hi3D's convolutions are measured for this PC's card,
+  "finishing" in the status meanwhile: the step the installer leaves out while Hi3D's models are not here, so the
+  installer is run once more for it (hi3d_measured; a hub without one runs `pixal3d.calibrate --only spconv` itself:
+  hi3d_calibration).
 A denoiser of a bigger size than the configured one, already in the model's folder, counts as the model (install/models.py
 size_on_disk): nothing of it is downloaded then but what is missing besides (FLUX.3's VAE, say).
 
@@ -321,7 +322,47 @@ class BackgroundDownload:
         return state
 
 
-# ---- after Hi3D's download: its convolutions measured ----------------------------------------------------
+# ---- Hi3D's models with the installation, and after their download its convolutions measured ---------------
+
+async def hi3d_with_the_installation(download: BackgroundDownload, install: BackgroundInstall,
+                                     usable: Callable[[], bool], poll: float = WAIT_POLL) -> None:
+    """Hi3D's AI models are fetched last of the installation: once the installer is through, their download starts by
+    itself where they are missing - at the first start, and at the next start of an installation made before Hi3D
+    refined models. usable(): Pixal3D is installed and Hi3D's code is here (without either the models are of no use).
+    What stops the download - no room on the drive, no connection - is its error in /api/status "hi3d", where the page
+    offers to try again."""
+    while not install.finished():
+        await asyncio.sleep(poll)
+    if not usable():
+        return
+    try:
+        download.start()
+    except ToolError as e:
+        download.error = str(e)
+        log.warning("Hi3D's AI models were not fetched with the installation: %s", e)
+
+
+async def hi3d_measured(log_file: Path, install: BackgroundInstall | None = None, poll: float = WAIT_POLL) -> None:
+    """Once Hi3D's AI models are there, its convolutions are measured for this PC's card. Where the hub has an
+    installer, that one does it, run once more: it finds the step due (install/components.py
+    pixal3d_calibration_work) and measures as it measures everything - the hub's tools off the card, its GPU jobs
+    waiting (procman.calibrating), the step in the page's install card. A hub without one runs the step itself
+    (hi3d_calibration), beside whatever is on the card."""
+    if install is None:
+        await hi3d_calibration(log_file)
+        return
+
+    async def through() -> None:
+        while not install.finished():
+            await asyncio.sleep(poll)
+
+    await through()         # (still at its own work, where the download was asked for early)
+    try:
+        install.restart()
+    except ToolError:       # another run began meanwhile: it sees the models as well
+        pass
+    await through()
+
 
 HI3D_CALIBRATION_HINT = "The details are in code/logs/hi3d-download.log."
 

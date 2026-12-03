@@ -317,7 +317,9 @@ def find_free_port(start: int, avoid: set[int] | frozenset[int] = frozenset()) -
 # ---- tool output capture ------------------------------------------------------------------------
 
 class _OutputPump(threading.Thread):
-    """Reads a tool's merged stdout/stderr into the ring buffer and the log file.
+    """Reads a tool's merged stdout/stderr into the ring buffer and the log file. In the file each line begins with
+    the time the hub read it (the day is in the start's header), so a start that took minutes says where they went;
+    the ring buffer - the page's live log and the words of an error (last_words) - has the tool's lines as they are.
 
     Like a terminal, a line ended by a bare \\r (tqdm progress bars) is overwritten by the next
     one, so progress does not flood the buffer; only finished lines go to the log file.
@@ -348,11 +350,12 @@ class _OutputPump(threading.Thread):
                         if not overwrite:
                             finished.append(self.tp.lines[-1])
                 if finished:
-                    self.log_file.write("".join(line + "\n" for line in finished))
+                    read_at = time.strftime("%H:%M:%S")
+                    self.log_file.write("".join(f"{read_at} {line}\n" for line in finished))
                     self.log_file.flush()
             if pending:
                 self.tp.add_line(pending)
-                self.log_file.write(pending + "\n")
+                self.log_file.write(f"{time.strftime('%H:%M:%S')} {pending}\n")
         except (OSError, ValueError) as e:
             log.debug("output pump of %s ended: %s", self.tp.tool_id, e)
         finally:

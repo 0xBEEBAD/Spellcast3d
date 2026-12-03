@@ -57,6 +57,44 @@ export const meshGeometry = (box) => (GEOMETRIES.includes(box?.mesh?.settings?.g
 /** The geometry that made the prop's 3D model (mesh.geometry), or null: imported, none yet, or made before the choice. */
 export const madeWith = (box) => (box?.mesh?.glb && GEOMETRIES.includes(box.mesh.geometry) ? box.mesh.geometry : null);
 
+/**
+ * The passes a refinement may run over a model, each named by the grid it ends at (projects.REFINE_PASSES). The
+ * stage offers the one-pass ones (refineChoices); a pick of two is one saved before that, and counts as none.
+ */
+export const REFINE_PASSES = [[1024], [1536], [1024, 1536], [1536, 1536]];
+/** The grid the prop's 3D model was made at, 1024 or 1536 (projects.mesh_grid). */
+export function meshGrid(box) {
+  const made = box?.mesh?.stats?.resolution || box?.mesh?.settings?.resolution;
+  return Number.isInteger(made) && made <= 1024 ? 1024 : 1536;
+}
+/**
+ * A refinement makes the prop's 3D model's texture again (where its job does not ask for the shape alone): the model
+ * has a texture of its own - the artist's model, as imported, a base colour map among its maps (projects.refine_textured).
+ */
+export function refineTextured(box) {
+  const mesh = box?.mesh || {};
+  if (mesh.imported && typeof mesh.imported === 'object' && !mesh.refined) {
+    return (mesh.imported.materials || []).some((material) => (material?.maps || []).some((found) => found?.role === 'basecolor'));
+  }
+  return mesh.textured !== false;
+}
+/**
+ * The passes the artist may pick for a refinement of the prop's model: one, at 1024 or at 1536 - a model made at 1536 is
+ * never taken back to 1024 (the artist's own model may take either). Refined again, a model goes through its pass once
+ * more (projects.refine_choices).
+ */
+export const refineChoices = (box) => (box?.mesh?.imported || meshGrid(box) === 1024 ? [[1024], [1536]] : [[1536]]);
+/**
+ * The passes a refinement of the prop's model runs: the artist's pick (mesh.settings.refine_passes) where the model
+ * may take it (refineChoices), else one pass - at the grid the model was made at, at 1536 for the artist's own model
+ * (projects.refine_passes).
+ */
+export function refinePasses(box) {
+  const picked = box?.mesh?.settings?.refine_passes;
+  const known = Array.isArray(picked) && refineChoices(box).find((passes) => passes.join() === picked.join());
+  return known || (box?.mesh?.imported ? [1536] : [meshGrid(box)]);
+}
+
 // ---- views: the sides of the object a prop's pictures show ------------------------------------------
 
 /**
@@ -312,7 +350,7 @@ export function retopoSwitched(retopo, method) {
 
 // ---- Omni-Texture: the 3D model's colour texture painted anew, for the props the artist chooses ---------------
 
-/** The artist chose the prop for Omni-Texture (omnitexture.settings.chosen: the box beside its tile in that stage). */
+/** The artist chose the prop for Omni-Texture (omnitexture.settings.chosen: "Include" on its tile in that stage). */
 export const omniChosen = (box) => box?.omnitexture?.settings?.chosen === true;
 
 /**
@@ -345,11 +383,27 @@ export const omnitextureUsed = (box) => omnitextureFresh(box) && (omniOwn(box)
 export const highPoly = (box) => (omnitextureUsed(box) ? box.omnitexture.glb : box?.mesh?.glb ?? null);
 
 /**
- * The props "Omni-Texture the chosen" sends: the chosen ones with a 3D model (or one on its way) and no fresh
- * Omni-Texture, none queued for one; again: every such chosen prop, the done ones too (painted anew).
+ * The Front picture the artist gave the prop, in the slot Omni-Texture and 3D-Refine share (projects.front_given), or
+ * undefined.
+ */
+export const frontGiven = (box) => {
+  const front = box?.omnitexture?.settings?.examples?.front;
+  return typeof front === 'string' ? front : undefined;
+};
+
+/**
+ * The prop has a Front picture for Omni-Texture to go by: its own (the one it was made from), or one the artist gave in
+ * the Front slot - an imported model has only that (adapters/omnitexture.py examples_shown).
+ */
+export const omniFront = (box) => !!box?.images?.chosen || !!frontGiven(box);
+
+/**
+ * The props "Omni-Texture the chosen" sends: the chosen ones with a Front picture, a 3D model (or one on its way) and
+ * no fresh Omni-Texture, none queued for one; again: every such chosen prop, the done ones too (painted anew).
  */
 export const omniBatch = (boxes, deps, { again = false } = {}) => boxes.filter((b) => omniChosen(b) && !tileable(b)
-  && !deps.pending('omnitexture', b) && (!!b.mesh?.glb || deps.pending('mesh', b)) && (again || !omniTextured(b)));
+  && omniFront(b) && !deps.pending('omnitexture', b) && (!!b.mesh?.glb || deps.pending('mesh', b))
+  && (again || !omniTextured(b)));
 
 /**
  * What a prop's tile says in the Omni-Texture stage (besides a job's own state): {state, message}. Not chosen is
@@ -362,6 +416,7 @@ export function omniStatus(box, { canRun = true, meshComing = false } = {}) {
       : 'Not chosen: keeps its 3D model’s own texture' };
   }
   if (omniTextured(box)) return { state: 'done', message: 'Has its Omni-Texture' };
+  if (!omniFront(box)) return { state: 'idle', message: 'Chosen, but it needs a Front picture: add one on the right' };
   if (box.omnitexture?.glb && !omniOwn(box)) return { state: 'stale', message: '3D model changed: Omni-Texture again' };
   if (!box.mesh?.glb) {
     return meshComing ? { state: 'waiting', message: 'Chosen · waiting for its 3D model' }
@@ -583,7 +638,7 @@ export function rowPlan(stage, boxes, deps) {
 }
 
 /**
- * The job of the 3D stage's own buttons ("Generate 3D", "Without textures"): every prop that has a picture and lacks
+ * The job of the 3D stage's own button ("Generate 3D", with or without textures): every prop that has a picture and lacks
  * an up-to-date 3D model, as rowPlan('mesh'); `again`: every prop made from a picture, whatever model it has -
  * never the artist's own model. [[stage, [prop id, ...], tool]], or [].
  */

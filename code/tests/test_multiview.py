@@ -388,8 +388,8 @@ def test_what_pixal3d_is_sent_for_0_1_and_more_views(tmp_path: Path, monkeypatch
             partial = Path(sent["out_path"])
             assert partial.parent == prop_dir / "mesh" and partial.match("mesh.*.partial.glb")
             assert patch == {"glb": "mesh/mesh.glb", "source": c, "geometry": "pixal3d", "textured": True,
-                             "stats": {"seconds": 0.1, "seed": 7, "views": 1, "mode": "single", "warning": None,
-                                       "ss_retries": 0}}
+                             "stats": {"seconds": 0.1, "seed": 7, "resolution": 1024, "views": 1, "mode": "single",
+                                       "warning": None, "ss_retries": 0}}
             # A job that asks for the props without their texture (its own "textured": false): Pixal3D is told,
             # and the prop says what it got.
             plain, patch, error = await _make(adapter, pm, store, pid, {**settings, "textured": False})
@@ -425,8 +425,8 @@ def test_what_pixal3d_is_sent_for_0_1_and_more_views(tmp_path: Path, monkeypatch
                 (str(prop_dir / a), [64, 0, 64, 64], 0), (str(prop_dir / c), None, 90),
                 (str(prop_dir / a), [0, 0, 64, 64], 180), (str(prop_dir / b), None, 270)]
             assert patch["source"] == "views:" + views_signature(views)
-            assert patch["stats"] == {"seconds": 0.1, "seed": 7, "views": 4, "mode": "multi", "warning": None,
-                                      "ss_retries": 0}
+            assert patch["stats"] == {"seconds": 0.1, "seed": 7, "resolution": 1024, "views": 4, "mode": "multi",
+                                      "warning": None, "ss_retries": 0}
 
             # Several views are made at the quality asked, like one picture (High, 1536, by default).
             settings["resolution"] = 1536

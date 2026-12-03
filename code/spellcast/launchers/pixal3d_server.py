@@ -61,7 +61,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
-import pixal3d_batch                                        # launchers/ (this script's folder)
+import own_model                                            # launchers/ (this script's folder)
+import pixal3d_batch
 import pixal3d_glb
 import pixal3d_guard
 import pixal3d_mv
@@ -74,6 +75,9 @@ START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcas
 ATTN_BACKENDS = ("flash_attn", "sdpa", "xformers")
 RESOLUTIONS = (1024, 1536)
 GEOMETRIES = ("pixal3d", "hi3d")    # whose networks make a prop's shape; the texture is Pixal3D's either way
+# The passes Hi3D refines a model in, each named by the grid it ends at (the engine's PropRequest.refine_passes; the
+# hub's projects.REFINE_PASSES): the last one is the request's resolution.
+REFINE_PASSES = ((1024,), (1536,), (1024, 1536), (1536, 1536))
 FIRST_JOBS = {"single": "sv", "multi": "mv"}   # --first-job (adapters/pixal3d.py MODES) -> pixal3d_mv's mode
 
 # Progress session id of hub generations in app.py's file-based progress store.
@@ -195,6 +199,18 @@ class GenerateRequest(BaseModel):
     views_dir: str | None = None          # where to save the views the model saw (<n>_<view>.png)
     geometry: str = "pixal3d"             # GEOMETRIES (a batch only; /spellcast/generate is Pixal3D's own)
     textured: bool = True                 # False: the shape alone, flat maps on its UVs (a batch only: glb_steps)
+    # A 3D model that exists, refined (a batch only, geometry "hi3d"): its file - a GLB this launcher wrote, whose
+    # points are the engine's own (mesh_to_refine) -, and the passes Hi3D runs on it (REFINE_PASSES)
+    refine_from: str | None = None
+    refine_passes: list[int] = []
+    # The model refined is the artist's own: no picture made it, so its picture is drawn from it (own_model) - its
+    # image_path is then that model's file -, and it is fitted into the engine's cube and put back after
+    refine_imported: bool = False
+    # ... and drawn from the four sides for its texture (drawn_all_round), where the artist chose that
+    refine_all_round: bool = False
+    # A model refined: the front picture the artist gave, which Hi3D reads the shape by (cut out like any picture) in
+    # the place of the prop's own; the texture is still painted by the picture that lies over the model
+    shape_picture: str | None = None
 
 
 class BatchItem(GenerateRequest):
@@ -1211,10 +1227,11 @@ def failure_response(exc: BaseException) -> JSONResponse:
 
 
 def outside_projects(req: GenerateRequest, projects_root: Path | None, work_dir: str | None = None) -> bool:
-    """Whether a path of the request - its pictures, its output file, its views folder, the work folder of its
-    batch - lies outside the hub's projects folder (never, when no folder was given at the start)."""
+    """Whether a path of the request - its pictures, its output file, its views folder, the model it refines, the
+    work folder of its batch - lies outside the hub's projects folder (never, when no folder was given at the start)."""
     views = req.views or []
-    paths = [req.image_path, req.out_path, *(v.image_path for v in views), *filter(None, [req.views_dir, work_dir])]
+    paths = [req.image_path, req.out_path, *(v.image_path for v in views),
+             *filter(None, [req.views_dir, req.refine_from, req.shape_picture, work_dir])]
     return projects_root is not None and not all(Path(p).resolve().is_relative_to(projects_root) for p in paths)
 
 
@@ -1250,6 +1267,20 @@ def validate(req: GenerateRequest, projects_root: Path | None = None, work_dir: 
         return f"Quality must be 1024 or 1536 (got {req.resolution})."
     if req.geometry not in GEOMETRIES:
         return f"The geometry must be Pixal3D or Hi3D (got {req.geometry})."
+    if req.refine_from is not None:
+        passes = tuple(req.refine_passes)
+        if req.geometry != "hi3d" or passes not in REFINE_PASSES or passes[-1] != req.resolution:
+            return (f"A 3D model is refined by Hi3D, in passes that end at the request's quality "
+                    f"(got {req.geometry}, {req.refine_passes} for {req.resolution}).")
+        if not Path(req.refine_from).is_file():
+            return f"The 3D model to refine was not found: {req.refine_from}. Make it again and retry."
+    if req.refine_imported and (req.refine_from is None or views):
+        return "Only a model that is refined is drawn for its picture, and it comes with no views of its own."
+    if req.refine_all_round and not req.refine_imported:
+        return "Only the artist's own model is drawn from the four sides."
+    if req.shape_picture is not None and (req.refine_from is None or not Path(req.shape_picture).is_file()):
+        return (f"The front picture a refined shape is read by was not found: {req.shape_picture}. Give it again in "
+                f"3D-Refine and retry.")
     if req.decimation_target < 1000:
         return f"Detail must be at least 1000 faces (got {req.decimation_target})."
     if not 256 <= req.texture_size <= 8192:
@@ -1375,7 +1406,10 @@ def open_view(view: ViewSpec) -> Any:
 
 def picture_openers(req: GenerateRequest, multi: bool) -> list[Callable[[], Any]]:
     """What BatchHooks.prepare opens for a prop, picture by picture in the order it cuts them out: the views of a
-    prop made from several, the front one first (prepare_views), or its one picture or slice (open_picture)."""
+    prop made from several, the front one first (prepare_views), or its one picture or slice (open_picture); nothing
+    for the artist's own model, whose picture is drawn."""
+    if getattr(req, "refine_imported", False):
+        return []
     views = pixal3d_mv.ordered(req.views or [])
     if multi:
         return [functools.partial(open_view, view) for view in views]
@@ -1470,7 +1504,8 @@ def streak_warning(glb: Any) -> str | None:
 def glb_steps(px: ModuleType, mesh: Any, attr_layout: Any, resolution: int, req: GenerateRequest, multi: bool,
               ss_retries: int, blocked: bool, inline: bool = False, work_folder: Path | None = None) -> Any:
     """A decoded mesh - the reference pipeline's or the staged engine's (pixal3d.staged DecodedMesh) -> the
-    steps that clean, unwrap and bake it into the GLB at the request's out_path, turned to face +Z (GLB_ROTATION),
+    steps that clean, unwrap and bake it into the GLB at the request's out_path, turned to face +Z (GLB_ROTATION) -
+    and a refined model of the artist's own put back where theirs was (own_model.back_in_place) -,
     and say what the hub keeps with the mesh: {"mode", "views", "warning", "ss_retries", "resolution"}
     (pixal3d_glb: o_voxel's to_glb with the launcher's arguments, cut where its work changes between the card
     and the CPU). Both paths come here, so the file and the answer are the same whichever made it: a batch hands
@@ -1480,10 +1515,12 @@ def glb_steps(px: ModuleType, mesh: Any, attr_layout: Any, resolution: int, req:
     the artist is warned as for a streaked one. A prop the artist deleted meanwhile fails (kind "input") before
     its file is written, and its folder is not made again. `work_folder`: the prop's folder in a batch's work folder,
     where its texture volume waits for the bake (pixal3d_glb.TextureVoxels); None keeps it in RAM."""
-    views = req.views or []
+    views = len(req.views or []) or (len(pixal3d_mv.VIEW_ORDER) if multi else 0)     # (an own model's drawn sides)
+    turn = own_model.back_in_place(GLB_ROTATION, *own_model.place(req.refine_from)) \
+        if getattr(req, "refine_imported", False) else GLB_ROTATION
     return pixal3d_glb.finish_steps(px, mesh, attr_layout, resolution, req.decimation_target, req.texture_size,
-                                    req.out_path, multi, ss_retries, blocked, GLB_ROTATION, streak_warning,
-                                    views=len(views), inline=inline, work_folder=work_folder)
+                                    req.out_path, multi, ss_retries, blocked, turn, streak_warning,
+                                    views=views, inline=inline, work_folder=work_folder)
 
 
 def announce(req: GenerateRequest, seed: int, prop: str = "") -> None:
@@ -1710,7 +1747,7 @@ class BatchHooks:
         if payload is not None and pixal3d_mv.prop_gone(payload.out_path):
             raise staged_module().PropFailed(pixal3d_mv.PROP_DELETED, "input")
 
-    def prepare(self, req: Any, matte: Callable[[Any], Any]) -> Any:
+    def pictures(self, req: Any, matte: Callable[[Any], Any]) -> Any:
         """The prop's picture, cut out and framed as the models take it: one RGB picture on black, or for a
         prop made from several views its framed RGBA views, the front one first. `matte` removes a
         background with the engine's model. The views are saved to the request's views_dir. The pictures come from
@@ -1741,10 +1778,67 @@ class BatchHooks:
             return types.Prepared(images=[image], meta={}, cutout=cutout[0])
         return types.Prepared(images=[image], meta={})
 
+    def prepare(self, req: Any, matte: Callable[[Any], Any]) -> Any:
+        """The prop's picture(s) as the models take them (pictures), and for a model that is refined its mesh - for
+        the artist's own model both from its file (own_picture) - and, where the artist gave one, the front picture
+        Hi3D reads its shape by (shape_cutout)."""
+        if getattr(req.payload, "refine_imported", False):
+            return self.own_picture(req, matte)
+        prepared = self.pictures(req, matte)
+        if getattr(req.payload, "refine_from", None):
+            try:
+                prepared.mesh = mesh_to_refine(req.payload.refine_from)
+            except Exception as exc:
+                raise staged_module().PropFailed(f"The 3D model to refine could not be read ({exc}).", "input") from None
+            if getattr(req.payload, "shape_picture", None):
+                prepared.cutout = self.shape_cutout(req, matte)
+        return prepared
+
+    def own_picture(self, req: Any, matte: Callable[[Any], Any]) -> Any:
+        """The artist's own model fitted into the cube, and its pictures drawn (own_model): the texture's, lit softly -
+        from the front, RGB on black as a cut-out picture, or for a multi-view prop (drawn_all_round) from the four
+        sides as framed RGBA views, the front first - and, where no front picture was given (shape_cutout), the RGBA
+        Hi3D reads the shape from and frames the prop by."""
+        self.ahead.take(req.id)                 # (nothing to open for it: the next props' pictures start opening)
+        self.still_there(req)
+        types = staged_module()
+        sides = list(pixal3d_mv.VIEW_ORDER) if req.multi else [0]
+        try:
+            model = own_model.read(req.payload.refine_from)
+            drawn = [own_model.draw(model, ambient=own_model.TEXTURE_AMBIENT, azimuth=side) for side in sides]
+            given = bool(getattr(req.payload, "shape_picture", None))
+            cutout = None if given else own_model.draw(model)[1]
+        except Exception as exc:
+            if type(exc).__name__ == "OutOfMemoryError":    # the card's, not the model's: the engine tries the prop again
+                raise
+            raise types.PropFailed(f"Your 3D model could not be read ({exc}).", "input") from None
+        print(f"[spellcast] Own model: {len(model.faces)} faces, scaled by {model.scale:.4f} into the cube and drawn "
+              f"from {'the four sides' if req.multi else 'the front'} for its texture"
+              f"{'' if given else ' and from the front for its shape'}.", flush=True)
+        if given:
+            cutout = self.shape_cutout(req, matte)
+        mesh = (model.points, model.faces)
+        if req.multi:
+            return types.Prepared(images=[rgba for _, rgba in drawn], meta={"azimuths": sides}, cutout=cutout, mesh=mesh)
+        return types.Prepared(images=[drawn[0][0]], meta={}, cutout=cutout, mesh=mesh)
+
+    def shape_cutout(self, req: Any, matte: Callable[[Any], Any]) -> Any:
+        """The front picture the artist gave (payload.shape_picture) cut out as any prop's picture is (preprocess):
+        the RGBA square Hi3D reads the refined shape by. A picture with no prop in it fails the prop (kind "input")."""
+        keep: list[Any] = []
+        try:
+            preprocess(self.px, pixal3d_mv.open_crop(req.payload.shape_picture, None), matte_shim(matte), keep=keep)
+        except pixal3d_mv.ViewProblem as exc:
+            raise staged_module().PropFailed(f"The Front picture: {exc}", "input") from None
+        return keep[0]
+
     def camera(self, req: Any, image: Any, moge: Any) -> dict[str, float]:
         """The camera of a prop made from one picture, estimated by `moge` (on the card) from the prepared
-        picture, read back from a file as the reference path reads it."""
+        picture, read back from a file as the reference path reads it; the artist's own model's is the one its
+        picture was drawn through (own_model.CAMERA)."""
         self.still_there(req)
+        if getattr(req.payload, "refine_imported", False):
+            return dict(own_model.CAMERA)
         camera_png = Path(self.px.TMP_DIR) / f"spellcast_{uuid.uuid4().hex}.png"
         try:
             image.save(camera_png)
@@ -1948,11 +2042,14 @@ class BatchRunner:
         plans: dict[str, tuple[BatchItem, int, bool]] = {}
         for payload in body.items:
             views = payload.views or []
-            multi = len(views) >= 2
+            all_round = drawn_all_round(payload, several)
+            multi = len(views) >= 2 or all_round
             error = self._item_problem(payload, multi, several)
             items.append(pixal3d_batch.Item(payload.id, payload.out_path, payload.seed, multi,
-                                            len(views) if multi else 1, payload.resolution, error,
-                                            geometry=payload.geometry, textured=without_texture(payload) is None))
+                                            len(views) or (len(pixal3d_mv.VIEW_ORDER) if all_round else 1),
+                                            payload.resolution, error,
+                                            geometry=payload.geometry, textured=without_texture(payload) is None,
+                                            refine=len(refining(payload).get("refine_passes", ()))))
             if error is None:
                 plans[payload.id] = (payload, payload.seed, multi)
         batch = pixal3d_batch.Batch(body.batch_id, items, failure_words, marker=work_dir / pixal3d_batch.ON_CARD,
@@ -2080,7 +2177,7 @@ class BatchRunner:
                 id=prop_id, seed=seed, resolution=payload.resolution, multi=multi,
                 sampler_params=samplers, max_num_tokens=tokens,
                 request_hash=fingerprint(payload, seed, multi, samplers, tokens), payload=payload, **geometry,
-                **(without_texture(payload) or {})))
+                **(without_texture(payload) or {}), **refining(payload)))
         ahead = getattr(self.hooks, "ahead", None)
 
         def on_event(event: Any) -> None:
@@ -2147,9 +2244,53 @@ def fingerprint(payload: BatchItem, seed: int, multi: bool, samplers: dict[str, 
             size = changed = None
         pictures.append({"size": size, "changed": changed, "rect": rect, "azimuth": azimuth})
     geometry = {"geometry": payload.geometry} if payload.geometry != "pixal3d" else {}
+    refined = {}
+    if getattr(payload, "refine_from", None):       # the model refined is part of what the result is made from
+        own = {"imported": True} if getattr(payload, "refine_imported", False) else {}
+        if getattr(payload, "shape_picture", None):     # (its file's name holds what is in it: projects.py)
+            own["shape_picture"] = Path(payload.shape_picture).name
+        try:
+            stat = os.stat(payload.refine_from)
+            refined = {"refine": {"size": stat.st_size, "changed": stat.st_mtime_ns, **refining(payload), **own}}
+        except OSError:
+            refined = {"refine": {"size": None, "changed": None, **refining(payload), **own}}
     return pixal3d_batch.request_hash(seed=seed, resolution=payload.resolution, multi=multi, sampler_params=samplers,
                                       max_num_tokens=max_num_tokens, pictures=pictures, **geometry,
-                                      **(without_texture(payload) or {}))
+                                      **(without_texture(payload) or {}), **refined)
+
+
+def refining(payload: Any) -> dict[str, int]:
+    """{"refine_passes": the grids} for a request that refines a model that exists (the engine's
+    PropRequest.refine_passes), else {}."""
+    return {"refine_passes": tuple(payload.refine_passes)} if getattr(payload, "refine_from", None) else {}
+
+
+def mesh_to_refine(path: str) -> tuple[Any, Any]:
+    """The mesh of a GLB this launcher wrote, for the engine to refine: (points [V, 3] float32, faces [F, 3] int32).
+    The file's points are the engine's own: the turn the GLB step gives a mesh (y and z swapped, y turned over) and
+    GLB_ROTATION undo each other, and nothing scales or moves it - so the refined shape lies where the pictures'
+    conditioning expects it. A point past the engine's cube says the file is not one of ours. Its textures are not
+    read: the shape alone is refined, and they are made again."""
+    import numpy as np
+    import trimesh
+
+    mesh = trimesh.load(path, force="mesh", process=False, skip_materials=True)
+    points = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
+    faces = np.ascontiguousarray(mesh.faces, dtype=np.int32)
+    if len(faces) == 0:
+        raise ValueError("it has no faces")
+    furthest = float(np.abs(points).max())
+    if furthest > 0.55:
+        raise ValueError(f"it is not a model made here: it reaches {furthest:.2f} from its middle, past the 0.5 of one")
+    return points, faces
+
+
+def drawn_all_round(payload: Any, several: bool) -> bool:
+    """The artist's own model, refined with its texture, is drawn from the four sides for the multi-view models -
+    its own texture all round, not the front's alone - where the artist chose that (refine_all_round: those models
+    paint light colours paler than the front alone does) and they are on this PC (`several`); else from the front."""
+    return (bool(getattr(payload, "refine_all_round", False)) and bool(getattr(payload, "refine_imported", False))
+            and getattr(payload, "textured", True) is not False and several)
 
 
 def without_texture(payload: Any) -> dict[str, bool] | None:
