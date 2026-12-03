@@ -292,7 +292,7 @@ let placing = Promise.resolve();   // the placements on their way to the hub, on
 export const placementsSaved = () => placing;
 
 /**
- * Where the prop's model stands in its saved files (the Move / Rotate handles of Retopo and Export; null: as it was
+ * Where the prop's model stands in its saved files (the Move / Rotate handles of Retopo and All Pivots; null: as it was
  * made): kept on the prop at once and sent to the hub, which saves every file with it from then on.
  */
 export function savePlacement(propId, placement) {

@@ -897,6 +897,15 @@ def test_api_save_every_prop(hub: Any, tmp_path: Path, monkeypatch: pytest.Monke
     assert "Barrel_2\\Barrel_2_retopo.obj" in partly["files"] and "Lamp\\Lamp_high.glb" in partly["files"]
     assert partly["props"] == 4 and partly["warnings"] == ["Lamp: The 3D model imported_002.glb could not be read: no mesh."]
 
+    # A prop that cannot be saved at all: asked for alone (the Export page's way), the refusal is its reason - the
+    # page puts the prop's name before it -; of several, each reason after its prop's name.
+    def held(*_: Any, **__: Any) -> None:
+        raise ProjectError("Lamp_high.glb is open in another program.", 409)
+
+    monkeypatch.setattr(app.state.hub.exporter, "_save_model", held)
+    alone = client.post("/api/projects/Demo/export-all", json={"props": [ids[3]]})
+    assert (alone.status_code, alone.json()["detail"]) == (409, "Lamp_high.glb is open in another program.")
+
 
 def test_a_picture_leaves_the_prop_and_comes_back(hub: Any) -> None:
     """remove_image takes a picture out of images.candidates and out of the views (its file stays);

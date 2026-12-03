@@ -699,7 +699,7 @@ class Prop:
         texel its cameras can paint (the camera facing it best) is set against what the earlier pictures show
         there, wherever both do: only surface both have painted, never a picture's empty black. tone_table reads
         the change from those pairs, recolour makes it on the model's part of the picture; what then still differs
-        from part to part of the model, tone_by_place reads and the picture takes too (_toned_by_place). Not
+        from part to part of the model, tone_by_place reads and the picture takes too (_pictured). Not
         `agree`: the picture stays as it is, and only says what it shows."""
         side = sheet.side * scale
         best = np.full(len(self.texel), -1.0, np.float32)
@@ -1120,7 +1120,8 @@ def together(pictures: list[Path], out: Path, side: int = 1024) -> str:
     cut to what it shows, all at one scale and as large as the picture lets them - Qwen-Image sees it small, and
     what is white in it shows it nothing. In the rows that leave them largest (three tall figures stand in a row,
     three wide ones lie in a column), the figures of a row moved together until TOGETHER_GAP lies between their
-    outlines (_row_places): apart still, or they read as one thing. One picture alone: its figure, that large."""
+    outlines (_row_places): apart still, or they read as one thing. One picture alone: its figure, that large - a
+    picture with nothing see-through has no figure to cut out, and alone it stays as it is."""
     from PIL import ImageOps
 
     cut = []
@@ -1128,6 +1129,10 @@ def together(pictures: list[Path], out: Path, side: int = 1024) -> str:
         with Image.open(src) as opened:
             picture = ImageOps.exif_transpose(opened).convert("RGBA")
         cut.append(picture.crop(picture.getchannel("A").getbbox() or (0, 0, *picture.size)))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if len(cut) == 1 and cut[0].getchannel("A").getextrema()[0] == 255:
+        cut[0].convert("RGB").save(out, compress_level=3)
+        return str(out)
     largest = max(max(picture.size) for picture in cut)
     coarse = -(-largest // TOGETHER_OUTLINE)             # the outlines are compared this many times smaller
     shapes = [np.asarray(picture.getchannel("A").reduce(coarse)) > 0 for picture in cut]
@@ -1155,7 +1160,6 @@ def together(pictures: list[Path], out: Path, side: int = 1024) -> str:
                                    Image.Resampling.LANCZOS)
             sheet.paste(small, (round((x + left) * unit), round((y + (tall - shape.shape[0]) / 2) * unit)), small)
         y += tall + gap
-    out.parent.mkdir(parents=True, exist_ok=True)
     sheet.save(out, compress_level=3)
     return str(out)
 

@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from spellcast import paths
+from spellcast import paths, projects
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.adapters.pixal3d import REFINE_NO_FRONT, REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
@@ -710,6 +710,18 @@ def launcher() -> Any:
         sys.modules[name] = module
         spec.loader.exec_module(module)
     return sys.modules[name]
+
+
+def test_a_first_record_that_holds_only_the_number_of_its_passes_is_read_as_that_many() -> None:
+    """The first refinement records said how many passes a model had, not which: read as that many at the model's
+    grid, so the passes, their sides and the models kept line up, and the next refinement reads the Back picture."""
+    block = {"settings": {}, "geometry": "pixal3d", "glb": "mesh/mesh.glb", "stats": {"resolution": 1536},
+             "refined": {"passes": 2}}
+    projects._normalize_mesh(block, {}, True)
+    assert block["refined"]["passes"] == [1536, 1536]
+    assert projects.refined_sides(block) == ["front", "front"] and projects.refine_side(block, True) == "back"
+    after = projects.refined_after(block, (1536,), "back")
+    assert (len(after["passes"]), after["sides"], len(after["kept"]), after["current"]) == (3, ["front", "front", "back"], 3, 3)
 
 
 def test_the_launcher_and_the_hub_agree_on_a_refining_request() -> None:

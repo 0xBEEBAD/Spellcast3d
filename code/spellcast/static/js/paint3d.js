@@ -1139,11 +1139,7 @@ export function createPainter(viewer, ui) {
         return true;
       }
     }
-    // The camera holds still for the stroke: what is left of an orbit's glide goes.
-    viewer.controls._sphericalDelta?.set(0, 0, 0);
-    viewer.controls._panOffset?.set(0, 0, 0);
-    viewer.controls.update();
-    viewer.camera.updateMatrixWorld();
+    viewer.holdStill();     // (the stroke takes the camera once: below)
     const size = screenTargets();
     if (layer === OVERLAY) s.useOverlay(ui.colour());
     s.snapshot(snap);

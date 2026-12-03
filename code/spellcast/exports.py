@@ -332,11 +332,14 @@ class Exporter:
         FBX, OBJ + MTL + maps), else the retopo OBJ, else the 3D model (GLB, FBX, OBJ; its Omni-Texture instead while
         that is used: projects.omnitexture_used) - always the latter for a prop whose retopology is skipped
         (projects.retopo_skipped); rules.js finishedStage says the same. A prop with a picture only has nothing to
-        save. A prop whose FBX or OBJ cannot be made keeps what could be saved, and a warning says why."""
+        save. A prop whose FBX or OBJ cannot be made keeps what could be saved, and a warning says why. With nothing
+        saved at all, the props' reasons are the refusal, each after its prop's name - or bare, for a prop asked for
+        alone: the page names it itself."""
         data = self.store.get_project(project)
         stems = file_stems(data["props"])
         folder = self.store.export_dir(data)
         saved = Saved(folder, folder)
+        refused: list[str] = []         # why a prop could not be saved, without its name
         for prop in data["props"]:
             if prop["draft"] or (only is not None and prop["id"] not in only):
                 continue
@@ -358,12 +361,14 @@ class Exporter:
                 elif (high := self.store.result_file(project, prop, "mesh", "glb")) is not None:
                     self._save_model(project, prop, "mesh", high, f"{stem}_high", EXPORT_FORMATS, saved)
             except ProjectError as e:
+                refused.append(str(e))
                 saved.warnings.append(f"{prop['name']}: {e}")
             if len(saved.files) > before:
                 saved.props += 1
         if not saved.props:
             if saved.warnings:
-                raise ProjectError(" ".join(saved.warnings), 409)
+                alone = only is not None and len(only) == 1 and len(refused) == len(saved.warnings) == 1
+                raise ProjectError(refused[0] if alone else " ".join(saved.warnings), 409)
             raise ProjectError("There is nothing to save yet: none of the props has a 3D model.", 404)
         return saved
 

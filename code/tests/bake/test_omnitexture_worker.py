@@ -1355,6 +1355,11 @@ def test_a_pictures_tone_is_then_read_place_by_place_on_the_model() -> None:
     assert 1.05 < float(gains[far].mean()) < float(gains[alone & inner_dark].mean()) - 0.05
     across = gains.reshape(side, side, 3)[side * 2 // 5, :, 1]  # along a line from the dark part into the rest
     assert np.abs(np.diff(across)).max() < 0.05, "no step: the change goes over evenly"
+    # A part too far apart to be one tone's difference is changed by AGREE_LIMIT at the most.
+    darker = theirs.copy()
+    darker[dark] = (theirs[dark] * 0.55).astype(np.uint8)
+    capped = ot_tone.tone_by_place(points, darker, ours, both)
+    assert float(capped.max()) <= ot_tone.AGREE_LIMIT[1] + 1e-6 < float(capped[inner_dark & both].mean()) + 0.05
     assert ot_tone.tone_by_place(points[:900], theirs[:900], ours[:900], both[:900]) is None, "too little in common"
     # Where the two show other things - a lamp in the earlier ones, none in this one - the patch has few texels that
     # differ as most of its do, and takes the change of the surface around it: the lamp is not laid into this one.
@@ -1397,6 +1402,10 @@ def test_a_later_pictures_own_part_takes_the_tone_the_earlier_ones_have_next_to_
             part = lambda rows: prop.paint[(rows[:, None] * RES + cols[None, :]).reshape(-1)]
             light = lambda colours: float((ot_tone._linear(colours) @ ot_tone.LUMA).mean())
             went = np.asarray(Image.open(work / "went-on.png").convert("RGB"))
+            assert tuple(went[1, 1]) == between, "the picture's empty part stays as it came"
+            shown = lambda rows: prop.shown[np.searchsorted(prop.texel, (rows[:, None] * RES + cols[None, :]).reshape(-1))]
+            if label == "by place":     # (what a picture after this one would be matched to: as it went on)
+                assert light(shown(np.arange(top + 6, mid - 6))) > 1.4 * light(shown(np.arange(mid + 6, bottom - 6)))
             seen[label] = (light(part(np.arange(top + 6, mid - 6))) / light(part(np.arange(mid + 6, bottom - 6))),
                            prop.matched[prop.sheet_of[2]],
                            light(went[SIZE // 4:SIZE // 2 - 8]) / light(went[SIZE // 2 + 8:3 * SIZE // 4]))
@@ -1407,6 +1416,18 @@ def test_a_later_pictures_own_part_takes_the_tone_the_earlier_ones_have_next_to_
     assert abs(alone[0] - 1.0) < 0.01, "one change for the whole picture: the side in one colour"
     assert by_place[0] > 1.4, f"lighter above than below, as the front beside it: {by_place[0]}"
     assert by_place[2] > 1.2 and abs(alone[2] - 1.0) < 0.01, f"the picture kept shows what went on: {by_place[2]}"
+
+
+def test_texels_gains_become_a_pictures_also_one_larger_than_its_sheet() -> None:
+    """_pictured: a pixel of the sheet has the mean of the gains of the texels read in it, one none is read in the
+    gains around it; of a picture twice the sheet's side (the detail pass's), every pixel of that sheet pixel."""
+    gains = np.array([[2.0, 2.0, 2.0], [4.0, 4.0, 4.0], [1.0, 1.0, 1.0]], np.float32)
+    plain = w._pictured(gains, np.array([5, 5, 10]), 4, 1)             # two texels in (1, 1), one in (2, 2)
+    assert plain.shape == (4, 4, 3) and plain[1, 1].tolist() == [3.0] * 3 and plain[2, 2].tolist() == [1.0] * 3
+    assert 1.0 < plain[0, 0, 0] <= 3.0, "filled from those around it"
+    twice = w._pictured(gains, np.array([2 * 8 + 2, 3 * 8 + 3, 5 * 8 + 4]), 8, 2)    # the same sheet pixels, in a picture of 8
+    assert twice.shape == (8, 8, 3) and np.array_equal(twice[::2, ::2], plain)
+    assert np.array_equal(twice[2:4, 2:4], np.full((2, 2, 3), 3.0, np.float32))
 
 
 def test_what_no_camera_painted_takes_the_paintings_tone_in_the_finished_model(tmp_path: Path) -> None:
@@ -2549,15 +2570,18 @@ def test_examples_are_moved_together_by_their_outlines_and_one_alone_fills_its_p
     left - stand as near as their outlines allow: the arm over the room the other leaves, TOGETHER_GAP of white
     between them everywhere (also aslant), so they still read as two. One picture alone: its figure as large as
     the picture lets it."""
-    def figure(name: str, arm_rows: slice, arm_cols: slice, body_cols: slice, colour: tuple[int, int, int]) -> Path:
+    def figure(name: str, arm_rows: slice, arm_cols: slice, body_cols: slice, colour: tuple[int, int, int],
+               rows: slice = slice(40, 360)) -> Path:
         pixels = np.zeros((400, 300, 4), np.uint8)
-        pixels[40:360, body_cols] = (*colour, 255)
+        pixels[rows, body_cols] = (*colour, 255)
         pixels[arm_rows, arm_cols] = (*colour, 255)
         Image.fromarray(pixels, "RGBA").save(tmp_path / name)
         return tmp_path / name
 
     red = figure("red.png", slice(40, 100), slice(40, 240), slice(40, 100), (255, 0, 0))       # its arm high, to the right
-    green = figure("green.png", slice(300, 360), slice(60, 260), slice(200, 260), (0, 255, 0))  # its arm low, to the left
+    # (shorter, its arm low and to the left: standing middled beside the red one, its top lies 10 px under the red
+    # arm - moved under it, the two would be far nearer than the gap, though no line of the row holds both there)
+    green = figure("green.png", slice(260, 320), slice(150, 260), slice(200, 260), (0, 255, 0), rows=slice(140, 320))
     sheet = np.asarray(Image.open(w.together([red, green], tmp_path / "two.png"))).astype(int)
     reds, greens = (np.abs(sheet - colour).sum(2) < 60 for colour in ((255, 0, 0), (0, 255, 0)))
     box = lambda mask: (np.nonzero(mask.any(axis=0))[0][[0, -1]], np.nonzero(mask.any(axis=1))[0][[0, -1]])
@@ -2571,6 +2595,14 @@ def test_examples_are_moved_together_by_their_outlines_and_one_alone_fills_its_p
     alone = np.asarray(Image.open(w.together([red], tmp_path / "one.png"))).astype(int)
     (x0, x1), (y0, y1) = box(np.abs(alone - (255, 0, 0)).sum(2) < 60)
     assert y1 + 1 - y0 > 0.93 * 1024 and abs((x0 + x1) / 2 - 512) < 4 and tuple(alone[2, 2]) == (255, 255, 255)
+    # A picture with nothing see-through (one the artist gave, on its own ground) has no figure to cut out: alone
+    # it goes as it is, not made smaller for a rim of white.
+    given = np.full((300, 200, 3), (90, 90, 90), np.uint8)
+    given[60:240, 50:150] = (255, 0, 0)
+    Image.fromarray(given).save(tmp_path / "given.jpg", quality=100, subsampling=0)
+    with Image.open(tmp_path / "given.jpg") as source:
+        as_given = np.asarray(source.convert("RGB"))
+    assert np.array_equal(np.asarray(Image.open(w.together([tmp_path / "given.jpg"], tmp_path / "same.png"))), as_given)
 
 
 def test_the_settings_test_blurs_the_props_pictures_without_a_model(tmp_path: Path) -> None:

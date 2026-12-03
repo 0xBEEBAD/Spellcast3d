@@ -1376,7 +1376,7 @@ test('the stages as they are: every call to action is the next stage\'s, and wit
   for (const view of Object.values(views)) assert.equal('onCta' in view || 'ctaLabel' in view || 'ctaHover' in view, false, view.id);
 });
 
-test('the header: a "Skip" button under each stage that may be skipped; a skipped stage is struck through and can be taken in again', async () => {
+test('the header: a "Skip" button under each stage that may be skipped; a skipped stage is fainter and can be taken in again', async () => {
   const { mountHeader } = await load('shell/header.js');
   const { emit } = await load('store.js');
   reset({ props: [prop(1)] });

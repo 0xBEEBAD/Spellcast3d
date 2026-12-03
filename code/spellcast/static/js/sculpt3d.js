@@ -162,11 +162,7 @@ export function createSculptor(viewer, ui) {
   function begin(e) {
     const s = session();
     if (!s) return false;
-    // The camera holds still for the stroke: what is left of an orbit's glide goes.
-    viewer.controls._sphericalDelta?.set(0, 0, 0);
-    viewer.controls._panOffset?.set(0, 0, 0);
-    viewer.controls.update();
-    viewer.camera.updateMatrixWorld();
+    viewer.holdStill();     // (the stroke reads the camera as it is now)
     s.mesh.updateWorldMatrix(true, false);
     const toLocal = s.mesh.matrixWorld.clone().invert();
     stroke = { id: e.pointerId, session: s, tool: ui.tool(), last: { x: e.clientX, y: e.clientY }, toLocal };

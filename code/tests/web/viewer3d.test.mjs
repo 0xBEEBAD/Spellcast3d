@@ -388,6 +388,7 @@ function nosed(camera) {
   const model = new THREE.Group().add(body, nose);
   const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), {
     camera, current: new THREE.Group().add(model), dirty: false, focusedAt: null, focusing: false,
+    focusRead: { view: new THREE.Matrix4(), ahead: 0 }, controls: { update() {} },
   });
   v.current.updateMatrixWorld(true);
   return { v, model };
@@ -453,6 +454,33 @@ test('a bent lens turns about the surface looked at, which keeps its size: there
   v.refocus(5300);
   assert.ok(camera.lead < 0.8 - 0.3 * 0.8 && v.dirty && v.focusing, 'it goes on with nothing else moving, and asks for the frame');
   v.refocus(9000);
+  assert.ok(near(camera.lead, 0.5, 0.02) && !v.focusing);
+  // A brush redraws the picture without the view moving: where the surface lies is not read again.
+  const read = v.focusAhead;
+  v.focusAhead = () => assert.fail('read although the view did not move');
+  v.dirty = true;
+  v.refocus(9008);
+  v.focusAhead = read;
+  // A stroke begun while the focus is on its way: the view holds still, the focus put where it was going - the
+  // stroke takes the camera once, and the picture must not go on moving under it.
+  camera.position.x = 0;
+  camera.about.x = 0;
+  v.dirty = true;
+  v.refocus(9010);
+  v.refocus(9026);
+  assert.ok(v.focusing && camera.lead < 0.75, 'on its way back to the nose');
+  v.holdStill();
+  const held = camera.projectionMatrix.clone();
+  assert.ok(near(camera.lead, 0.8, 0.02) && !v.focusing);
+  v.dirty = true;
+  v.refocus(9042);
+  v.refocus(9500);
+  assert.ok(camera.projectionMatrix.equals(held), 'the picture stays as the stroke took it');
+  camera.position.x = 0.3;
+  camera.about.x = 0.3;
+  v.dirty = true;
+  v.refocus(9600);
+  v.refocus(12000);
   assert.ok(near(camera.lead, 0.5, 0.02) && !v.focusing);
   // ... moving in and out changes nothing of it ...
   const lead = camera.lead;

@@ -441,7 +441,7 @@ def retopo_size_of(vertices: Any) -> int | float:
     return size
 
 
-# A prop's placement (prop["placement"], set with the Move / Rotate gizmo of the Retopo and Export pages): where its
+# A prop's placement (prop["placement"], set with the Move / Rotate gizmo of the Retopo and All Pivots pages): where its
 # model stands in the files of the export folder - {"move": [x, y, z], "turn": [x, y, z, w]}, a point p of the model
 # going to R p + t in the model's own axes (Y up, the front along +Z) and units, `turn` the unit quaternion of R.
 # None: the model as it was made (centred on its middle). Nothing but the saved files (exports.py) uses it: the bake,
@@ -877,6 +877,11 @@ def _normalize_mesh(block: dict[str, Any], saved: dict[str, Any], says_geometry:
     picked = saved.get("refine_passes")
     block["settings"]["refine_passes"] = picked if isinstance(picked, list) and tuple(picked) in REFINE_PASSES else None
     block["textured"] = block.get("textured") is not False
+    refined = block.get("refined")
+    if isinstance(refined, dict) and type(refined.get("passes")) is int:
+        # (the first records held the number of passes alone: that many, each at the grid the model has)
+        grid = (block.get("stats") or {}).get("resolution")
+        refined["passes"] = [grid if type(grid) is int else REFINE_PASSES[-1][-1]] * max(0, refined["passes"])
     if not says_geometry:
         block["geometry"] = FIRST_GEOMETRY if block.get("glb") and not block.get("imported") else None
     elif block["geometry"] not in GEOMETRIES:

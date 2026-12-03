@@ -46,13 +46,13 @@ export const LENS_REACH = 0.94;
 // when it is far nearer than what lies on the axis -, and the depths within FOCUS_SOFT cells of the nearest by that
 // measure are weighed together (those FOCUS_FAR times as far weigh nothing), so the focus moves evenly over the grid.
 // From one part of the model to the next it glides in time too: most of the way in FOCUS_EASE ms, and it is there
-// (refocus stops asking for frames) within FOCUS_THERE of the focus's own depth.
+// (refocus stops asking for frames) within FOCUS_THERE of the focus's own depth: half a pixel at the picture's edge.
 const FOCUS_CELLS = 128;
 const FOCUS_SLOPE = 4;
 const FOCUS_SOFT = 4;
 const FOCUS_FAR = 12;
 const FOCUS_EASE = 150;
-const FOCUS_THERE = 1e-4;
+const FOCUS_THERE = 5e-4;
 
 const { ROTATE, DOLLY, PAN } = THREE.MOUSE;
 const BUTTONS = ['LEFT', 'MIDDLE', 'RIGHT'];
@@ -505,6 +505,7 @@ class Viewer {
     this.camera = new LensCamera(32, 1, 0.01, 1000);
     this.focusedAt = null;      // the frame refocus last saw (null: the lens's focus is put in place at once)
     this.focusing = false;      // ... and whether it is still on its way
+    this.focusRead = { view: new THREE.Matrix4(), ahead: 0 };   // where the surface lay, and the view it was read for
     const controls = new OrbitControls(this.camera, r.domElement);
     this.camera.about = controls.target;
     controls.enableDamping = true;
@@ -748,7 +749,7 @@ class Viewer {
    * object last on screen (its high or low poly, its texture changed): it takes that model's place and the
    * camera stays where the artist left it, so the two can be compared up close - and that model stays on screen
    * until this one is there, loaded at once. placement ({move, turn} | null): where the model stands in its saved
-   * files (the Retopo and Export pages): it is shown turned and moved so, about the files' origin (setGizmo draws
+   * files (the Retopo and All Pivots pages): it is shown turned and moved so, about the files' origin (setGizmo draws
    * it); every other page shows a model as it was made.
    */
   async show(url, kind, { onProgress, extraMaps = {}, keepView = false, placement = null } = {}) {
@@ -1036,6 +1037,18 @@ class Viewer {
   }
 
   /**
+   * The view holds still from here: what is left of a drag's glide goes, and a bent lens's focus is put where it
+   * was going. A brush stroke takes the camera once, for all of it - the picture must not move under it after.
+   */
+  holdStill() {
+    this.stopGlide();
+    this.controls.update();
+    this.focusedAt = null;
+    this.refocus(0);
+    this.camera.updateMatrixWorld();
+  }
+
+  /**
    * How far ahead of the camera, along its view, the model's surface lies where the artist looks - the middle of
    * the picture (refocus: a bent lens turns about that depth). The surface's points nearest by the measure of
    * FOCUS_SLOPE, their depths weighed together within FOCUS_SOFT cells of the nearest; with nothing of the model on
@@ -1080,20 +1093,27 @@ class Viewer {
    * orbit that depth lies - goes towards the surface's (focusAhead) by the time passed over FOCUS_EASE: as the view
    * passes from one part of the model to another the picture's size glides, and it is there at once for a model just
    * shown, a lens just bent and with reduced motion. Moving in and out changes nothing of it: the lead is the
-   * surface's, not the camera's.
+   * surface's, not the camera's. Where the surface lies is read anew only when the view has moved (a brush redraws
+   * the picture without that).
    */
   refocus(now) {
     const camera = this.camera;
-    if (camera.perspective === 1 || !this.current) {
+    const object = this.current?.children[0];
+    if (camera.perspective === 1 || !object) {
       this.focusedAt = null;
       return;
     }
-    const passed = this.focusedAt === null || !fullMotion() ? Infinity : now - this.focusedAt;
-    const moved = this.dirty || this.focusing || this.focusedAt === null;
+    const first = this.focusedAt === null;
+    const passed = first || !fullMotion() ? Infinity : now - this.focusedAt;
     this.focusedAt = now;
-    if (!moved) return;
+    if (!first && !this.dirty && !this.focusing) return;
     camera.updateMatrixWorld();         // (where the controls have just put it)
-    const ahead = this.focusAhead();
+    const read = this.focusRead;
+    if (first || !read.view.equals(toView.multiplyMatrices(camera.matrixWorldInverse, object.matrixWorld))) {
+      read.ahead = this.focusAhead();
+      read.view.copy(toView);
+    }
+    const { ahead } = read;
     const lead = ahead ? camera.position.distanceTo(camera.about) - ahead : 0;
     const left = (lead - camera.lead) * Math.exp(-passed / FOCUS_EASE);
     this.focusing = Math.abs(left) > FOCUS_THERE * (ahead || 1);
@@ -1180,7 +1200,7 @@ const toView = new THREE.Matrix4();
 /**
  * A model's surface as points in its own space (`object`'s): one per cell its triangles cross, of a grid `cells` a
  * side over its box - the middle of the surface's own points in that cell, so it lies on the surface -> {points: x,
- * y, z of each, step: a cell's side}. Some ten thousand points for a million triangles: what asks where the model
+ * y, z of each, step: a cell's side}. Some sixty thousand points for a million triangles: what asks where the model
  * lies at every move of the camera (focusAhead) reads these.
  */
 export function surfaceCloud(object, cells) {

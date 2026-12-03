@@ -38,6 +38,9 @@ AGREE_LIMIT = (0.6, 1.6)     # the most a colour is changed; pictures apart by m
 AGREE_PATCH = 1 / 32
 AGREE_FLOOR = 0.003          # added to compare channels by (a channel near nothing has no ratio)
 
+BETWEEN_TABLE = 1 << 22      # cells: up to this many, _between keeps a table of the grid (16 MB at the most)
+BETWEEN_AT_ONCE = 1 << 18    # places _between works out at a time
+
 _LINEAR = (np.arange(256, dtype=np.float32) / 255.0) ** GAMMA      # every byte's (v / 255) ** GAMMA, float32
 
 
@@ -69,9 +72,8 @@ def on_clay(colours: np.ndarray, share: np.ndarray) -> np.ndarray:
 def keep_colour(albedo: np.ndarray, painting: np.ndarray) -> np.ndarray:
     """The painting's colour at the albedo's brightness (both RGB 0..255, one size), per pixel:
     painting * Y(albedo) / Y(painting); where the painting is nearly black its colour says nothing, and the
-    albedo's own is used. How earlier results were put on, and are composed again: a painting's colour holds its
-    lighting too - a highlight is paler than what it lies on, coloured light tints it -, so that came back as pale
-    and tinted patches. A result made now takes the albedo as it is."""
+    albedo's own is used. A painting's colour holds its lighting too (a highlight is paler than what it lies on):
+    only a result that went onto its model this way is composed again so."""
     a, p = _linear(albedo), _linear(painting)
     ya, yp = a @ LUMA, p @ LUMA
     mixed = p * (ya / np.maximum(yp, 1e-6))[..., None]
@@ -95,21 +97,35 @@ def _cells(keys: np.ndarray, dims: np.ndarray) -> np.ndarray:
 def _between(keys: np.ndarray, dims: np.ndarray, values: np.ndarray, at: np.ndarray) -> np.ndarray:
     """`values` (a row per cell there is of a grid, the cells named by their sorted `keys`) at the places `at`
     (n, 3, in cells, a cell's middle at its whole number): between the middles of the up to 8 cells around each
-    place, those there are (one at the least: the cell the place lies in)."""
-    base = np.floor(at).astype(np.int64)
-    t = at - base
-    total = np.zeros(len(at))
-    out = np.zeros((len(at), values.shape[1]))
-    for a in (0, 1):
-        for b in (0, 1):
-            for c in (0, 1):
-                want = _cell_keys(base + (a, b, c), dims)
-                found = np.minimum(np.searchsorted(keys, want), len(keys) - 1)
-                weight = ((t[:, 0] if a else 1.0 - t[:, 0]) * (t[:, 1] if b else 1.0 - t[:, 1])
-                          * (t[:, 2] if c else 1.0 - t[:, 2]) * (keys[found] == want))
-                total += weight
-                out += weight[:, None] * values[found]
-    return out / total[:, None]
+    place, those there are (one at the least: the cell the place lies in). BETWEEN_AT_ONCE places at a time: eight
+    cells' worth of numbers for every texel of a 4096 px texture at once is hundreds of MB."""
+    # A grid of few cells has a table from a cell's key to its row (-1: no such cell); a fine one is searched.
+    row = np.full(int(np.prod(dims)), -1, np.int32) if np.prod(dims) <= BETWEEN_TABLE else None
+    if row is not None:
+        row[keys] = np.arange(len(keys), dtype=np.int32)
+    out = np.empty((len(at), values.shape[1]))
+    for start in range(0, len(at), BETWEEN_AT_ONCE):
+        places = at[start:start + BETWEEN_AT_ONCE]
+        base = np.floor(places).astype(np.int64)
+        t = places - base
+        total = np.zeros(len(places))
+        mixed = np.zeros((len(places), values.shape[1]))
+        for a in (0, 1):
+            for b in (0, 1):
+                for c in (0, 1):
+                    want = _cell_keys(base + (a, b, c), dims)
+                    if row is not None:
+                        found = row[want]
+                        there = found >= 0
+                    else:
+                        found = np.minimum(np.searchsorted(keys, want), len(keys) - 1)
+                        there = keys[found] == want
+                    weight = ((t[:, 0] if a else 1.0 - t[:, 0]) * (t[:, 1] if b else 1.0 - t[:, 1])
+                              * (t[:, 2] if c else 1.0 - t[:, 2]) * there)
+                    total += weight
+                    mixed += weight[:, None] * values[found]
+        out[start:start + BETWEEN_AT_ONCE] = mixed / total[:, None]
+    return out
 
 
 def _paintings_alone(own: np.ndarray, paint: np.ndarray, share: np.ndarray) -> np.ndarray:
@@ -140,9 +156,9 @@ def _grid(points: np.ndarray, lo: np.ndarray, grain: float) -> list[tuple[np.nda
 
 def _added_up(grid: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
               sums: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """The smallest patches' `sums` (a row each: the paintings' colours and the own texture's under them (3 + 3),
-    the texels painted, the texels) added up for every size -> per size (the patches' keys, their grid's dims,
-    their sums)."""
+    """The smallest patches' `sums` (a row each: the light to match, the light that is to match it (3 + 3), the
+    texels those were read from, the texels there are) added up for every size -> per size (the patches' keys,
+    their grid's dims, their sums)."""
     keys, dims, _ = grid[0]
     levels = [(keys, dims, sums)]
     for keys, dims, into in grid[1:]:
@@ -153,9 +169,10 @@ def _added_up(grid: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
 
 def _gains(levels: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
            limit: tuple[float, float] = TONE_LIMIT) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Each smallest patch's change (the paintings' sum over the own texture's, per channel), worked down from the
-    whole model: a patch painted enough has its own, one painted less mixes in the larger patch's around it,
-    between that one's neighbours -> (the smallest patches' keys, their grid's dims, their gains, within `limit`)."""
+    """Each smallest patch's change (_added_up's sums: the first three over the next three, per channel), worked
+    down from the whole model: a patch read from enough of its texels has its own, one read from fewer mixes in the
+    larger patch's around it, between that one's neighbours -> (the smallest patches' keys, their grid's dims, their
+    gains, within `limit`)."""
     gain = above = None
     for keys, dims, sums in reversed(levels):
         mine = sums[:, :3] / np.maximum(sums[:, 3:6], 1e-12)
@@ -297,8 +314,8 @@ def tone_by_place(points: np.ndarray, theirs: np.ndarray, ours: np.ndarray, both
     over the sum of theirs, of the texels that differ as most of the patch's do; a patch with too few of those -
     the pictures share little of it, or show other things there - takes the larger one's around it, so a part this
     picture alone shows takes the change of the shared surface nearest to it, and the pictures meet in one tone.
-    None with too little lit surface in common (AGREE_PAIRS)."""
-    a, b = _linear(ours[both]).astype(np.float64), _linear(theirs[both]).astype(np.float64)
+    None with too little lit surface in common (AGREE_PAIRS), or no patch the two show alike."""
+    a, b = _linear(ours[both]), _linear(theirs[both])
     lit = ((a @ LUMA) > DARK[1]) & ((b @ LUMA) > DARK[1])
     if np.count_nonzero(lit) < AGREE_PAIRS:
         return None
@@ -313,6 +330,8 @@ def tone_by_place(points: np.ndarray, theirs: np.ndarray, ours: np.ndarray, both
     # (a patch where under half of the lit texels differ alike shows other things in the two: not read, as
     # _same_things has it for the whole pictures)
     alike &= (np.bincount(where[alike], minlength=len(keys)) >= 0.5 * np.bincount(where, minlength=len(keys)))[where]
+    if not alike.any():
+        return None
     where = where[alike]
     sums = np.stack([np.bincount(where, values[alike, c], minlength=len(keys)) for values in (a, b) for c in range(3)]
                     + [np.bincount(where, minlength=len(keys)).astype(np.float64),

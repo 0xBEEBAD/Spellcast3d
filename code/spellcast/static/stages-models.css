@@ -1,4 +1,4 @@
-/* The views that show a prop's model: 3D, Projection and Rig (js/stages/mesh.js, projection.js, rig.js,
+/* The views that show a prop's model: 3D, Projection and All Pivots (js/stages/mesh.js, projection.js, pivots.js,
    preview.js). Loaded after stages.css, whose sv-* card, side panel and 3D preview rules they build on. */
 
 /* The navigation hint, small and quiet in the viewport's bottom-right corner (like the Instant Meshes
@@ -232,7 +232,7 @@
 
 /* ---- 3D (js/stages/mesh.js) ------------------------------------------------------------------------------------- */
 
-/* "Generate 3D" and "Textures: ON | OFF" side by side in the viewport's lower-left corner, over the busy layer like
+/* "Generate 3D" and "Textures now: YES | NO" side by side in the viewport's lower-left corner, over the busy layer like
    Donate, which steps up. */
 .sv-stagebox > .ms-go-row { position: absolute; left: 12px; bottom: 10px; z-index: 6; display: flex; gap: 8px; }
 .sv-stagebox > .ms-go-row[hidden] { display: none; }

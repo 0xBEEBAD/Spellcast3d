@@ -1,4 +1,4 @@
-// The Move / Rotate handles of a model pane, on the Retopo and Export pages: where the prop stands in the files of
+// The Move / Rotate handles of a model pane, on the Retopo and All Pivots pages: where the prop stands in the files of
 // the export folder. A model is made centred on its middle, so a character dropped into a game engine sinks half
 // into the floor; here the artist moves and turns it over a grid that is the files' floor (its centre their origin),
 // or stands it there with one press. The hub keeps the placement on the prop and every saved file holds it in its
@@ -42,7 +42,7 @@ export function placementOrNone(placement) {
 /**
  * The bar of a model pane: [Move] [Rotate] [On the floor] [Back]. stage: the page (its handles are remembered);
  * id: the prop; get(): its placement, or null; set(placement | null): the artist placed it; start: the handles up
- * when the page is first seen ('move' on Export, none on Retopo, where the topology is what is looked at).
+ * when the page is first seen ('move' on All Pivots, none on Retopo, where the topology is what is looked at).
  * -> {el, bind(viewer) once a model shows in it, unbind()}.
  */
 export function placeBar({ stage, id, get, set, start = null }) {
