@@ -390,7 +390,7 @@ export function createSculptBar({ busy = () => false, brushUp = () => {} } = {})
       const s = session();
       return s ? saver(s).flush() : Promise.resolve();
     },
-    /** The stage put another model into the file (3D-Refine's "Reset to the original mesh") and loads it anew. */
+    /** The stage put another model into the file (3D-Refine: another of the prop's kept models) and loads it anew. */
     forget,
     destroy() {
       this.unbind();

@@ -12,11 +12,12 @@
 // (tileChoice: whether it is chosen, mesh.settings.refine_chosen, and the grid of its pass, refine_passes - 1024 only
 // where its model may take it, rules.js refineChoices), and "3D-Refine more" in the viewport's lower-left corner refines
 // the chosen props' models as they are now - a refined one once more - with "Textures now: NO" to its right, their shapes
-// alone (plain grey maps: quicker, for props Omni-Texture paints anyway). The workbench shows the prop's model:
-// "Original | Refined 1 | Refined 2 | …" in the viewport's upper-right corner goes between the model as it was first
-// and the model each refinement made (all kept beside the prop's own: rules.js refinedModels); the Smooth and Sharpen
-// brushes of the 3D stage (sculptbar.js) work on the prop's model, the latest refinement's - never on a kept one.
-// "Reset to the original mesh" gives the prop the model as it was.
+// alone (plain grey maps: quicker, for props Omni-Texture paints anyway). The workbench shows the prop's model, and
+// "Original | Refined 1 | Refined 2 | …" - in the viewport's upper-right corner, and again in the panel's foot - says
+// which of its kept models that is: the model as it was made and the one each refinement made are all kept
+// (rules.js refinedModels), the one with the green tick is the prop's own, which the next stages work with, and a
+// click makes another one that (modelSwitch; the hub swaps the files: POST .../mesh/refinement). A refinement refines
+// the prop's own model, whichever it is. The Smooth and Sharpen brushes of the 3D stage (sculptbar.js) work on it.
 
 import { api, propApi } from '../api.js';
 import { h, plural } from '../dom.js';
@@ -24,7 +25,7 @@ import { icon } from '../icons.js';
 import { boxesOf, bump, getProp, jobFor, projectId, store } from '../store.js';
 import { queueSettings, replaceProp, startJob } from '../actions.js';
 import { rowField, segmented, spinner } from '../controls.js';
-import { attempt, confirmDialog, toast } from '../ui.js';
+import { attempt } from '../ui.js';
 import { ring } from '../shell/anim.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine, gateOpen,
@@ -33,14 +34,12 @@ import {
 import { hi3dDownloadNote, hi3dHere, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
-  REFINE_SIDES, frontGiven, meshFresh, meshGrid, refineChoices, refinePasses, refineSide, refineTextured, refinedModels,
-  refinedSides, tileable,
+  REFINE_SIDES, frontGiven, meshFresh, meshGrid, refineChoices, refinePasses, refineSide, refineTextured, refinedCurrent,
+  refinedModels, refinedSides, tileable,
 } from './rules.js';
 import { createExamplesBox } from './omniexamples.js';
 import { createSculptBar } from './sculptbar.js';
 
-/** "1024 → 1536": passes in words. */
-const passesWords = (passes) => (Array.isArray(passes) ? passes.join(' → ') : '');
 const GO = '3D-Refine more';
 // The choice on a prop's tile: left out, or refined at one of the grids its model may take.
 const SKIP = 'skip';
@@ -51,8 +50,14 @@ const CHOICE_DO = {
 };
 const CHOICE_TITLE = 'Whether “3D-Refine more” refines this 3D model, and at which grid';
 const PICK = 'Pick 1024 or 1536 on a prop’s tile on the left to choose it, then press “3D-Refine more”.';
-const RESET = 'Reset to the original mesh';
-const NO_TEXTURE = 'This model has no texture, and a refinement gives it none: its shape alone is refined.';
+// What a button of the models' switch says (modelSwitch).
+const USE = {
+  mine: 'The prop’s 3D model: the one the next stages work with.',
+  original: 'Use the model as it was made, before any refinement. The refined ones stay kept.',
+  refined: (n) => `Use the model refinement ${n} made. The others stay kept.`,
+};
+const SWITCHING = 'Wait a moment: the model you picked is being put in place.';
+const NO_TEXTURE = 'Your model has no texture, and a refinement gives it none: its shape alone is refined.';
 // The Front and Back slots (omniexamples.js, the pictures Omni-Texture's slots hold too).
 const PICTURES = {
   title: 'Hi3D refines the shape by these pictures:',
@@ -117,14 +122,18 @@ let shownId = null;      // the prop shown last, kept while nobody picks another
 let lastView = DEFAULT_VIEW;
 
 const unsupported = () => toolGate('mesh').kind === 'unsupported';
+/** The grid the prop's refinement `index` ran at (its pass's; the model's own where the record does not say). */
+const refinedGrid = (prop, index) => prop.mesh.refined.passes?.[index - 1] ?? meshGrid(prop);
 
 function status(prop) {
   const job = jobState('mesh', prop);
   if (job) return job;
   const why = cannotRefine(prop);
   if (why) return { state: 'unreachable', message: why };
-  if (prop.mesh.refined) return { state: 'done', message: `Refined at ${passesWords(prop.mesh.refined.passes) || meshGrid(prop)}` };
-  return { state: 'idle', message: refineChosen(prop) ? `Chosen: waits for “${GO}”` : 'Not chosen: stays as it was made' };
+  const current = refinedCurrent(prop);
+  if (current) return { state: 'done', message: `Refined ${current}, at ${refinedGrid(prop, current)}` };
+  return { state: 'idle', message: refineChosen(prop) ? `Chosen: waits for “${GO}”`
+    : refinedModels(prop).length ? 'The original, as it was made' : 'Not chosen: stays as it was made' };
 }
 
 // ---- "3D-Refine more" and "Textures now: YES | NO", in the viewport's lower-left corner (as the 3D stage's) -----
@@ -181,35 +190,73 @@ function goButtons() {
   return el;
 }
 
+// ---- "Original | Refined 1 | Refined 2 | …" --------------------------------------------------------------------
+
+/**
+ * The models kept of a prop, one button each: as it was made, and as each refinement made it (rules.js refinedModels:
+ * a pass whose model is not kept has no button). The one with the green tick is the prop's own - the model the next
+ * stages work with -, and a click makes another one that: use(index), 0 for the original. sync(models, current, off):
+ * the models, which is the prop's own, and why none can be picked now ('' when one can).
+ */
+function modelSwitch(use) {
+  const el = h('div', { class: 'rf-sides' });
+  let drawn = null;
+  el.sync = (models, current, off) => {
+    const key = JSON.stringify([models, current, off]);
+    if (key === drawn) return;
+    drawn = key;
+    const kept = models.map((file, i) => ({ value: i + 1, file })).filter((o) => o.file);
+    const options = [{ value: 0, label: 'Original', title: USE.original }, ...(models.length
+      ? kept.map(({ value }) => ({ value, label: `Refined ${value}`, title: USE.refined(value) }))
+      : [{ value: 1, label: 'Refined 1', title: `Not refined yet. ${PICK}` }])];
+    const seg = segmented(options, current, (index) => {
+      seg.set(current);         // (the tick moves once the hub has made that model the prop's)
+      use(index);
+    });
+    seg.buttons.forEach((button, i) => {
+      const mine = options[i].value === current;
+      button.disabled = !models.length ? i > 0 : !!off && !mine;
+      if (mine) {
+        button.title = USE.mine;
+        button.append(h('span', { class: 'rf-used', 'aria-label': 'The prop’s 3D model' }, icon('check')));
+      } else if (off && models.length) button.title = off;
+    });
+    el.replaceChildren(seg);
+  };
+  return el;
+}
+
 // ---- one prop -------------------------------------------------------------------------------------------------
 
 function buildProp(prop) {
   const id = prop.id;
   const cur = () => getProp(id) || prop;
-  // "Original | Refined 1 | Refined 2 | …": built anew for each list of refinements (refinedModels: one not kept has
-  // no button), the latest - the prop's own model - picked then; the pick stays while the prop is refined no further.
-  const sides = h('div', { class: 'rf-sides' });
-  let listed = null;          // the refinements' models the switch was built for, as one text
-  let side = 0;               // the refinement shown, by its number; 0: the original
-  function buildSides(models) {
-    const latest = models.length;
-    const refinements = models.map((file, i) => ({ value: i + 1, file })).filter((o) => o.file).map(({ value }) => ({
-      value, label: `Refined ${value}`,
-      title: value === latest ? 'The model as Hi3D refined it last: the prop’s 3D model now'
-        : `The model as refinement ${value} made it, before it was refined again`,
-    }));
-    const seg = segmented([{ value: 0, label: 'Original', title: 'The 3D model as it was before Hi3D refined it' },
-      ...(latest ? refinements : [{ value: 1, label: 'Refined 1', title: `Not refined yet. ${PICK}` }])], latest, (v) => {
-      side = v;
-      renderMedia(cur());
-    });
-    if (!latest) seg.buttons[1].disabled = true;
-    sides.replaceChildren(seg);
+  // Another kept model is on its way to being the prop's own: no stroke begins, nothing is asked twice.
+  let changing = false;
+  /** The kept model `index` (0: the original, n: the n-th refinement's) becomes the prop's own; the viewport loads it. */
+  async function use(index) {
+    const now = cur();
+    if (changing || modelHeld(id) || index === refinedCurrent(now)) return;
+    changing = true;
+    render();
+    try {
+      await sculpt.flush();       // (no save of the shape on screen is under way when the file becomes another model's)
+      const prop = await api('POST',
+        `${propApi(projectId(), id)}/mesh/refinement?glb=${encodeURIComponent(now.mesh.glb)}&use=${index}`);
+      sculpt.forget();
+      bump('mesh', id);
+      replaceProp(prop);
+    } finally {
+      changing = false;
+      render();
+    }
   }
+  // The switch, twice: over the viewport, and in the panel's foot.
+  const sides = modelSwitch((index) => attempt(() => use(index)));
+  const sidesFoot = modelSwitch((index) => attempt(() => use(index)));
   const pane = modelPane({ tools: [sides], onView: (mode) => { lastView = mode; } });
   pane.maps.offerWireframe(wireframeOn('refine', false), (on) => rememberWireframe('refine', on));
   const busy = busyLayer('mesh');
-  let changing = false;       // the reset to the original is on its way: no stroke begins, nothing is asked twice
   const sculpt = createSculptBar({
     busy: () => changing || modelHeld(id),
     brushUp: () => pane.maps.select('none', true),
@@ -221,21 +268,19 @@ function buildProp(prop) {
   let framed = false;         // after the first model, the switch keeps the camera: the artist compares up close
   function renderMedia(p) {
     const made = p.mesh || {};
-    const models = made.unrefined ? refinedModels(p) : [];
-    const refined = models.length > 0;
-    if (JSON.stringify(models) !== listed) {     // refined (once more), or back to its original: the prop's model shows
-      listed = JSON.stringify(models);
-      side = models.length;
-      buildSides(models);
-    }
-    sides.hidden = !made.glb || (!refined && !!cannotRefine(p));      // (nothing to compare)
-    const file = !refined ? made.glb : side ? models[side - 1] : made.unrefined;
-    const own = file === made.glb;
+    const models = refinedModels(p);
+    const current = refinedCurrent(p);
+    const off = changing ? SWITCHING : modelHeld(p.id) ? WORKED_ON : '';
+    sides.sync(models, current, off);
+    sidesFoot.sync(models, current, off);
+    sides.hidden = !made.glb || (!models.length && !!cannotRefine(p));      // (nothing to pick from)
+    sidesFoot.hidden = !models.length;
+    const file = made.glb;
     const chosen = refineChosen(p);
     pane.badges(
       cannotRefine(p) || unsupported() || jobFor('mesh', p.id) ? null
         : !chosen ? h('span', { class: 'chip', title: PICK }, icon('info'),
-          refined ? 'Not chosen: stays as it is' : 'Not chosen: stays as it was made')
+          current ? 'Not chosen: stays as it is' : 'Not chosen: stays as it was made')
           : h('span', { class: 'chip ot-chosen' }, icon('sparkles'), `Chosen: waits for “${GO}”`));
     const held = !!file && !!stageJob('mesh');
     const key = held ? 'held' : file ? boxFile(p, file, 'mesh') : 'none';
@@ -254,8 +299,7 @@ function buildProp(prop) {
     pane.show(key, 'glb', { keepView: framed, view: lastView, ...afterMove(ctx, thumbUrl(p, 'mesh')) }).then((ok) => {
       if (!ok) return;
       framed = true;
-      // The brushes change the prop's model, never a model kept beside it (the original, an earlier refinement's).
-      if (shown !== key || !own || !pane.viewer) return;
+      if (shown !== key || !pane.viewer) return;
       sculpt.bind({ viewer: pane.viewer, project: projectId(), propId: id, glb: made.glb, sculpted: !!cur().mesh?.sculpted });
     });
   }
@@ -268,8 +312,6 @@ function buildProp(prop) {
   const one = h('button', {
     class: 'btn primary sv-wide', onclick: () => attempt(() => refine([id], texturesOn('refine'))),
   }, icon('sparkles'), oneWords);
-  const back = h('button', { class: 'btn ghost sv-wide', hidden: true, onclick: () => attempt(backToOriginal) },
-    icon('reset'), RESET);
   const bare = h('p', { class: 'hint', hidden: true }, NO_TEXTURE);
   // (the side the next refinement reads: asked of the slots, which know from the hub whether there is a Back picture)
   const nextSide = (p) => refineSide(p, pictures.shows('back'));
@@ -287,29 +329,7 @@ function buildProp(prop) {
   const el = h('div', { class: 'sv sv-refine' }, h('div', { class: 'sv-media' }, pane.el),
     h('div', { class: 'sv-side' },
       h('div', { class: 'sv-side-scroll' }, heading, pictures.el, textureField, poweredByHi3d(), bare, hi3d, facts),
-      h('div', { class: 'sv-foot' }, error, gate, back, one)));
-
-  /** The prop's model is again the one kept from before its refinement; the viewport loads that file anew. */
-  async function backToOriginal() {
-    const now = cur();
-    if (changing || !now.mesh?.unrefined || !(await confirmDialog({
-      title: 'Reset to the original mesh?', ok: RESET,
-      message: 'Every refined model goes (Refined 1, 2, …), with what the brushes did to them. Refining it again takes '
-        + 'several minutes.',
-    }))) return;
-    changing = true;
-    try {
-      await sculpt.flush();       // (no save of the refined shape is under way when the file changes)
-      const prop = await api('POST', `${propApi(projectId(), id)}/mesh/unrefine?glb=${encodeURIComponent(now.mesh.glb)}`);
-      sculpt.forget();
-      bump('mesh', id);
-      replaceProp(prop);
-      toast(`${prop.name} has its original 3D model again.`, 'success');
-    } finally {
-      changing = false;
-      render();
-    }
-  }
+      h('div', { class: 'sv-foot' }, error, gate, sidesFoot, one)));
 
   return {
     key: id, el, go,
@@ -335,16 +355,15 @@ function buildProp(prop) {
       hi3d.sync(unsupported() ? null : hi3dNote(store.status, 'Models cannot be refined without it.'));
       one.hidden = unsupported();
       one.disabled = !!cannot || working || !gateOpen(toolGate('mesh'));
-      oneWords.textContent = working ? 'Refining…' : made.refined ? 'Refine it once more' : 'Refine this model';
+      oneWords.textContent = working ? 'Refining…' : refinedModels(p).length ? 'Refine it once more'
+        : 'Refine this model';
       one.title = cannot || working ? ''
         : `Hi3D refines this model at the ${refinePasses(p)[0]} grid, by its ${SIDE_NAME[nextSide(p)]} picture.`;
-      const held = modelHeld(p.id);
-      back.hidden = !made.unrefined || working;
-      back.disabled = changing || held;
-      back.title = held ? WORKED_ON : 'The prop gets the 3D model it had before it was refined; the refined one goes.';
-      facts.replaceChildren(made.refined ? statsBlock([
-        ['Refined at', passesWords(made.refined.passes) || String(meshGrid(p))],
-        ['Read by', refinedSides(p).map((side) => SIDE_NAME[side]).join(' → ') || null],
+      // (of the prop's own model, where that is a refinement's)
+      const current = refinedCurrent(p);
+      facts.replaceChildren(current ? statsBlock([
+        ['Refined at', String(refinedGrid(p, current))],
+        ['Read by', SIDE_NAME[refinedSides(p)[current - 1]] ?? null],
         ['Made in', made.stats?.seconds ? `${Math.round(made.stats.seconds / 60)} min` : null],
       ], [made.stats?.warning]) : '');
     },

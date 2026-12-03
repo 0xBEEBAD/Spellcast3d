@@ -402,7 +402,7 @@ class Hub:
     def check_model_stays(self, project: str, prop_id: str, status: int = 409,
                           then: str = "Wait until that is done.") -> None:
         """`status` while a job of the prop waits or runs that replaces its 3D model or reads it (MODEL_STAGES): the
-        model's file must not change under it - by a brush, a reset to the original, another import."""
+        model's file must not change under it - by a brush, another of its kept models picked, another import."""
         if any(prop_id in self.jobs.active_props(project, stage) for stage in MODEL_STAGES):
             raise ProjectError(f"This prop is being worked on, so its 3D model cannot change now. {then}", status)
 
@@ -1145,15 +1145,17 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                 hub.check_sculpt(project, prop_id)
                 return await asyncio.to_thread(hub.store.unsculpt, project, prop_id, glb)
 
-    @app.post("/api/projects/{project}/props/{prop_id}/mesh/unrefine")
-    async def unrefine_model(project: str, prop_id: str, glb: str) -> dict[str, Any]:
-        """The prop's 3D model (?glb=) is again the one it was before Hi3D refined it -> the prop, without
-        mesh.refined (ProjectStore.unrefine). 404 never refined, 409 made again meanwhile or a job of the prop
-        waiting or running (check_model_stays), 423 the file held by another program."""
+    @app.post("/api/projects/{project}/props/{prop_id}/mesh/refinement")
+    async def use_refinement(project: str, prop_id: str, glb: str, use: int) -> dict[str, Any]:
+        """One of the models kept of the prop becomes its 3D model, in the place of ?glb= (the one on the page):
+        ?use=0 the model as it was made, n the one the n-th pass of its refinements made -> the prop
+        (ProjectStore.use_refinement); the model that was the prop's is kept in its turn. 404 not kept, 409 made
+        again meanwhile or a job of the prop waiting or running (check_model_stays), 423 a file held by another
+        program."""
         async with hub.export_lock:
             with hub.importing_into(project):
                 hub.check_model_stays(project, prop_id)
-                return await asyncio.to_thread(hub.store.unrefine, project, prop_id, glb)
+                return await asyncio.to_thread(hub.store.use_refinement, project, prop_id, glb, use)
 
     @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/mask")
     async def put_omnitexture_mask(project: str, prop_id: str, request: Request, glb: str) -> dict[str, Any]:

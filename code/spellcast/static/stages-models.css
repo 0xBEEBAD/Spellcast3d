@@ -263,6 +263,20 @@
 /* ---- 3D-Refine (js/stages/refine.js): its corner button is the 3D stage's (.ms-go-row) ------------------------ */
 
 .sv-refine .sv-side-scroll > .chip.hi3d { align-self: flex-start; }
+/* "Original | Refined 1 | Refined 2 | …" (refine.js modelSwitch), over the viewport and in the panel's foot: the
+   button of the prop's own model has a small green tick on its upper right corner. Many refinements wrap onto a
+   second row rather than run under the badges on the viewport's left; in the foot the buttons share the width. */
+.rf-sides[hidden] { display: none; }
+.rf-sides .seg { flex-wrap: wrap; justify-content: flex-end; }
+.rf-sides .seg-btn { position: relative; }
+.rf-used {
+  position: absolute; top: -5px; right: -4px; display: grid; place-items: center; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--ok); color: #05281a; box-shadow: 0 0 0 2px var(--field); pointer-events: none;
+}
+.rf-used > .icon { width: 10px; height: 10px; stroke-width: 3; }
+.sv-viewer-tools:has(> .rf-sides) { max-width: calc(100% - 260px); }
+.sv-foot > .rf-sides .seg { justify-content: stretch; }
+.sv-foot > .rf-sides .seg-btn { flex: 1 1 auto; height: 34px; }
 /* Its corner with "... again" is wider than the 3D stage's: the brushes' dock leaves it the room. */
 .sv-refine .sv-stagebox:has(> .ms-go-row:not([hidden])) > .pt-layer > .pt-dock { max-width: calc(100% - 450px); }
 

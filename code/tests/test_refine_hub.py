@@ -1,11 +1,12 @@
 """3D-Refine, the hub's side: a 3D job with the parameter "refine" asks Hi3D for its last passes over the prop's model
-(adapters/pixal3d.py), the model as it was is kept for the way back (ProjectStore.unrefine), and "refine" is a stage
-of the page, not of the hub."""
+(adapters/pixal3d.py), every model is kept and the artist picks which is the prop's own (ProjectStore.use_refinement),
+and "refine" is a stage of the page, not of the hub."""
 
 from __future__ import annotations
 
 import asyncio
 import importlib.util
+import os
 import struct
 import sys
 import types
@@ -19,8 +20,8 @@ from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.adapters.pixal3d import REFINE_NO_FRONT, REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
 from spellcast.projects import (MADE_AGAIN, REFINE_PASSES, REFINED_KEPT, UNREFINED, UNREFINED_UNSCULPTED, UNSCULPTED,
-                                ProjectError, ProjectStore, mesh_grid, mesh_source, refine_choices, refine_passes,
-                                refined_models)
+                                ProjectError, ProjectStore, mesh_grid, mesh_source, parked, refine_choices,
+                                refine_passes, refined_models, refinements)
 from spellcast.server import MODEL_STAGES
 from test_core import PNG
 from test_sculpt_hub import MODEL, TRIANGLE, UP, glb_bytes, hub  # noqa: F401  (the fixture)
@@ -130,10 +131,12 @@ def test_a_refining_request_names_the_model_and_keeps_what_it_was_made_with(tmp_
     assert (body["geometry"], body["resolution"], body["textured"]) == ("hi3d", 1536, True)
     assert body["seed"] == 77, "the model's own seed: its texture is drawn as before"
     assert Path(body["out_path"]) != folder / MODEL, "the model stays until the refined one is complete"
-    # a model made without its texture is refined without one; a model that knows no seed takes the job's
+    # a model that has no texture gets one when its refinement is asked for with it ("Textures now: YES"): the
+    # prop's pictures paint it, whatever the model refined has; a model that knows no seed takes the job's
     bare = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "textured": False, "stats": {"seed": None}})
     body = adapter._request(bare, {"seed": 5, "refine": True}, folder).body
-    assert (body["textured"], body["seed"], body["refine_passes"]) == (False, 5, [1536])
+    assert (body["textured"], body["seed"], body["refine_passes"]) == (True, 5, [1536])
+    assert adapter._request(bare, {"refine": True, "textured": False}, folder).body["textured"] is False
     # the job asks for the shape alone ("Skip Textures"): a textured model is refined without its texture
     body = adapter._request(prop, {"refine": True, "textured": False}, folder).body
     assert body["textured"] is False and body["refine_passes"] == [1536]
@@ -189,66 +192,172 @@ def refined_once(store: ProjectStore, pid: str, folder: Path, passes: list[int] 
     return store.get_prop("P", pid)
 
 
-def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(tmp_path: Path) -> None:
+
+def test_the_refined_model_takes_the_models_place_and_the_models_before_it_are_kept(tmp_path: Path) -> None:
     store, pid, folder = a_prop(tmp_path)
     store.apply_stage_patch("P", pid, "retopo", {"obj": "retopo/mesh.obj", "stats": {"vertices": 2000}})
+    as_made = {"stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"}, "geometry": "pixal3d",
+               "textured": True, "source": store.get_prop("P", pid)["images"]["chosen"], "unsculpted": None}
     mesh = refined_once(store, pid, folder)["mesh"]
     assert mesh["glb"] == MODEL and (folder / MODEL).read_bytes() == REFINED + b"\x01"
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE and mesh["unrefined"] == f"mesh/{UNREFINED}"
     assert mesh["geometry"] == "pixal3d", "the model stays the one its geometry made"
-    assert mesh["refined"] == {"passes": [1536], "sides": ["front"], "kept": [], "before": {
-        "stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"}, "geometry": "pixal3d", "textured": True,
-        "source": store.get_prop("P", pid)["images"]["chosen"], "unsculpted": None}}
+    assert mesh["refined"] == {"passes": [1536], "sides": ["front"], "kept": [None], "current": 1, "before": as_made}
     assert (mesh["stats"]["seconds"], mesh["stats"]["resolution"]) == (500.0, 1536)
     assert store.get_prop("P", pid)["retopo"]["stale"] is True, "what was made from the model is of an older one"
-    assert refined_models(mesh) == [MODEL]
+    assert (refined_models(mesh), refinements(mesh)[1]) == ([MODEL], 1)
     # refined once more: its pass follows the first one, the original stays the model before the first time, and
-    # the model the first refinement made is kept as that refinement's
-    first = (folder / MODEL).read_bytes()
+    # the model the first refinement made is kept as that refinement's, with what the record said of it
+    first, said = (folder / MODEL).read_bytes(), {key: mesh.get(key) for key in as_made}
     mesh = refined_once(store, pid, folder, passes=[1536])["mesh"]
-    assert mesh["refined"]["passes"] == [1536, 1536] and mesh["refined"]["before"]["stats"]["seconds"] == 200.0
+    assert mesh["refined"]["passes"] == [1536, 1536] and mesh["refined"]["before"] == as_made
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE
-    assert mesh["refined"]["kept"] == [f"mesh/{REFINED_KEPT(1)}"] and (folder / "mesh" / REFINED_KEPT(1)).read_bytes() == first
+    assert mesh["refined"]["kept"] == [{"glb": f"mesh/{REFINED_KEPT(1)}", **said}, None]
+    assert (folder / "mesh" / REFINED_KEPT(1)).read_bytes() == first
     (folder / MODEL).write_bytes(REFINED + b"the second")
     mesh = refined_once(store, pid, folder, passes=[1536])["mesh"]
     assert refined_models(mesh) == [f"mesh/{REFINED_KEPT(1)}", f"mesh/{REFINED_KEPT(2)}", MODEL]
-    assert (folder / "mesh" / REFINED_KEPT(2)).read_bytes() == REFINED + b"the second"
-    # a model made anew: nothing of the refinement is its
+    assert (folder / "mesh" / REFINED_KEPT(2)).read_bytes() == REFINED + b"the second" and refinements(mesh)[1] == 3
+    # a model made anew: nothing of the refinements is its
     (folder / MODEL).write_bytes(MADE)
     fresh = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "geometry": "pixal3d", "stats": {"seed": 1}})["mesh"]
     assert fresh.get("refined") is None and fresh.get("unrefined") is None and refined_models(fresh) == []
     assert sorted(f.name for f in (folder / "mesh").iterdir()) == [Path(MODEL).name]
 
 
+
 def test_the_models_of_the_refinements_are_those_kept_and_the_props_own(tmp_path: Path) -> None:
-    """projects.refined_models: one a refinement, the last the prop's own model; a refinement from before they were
-    kept counts one a pass and has none; a record that names another file names none."""
+    """projects.refinements / refined_models: one model a pass; the prop's own is mesh.glb, the others their parked
+    files where kept. A record from before the artist could pick one has its last pass's model as the prop's own; one
+    from before the models were kept has none of the others; an entry that names another file names none."""
     mesh = lambda **refined: {"glb": MODEL, "refined": refined}     # noqa: E731
-    assert refined_models({"glb": MODEL}) == [] and refined_models({"glb": None, "refined": {"passes": [1536]}}) == []
-    assert refined_models(mesh(passes=[1536])) == [MODEL]
-    assert refined_models(mesh(passes=[1536, 1536, 1024])) == [None, None, MODEL], "before they were kept"
-    assert refined_models(mesh(passes=[1536] * 3, kept=[None, "mesh/refined-2.glb"])) == [None, "mesh/refined-2.glb", MODEL]
-    for wrong in ("mesh/mesh.glb", "../refined-1.glb", "mesh/refined-1.glb/x", "images/refined-1.glb", 7):
-        assert refined_models(mesh(passes=[1536] * 2, kept=[wrong])) == [None, MODEL], wrong
+    both = lambda m: (refined_models(m), refinements(m)[1])         # noqa: E731
+    assert both({"glb": MODEL}) == ([], 0) and both({"glb": None, "refined": {"passes": [1536]}}) == ([], 0)
+    assert both(mesh(passes=[1536])) == ([MODEL], 1)
+    assert both(mesh(passes=[1536, 1536, 1024])) == ([None, None, MODEL], 3), "before they were kept"
+    assert both(mesh(passes=[1536] * 3, kept=[None, "mesh/refined-2.glb"])) == ([None, "mesh/refined-2.glb", MODEL], 3)
+    for wrong in ("mesh/mesh.glb", "../refined-1.glb", "mesh/refined-1.glb/x", "images/refined-1.glb", 7,
+                  {"glb": "mesh/unrefined.glb"}, {"stats": {}}):
+        assert both(mesh(passes=[1536] * 2, kept=[wrong])) == ([None, MODEL], 2), wrong
+    # the artist picked one: the others are the files parked, each with its record
+    kept = [{"glb": "mesh/refined-1.glb", "textured": True}, {"glb": "mesh/refined-2.glb"}, {"glb": "mesh/refined-3.glb"}]
+    assert both(mesh(passes=[1536] * 3, kept=kept, current=2)) == (["mesh/refined-1.glb", MODEL, "mesh/refined-3.glb"], 2)
+    assert both(mesh(passes=[1536] * 3, kept=kept, current=0)) == ([k["glb"] for k in kept], 0), "the original"
+    assert both(mesh(passes=[1536] * 3, kept=kept, current=9))[1] == 3 and both(mesh(passes=[1536] * 3, kept=kept, current=-1))[1] == 0
+    assert (parked(0), parked(2)) == (UNREFINED, REFINED_KEPT(2))
 
 
-def test_back_to_the_original(tmp_path: Path) -> None:
+
+def test_the_artist_picks_which_of_the_kept_models_is_the_props_own(tmp_path: Path) -> None:
+    """ProjectStore.use_refinement: the model picked takes mesh.glb, the one that was the prop's own is parked under its
+    own name, each with what the record says of it - nothing is lost, any of them can be picked again -, and what was
+    made from the prop's model is of an older one. A refinement then refines the model picked, and makes one more."""
     store, pid, folder = a_prop(tmp_path)
-    with pytest.raises(ProjectError, match="nothing refined it"):
-        store.unrefine("P", pid, MODEL)
-    # refined without its texture: the model's record says so, and the original's own comes back with it
-    refined = refined_once(store, pid, folder, textured=False)["mesh"]
-    assert refined["textured"] is False and refined["refined"]["before"]["textured"] is True
+    mesh_dir = folder / "mesh"
+    assert store.use_refinement("P", pid, MODEL, 0)["mesh"].get("refined") is None, "never refined: the original it is"
+    with pytest.raises(ProjectError, match="not kept any more") as gone:
+        store.use_refinement("P", pid, MODEL, 1)
+    assert gone.value.status_code == 404
+    # refined twice, the first time without its texture
+    refined_once(store, pid, folder, textured=False)
+    first = (folder / MODEL).read_bytes()
+    (folder / MODEL).write_bytes(first + b"-1")
+    first = (folder / MODEL).read_bytes()
+    second = refined_once(store, pid, folder)["mesh"]
+    assert (second["textured"], second["refined"]["kept"][0]["textured"], second["refined"]["before"]["textured"]) == (True, False, True)
+    latest = (folder / MODEL).read_bytes()
     with pytest.raises(ProjectError) as said:
-        store.unrefine("P", pid, "mesh/another.glb")
+        store.use_refinement("P", pid, "mesh/another.glb", 0)
     assert str(said.value) == MADE_AGAIN and said.value.status_code == 409
-    refined_once(store, pid, folder)
-    assert (folder / "mesh" / REFINED_KEPT(1)).is_file()
-    back = store.unrefine("P", pid, MODEL)["mesh"]
-    assert (folder / MODEL).read_bytes() == MADE and sorted(f.name for f in (folder / "mesh").iterdir()) == [Path(MODEL).name]
-    assert back.get("refined") is None and back.get("unrefined") is None
-    assert (back["stats"]["seconds"], back["geometry"], back["textured"], back["source"]) == (
+    for wrong in (3, -1, "1", True, None):
+        with pytest.raises(ProjectError, match="not kept any more"):
+            store.use_refinement("P", pid, MODEL, wrong)
+    store.apply_stage_patch("P", pid, "retopo", {"obj": "retopo/mesh.obj", "stats": {"vertices": 2000}})
+    # the first refinement's model: it is the prop's, the second waits in its place
+    used = store.use_refinement("P", pid, MODEL, 1)
+    mesh = used["mesh"]
+    assert (folder / MODEL).read_bytes() == first and (mesh_dir / REFINED_KEPT(2)).read_bytes() == latest
+    assert not (mesh_dir / REFINED_KEPT(1)).exists() and (mesh_dir / UNREFINED).read_bytes() == MADE
+    assert (mesh["textured"], refinements(mesh)[1], mesh["unrefined"]) == (False, 1, f"mesh/{UNREFINED}")
+    assert refined_models(mesh) == [MODEL, f"mesh/{REFINED_KEPT(2)}"] and mesh["refined"]["kept"][1]["textured"] is True
+    assert used["retopo"]["stale"] is True and "mesh" not in used["thumbs"], "made from the model that was the prop's"
+    assert store.use_refinement("P", pid, MODEL, 1)["mesh"] == mesh, "picked already: nothing changes"
+    # the original: the prop's again, both refinements kept
+    mesh = store.use_refinement("P", pid, MODEL, 0)["mesh"]
+    assert (folder / MODEL).read_bytes() == MADE and not (mesh_dir / UNREFINED).exists() and mesh["unrefined"] is None
+    assert (mesh_dir / REFINED_KEPT(1)).read_bytes() == first and (mesh_dir / REFINED_KEPT(2)).read_bytes() == latest
+    assert (mesh["stats"]["seconds"], mesh["geometry"], mesh["textured"], mesh["source"]) == (
         200.0, "pixal3d", True, store.get_prop("P", pid)["images"]["chosen"])
+    assert (refined_models(mesh), refinements(mesh)[1]) == ([f"mesh/{REFINED_KEPT(1)}", f"mesh/{REFINED_KEPT(2)}"], 0)
+    # refined from there: a third model, made from the original (read by its front, as a first refinement is)
+    adapter = Pixal3DAdapter()
+    assert adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body["refine_from"] == str((folder / MODEL).resolve())
+    third = refined_once(store, pid, folder)["mesh"]
+    assert (refined_models(third), refinements(third)[1]) == (
+        [f"mesh/{REFINED_KEPT(1)}", f"mesh/{REFINED_KEPT(2)}", MODEL], 3)
+    assert (mesh_dir / UNREFINED).read_bytes() == MADE and third["unrefined"] == f"mesh/{UNREFINED}"
+    assert third["refined"]["sides"] == ["front", "front", "front"] and third["refined"]["before"]["stats"]["seconds"] == 200.0
+    # ... and back to the latest one of before
+    mesh = store.use_refinement("P", pid, MODEL, 2)["mesh"]
+    assert (folder / MODEL).read_bytes() == latest and (mesh_dir / REFINED_KEPT(3)).is_file() and mesh["textured"] is True
+    # a file another program holds: nothing moves, and the artist is told
+    def held(source: Any, to: Any) -> None:
+        raise PermissionError(13, "used by another process")
+
+    before = {f.name: f.read_bytes() for f in mesh_dir.iterdir()}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("spellcast.projects.os.replace", held)
+        patch.setattr("spellcast.projects.time.sleep", lambda seconds: None)
+        with pytest.raises(ProjectError, match="held by another program") as busy:
+            store.use_refinement("P", pid, MODEL, 0)
+    assert busy.value.status_code == 423 and {f.name: f.read_bytes() for f in mesh_dir.iterdir()} == before
+    assert refinements(store.get_prop("P", pid)["mesh"])[1] == 2
+
+
+def test_a_model_kept_before_its_record_was_is_picked_as_one_without_a_texture_of_its_own(tmp_path: Path) -> None:
+    """A record from before the artist could pick a kept model: its last pass's model is the prop's own, a file kept of
+    an earlier one comes without what the record said of it - picked, it counts as untextured (what Omni-Texture can
+    always work from), and the model left is parked with its own record, as any."""
+    store, pid, folder = a_prop(tmp_path)
+    (folder / "mesh" / UNREFINED).write_bytes(MADE)
+    (folder / "mesh" / REFINED_KEPT(2)).write_bytes(REFINED + b"-2")
+    was = store.get_prop("P", pid)["mesh"]
+    before = {"stats": was["stats"], "geometry": "pixal3d", "textured": True, "source": was["source"], "unsculpted": None}
+    store.apply_stage_patch("P", pid, "mesh", {
+        "glb": MODEL, "source": was["source"], "stats": {"seconds": 360.0, "seed": 77}, "unrefined": f"mesh/{UNREFINED}",
+        "refined": {"passes": [1536] * 3, "sides": ["front", "back", "front"], "kept": [None, f"mesh/{REFINED_KEPT(2)}"],
+                    "before": before}})
+    mesh = store.get_prop("P", pid)["mesh"]
+    assert (refined_models(mesh), refinements(mesh)[1]) == ([None, f"mesh/{REFINED_KEPT(2)}", MODEL], 3)
+    with pytest.raises(ProjectError, match="not kept any more"):
+        store.use_refinement("P", pid, MODEL, 1)
+    second = store.use_refinement("P", pid, MODEL, 2)["mesh"]
+    assert (folder / MODEL).read_bytes() == REFINED + b"-2" and second["textured"] is False
+    assert second["refined"]["kept"] == [None, None, {"glb": f"mesh/{REFINED_KEPT(3)}", **{key: mesh.get(key) for key in before}}]
+    assert (folder / "mesh" / REFINED_KEPT(3)).read_bytes() == MADE and second["refined"]["current"] == 2
+    original = store.use_refinement("P", pid, MODEL, 0)["mesh"]
+    assert (original["textured"], original["stats"]) == (True, was["stats"])
+    assert store.use_refinement("P", pid, MODEL, 3)["mesh"]["stats"]["seconds"] == 360.0
+
+
+def test_a_swap_that_fails_half_way_puts_the_props_model_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, pid, folder = a_prop(tmp_path)
+    refined_once(store, pid, folder)
+    real, calls = os.replace, []
+
+    def second_fails(source: Any, to: Any) -> None:
+        calls.append(Path(source).name)
+        if len(calls) == 2:
+            raise OSError(5, "the drive went")
+        real(source, to)
+
+    monkeypatch.setattr("spellcast.projects.os.replace", second_fails)
+    with pytest.raises(ProjectError) as said:
+        store.use_refinement("P", pid, MODEL, 0)
+    monkeypatch.undo()
+    assert said.value.status_code == 423 and calls == [Path(MODEL).name, UNREFINED, REFINED_KEPT(1)], "aside, then back"
+    assert (folder / MODEL).read_bytes().startswith(REFINED) and (folder / "mesh" / UNREFINED).read_bytes() == MADE
+    assert refinements(store.get_prop("P", pid)["mesh"])[1] == 1
 
 
 def test_the_artists_own_model_is_refined_by_its_front_picture_and_a_drawing_of_it(tmp_path: Path) -> None:
@@ -294,7 +403,8 @@ def test_the_artists_own_model_is_refined_by_its_front_picture_and_a_drawing_of_
     assert (mesh["imported"], mesh["source"], mesh["refined"]["passes"]) == (was["imported"], was["source"], [1536])
     again = adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body
     assert again["refine_imported"] is True and again["refine_from"] == str((folder / MODEL).resolve())
-    back = store.unrefine("P", pid, MODEL)["mesh"]
+    # the artist's model as imported, picked again: with its record; a refinement of it draws it by its own maps
+    back = store.use_refinement("P", pid, MODEL, 0)["mesh"]
     assert (folder / MODEL).read_bytes() == OWN and back["imported"] == was["imported"]
     assert (back["stats"], back["source"]) == (was["stats"], was["source"])
 
@@ -365,9 +475,13 @@ def test_a_model_refined_once_more_is_read_by_the_picture_of_its_back_then_by_it
     assert refined_once(store, pid, folder)["mesh"]["refined"]["sides"][-1] == "back"
     front = folder / store.get_prop("P", pid)["omnitexture"]["settings"]["examples"]["front"]
     assert shape() == {"shape_picture": str(front.resolve())}
-    # back to the original: the turns begin anew
-    store.unrefine("P", pid, MODEL)
-    assert shape() == {"shape_picture": str(front.resolve())} and "refined" not in store.get_prop("P", pid)["mesh"]
+    # the side goes by the model that is refined, the prop's own: the original by its front, the one a front pass made
+    # by its back, the one a back pass made by its front
+    sides = store.get_prop("P", pid)["mesh"]["refined"]["sides"]
+    assert sides == ["front", "back", "front", "back"]
+    for index, read in ((0, "front"), (1, "back"), (2, "front"), (3, "back"), (4, "front")):
+        store.use_refinement("P", pid, MODEL, index)
+        assert shape().get("shape_back", False) is (read == "back"), index
 
 
 def test_without_a_picture_of_its_back_a_model_is_refined_by_its_front_every_time(tmp_path: Path) -> None:
@@ -441,29 +555,37 @@ def test_the_kept_original_is_the_records_never_a_file_left_behind(tmp_path: Pat
         next(p for p in project["props"] if p["id"] == pid)["mesh"]["stats"]["seed"] = 78
     refined_once(store, pid, folder)
     assert kept.read_bytes() == again, "the original of the model that was refined"
-    store.unrefine("P", pid, MODEL)
-    kept.write_bytes(MADE)
     store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "geometry": "pixal3d", "stats": {"seed": 1}})
     assert not kept.exists()
 
 
-def test_back_to_the_original_takes_the_refined_models_sculpting_with_it(tmp_path: Path) -> None:
-    """The brushes changed the refined model: the copy kept for "Reset shape" is the refined model's, and goes with
-    it - the original has the shape it was made with, and nothing of another model lies beside it."""
+
+def test_a_model_parked_keeps_what_the_brushes_did_and_its_shape_as_made(tmp_path: Path) -> None:
+    """The brushes changed the refined model, then the artist picks the original: the refined model is parked as the
+    brushes left it, its shape as made beside it under a name of its own - the original has the shape it was made
+    with -, and picked again it is sculpted as it was, "Reset shape" and all."""
     store, pid, folder = a_prop(tmp_path)
+    names = lambda: sorted(f.name for f in (folder / "mesh").iterdir())  # noqa: E731
     refined_once(store, pid, folder)
-    (folder / "mesh" / UNSCULPTED).write_bytes(REFINED)
-    with store._editing("P") as project:
-        mesh = next(p for p in project["props"] if p["id"] == pid)["mesh"]
-        mesh.update(sculpted=1, unsculpted=f"mesh/{UNSCULPTED}")
-    back = store.unrefine("P", pid, MODEL)["mesh"]
-    assert back.get("sculpted") is None and back.get("unsculpted") is None
-    assert sorted(f.name for f in (folder / "mesh").iterdir()) == [Path(MODEL).name]
+    shape = struct.pack("<9f", 0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1)
+    store.sculpt("P", pid, MODEL, shape, shape)
+    sculpted = (folder / MODEL).read_bytes()
+    back = store.use_refinement("P", pid, MODEL, 0)["mesh"]
+    assert back.get("sculpted") is None and back.get("unsculpted") is None and (folder / MODEL).read_bytes() == MADE
+    assert names() == [Path(MODEL).name, "refined-1-unsculpted.glb", REFINED_KEPT(1)]
+    assert (folder / "mesh" / REFINED_KEPT(1)).read_bytes() == sculpted
+    again = store.use_refinement("P", pid, MODEL, 1)["mesh"]
+    assert (folder / MODEL).read_bytes() == sculpted and isinstance(again["sculpted"], int)
+    assert again["unsculpted"] == f"mesh/{UNSCULPTED}" and names() == [Path(MODEL).name, UNREFINED, UNSCULPTED]
+    assert store.unsculpt("P", pid, MODEL)["mesh"].get("sculpted") is None
+    assert (folder / MODEL).read_bytes() == REFINED + b"\x01", "the refined model's own shape as made"
 
 
-def test_a_sculpted_model_refined_and_reset_is_sculpted_again_with_its_shape_as_made_to_go_back_to(tmp_path: Path) -> None:
+
+def test_a_sculpted_model_refined_is_sculpted_again_with_its_shape_as_made_when_it_is_picked(tmp_path: Path) -> None:
     """The brushes changed the model before it was refined: the kept original is the sculpted model, and its shape as
-    made stays with it, so that "Reset shape" works on the model that "Reset to the original mesh" gives back."""
+    made stays with it, so that "Reset shape" works on the original once it is the prop's own again. So for a refined
+    model that was sculpted and refined once more."""
     store, pid, folder = a_prop(tmp_path)
     shape = struct.pack("<9f", 0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1)
     store.sculpt("P", pid, MODEL, shape, shape)
@@ -474,18 +596,20 @@ def test_a_sculpted_model_refined_and_reset_is_sculpted_again_with_its_shape_as_
     assert names() == [Path(MODEL).name, UNREFINED_UNSCULPTED, UNREFINED]
     assert (folder / "mesh" / UNREFINED).read_bytes() == sculpted
     assert (folder / "mesh" / UNREFINED_UNSCULPTED).read_bytes() == MADE
-    # the refined model sculpted and refined once more: its own shape as made goes, the original's stays
+    # the refined model sculpted and refined once more: it is kept as the brushes left it, its shape as made with it
     store.sculpt("P", pid, MODEL, shape, shape)
     assert (folder / "mesh" / UNSCULPTED).read_bytes() == REFINED + b"\x01"
     sculpted_refined = (folder / MODEL).read_bytes()
     refined_once(store, pid, folder)
-    assert names() == [Path(MODEL).name, REFINED_KEPT(1), UNREFINED_UNSCULPTED, UNREFINED]
+    assert names() == [Path(MODEL).name, "refined-1-unsculpted.glb", REFINED_KEPT(1), UNREFINED_UNSCULPTED, UNREFINED]
     assert (folder / "mesh" / REFINED_KEPT(1)).read_bytes() == sculpted_refined, "the first refinement as the brushes left it"
-    back = store.unrefine("P", pid, MODEL)["mesh"]
+    assert (folder / "mesh" / "refined-1-unsculpted.glb").read_bytes() == REFINED + b"\x01"
+    back = store.use_refinement("P", pid, MODEL, 0)["mesh"]
     assert (folder / MODEL).read_bytes() == sculpted and isinstance(back["sculpted"], int)
-    assert back["unsculpted"] == f"mesh/{UNSCULPTED}" and names() == [Path(MODEL).name, UNSCULPTED]
+    assert back["unsculpted"] == f"mesh/{UNSCULPTED}"
+    assert names() == [Path(MODEL).name, "refined-1-unsculpted.glb", REFINED_KEPT(1), REFINED_KEPT(2), UNSCULPTED]
     assert store.unsculpt("P", pid, MODEL)["mesh"].get("sculpted") is None and (folder / MODEL).read_bytes() == MADE
-    # a model made anew takes what was kept of a sculpted original with it
+    # a model made anew takes everything that was kept with it
     store.sculpt("P", pid, MODEL, shape, shape)
     refined_once(store, pid, folder)
     store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "geometry": "pixal3d", "stats": {"seed": 1}})
@@ -542,7 +666,8 @@ def test_the_tick_beside_a_prop_is_a_setting_of_its_own_that_no_job_takes_for_th
     assert "refine_from" not in adapter._request(store.get_prop("P", pid), dict(settings), folder).body
 
 
-def test_api_back_to_the_original_not_under_a_job(hub: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+
+def test_api_another_kept_model_is_not_picked_under_a_job(hub: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     app, client, pid = hub
     store = app.state.hub.store
     folder = store.prop_dir("Demo", pid)
@@ -550,13 +675,13 @@ def test_api_back_to_the_original_not_under_a_job(hub: Any, monkeypatch: pytest.
     (folder / MODEL).write_bytes(REFINED)
     (folder / "mesh" / UNREFINED).write_bytes(MADE)
     store.apply_stage_patch("Demo", pid, "mesh", {"glb": MODEL, "unrefined": f"mesh/{UNREFINED}",
-                                                  "refined": {"passes": 1, "before": {"geometry": "pixal3d"}}})
-    url = f"/api/projects/Demo/props/{pid}/mesh/unrefine"
+                                                  "refined": {"passes": [1536], "before": {"geometry": "pixal3d"}}})
+    url = f"/api/projects/Demo/props/{pid}/mesh/refinement"
     files = [("files", ("chair.obj", b"v 0 0 0\n", "text/plain"))]
     for at_work in MODEL_STAGES:        # (a job that replaces the model or reads it)
         monkeypatch.setattr(app.state.hub.jobs, "active_props",
                             lambda project, stage, at_work=at_work: {pid} if stage == at_work else set())
-        refused = client.post(url, params={"glb": MODEL})
+        refused = client.post(url, params={"glb": MODEL, "use": 0})
         assert refused.status_code == 409 and refused.json()["detail"].endswith("Wait until that is done."), at_work
         assert (folder / MODEL).read_bytes() == REFINED
         # ... nor does another model of the artist's take its place meanwhile: the one before would go with its files
@@ -565,10 +690,12 @@ def test_api_back_to_the_original_not_under_a_job(hub: Any, monkeypatch: pytest.
         converted = client.post(f"/api/projects/Demo/props/{pid}/mesh/reimport", json={"overrides": {}})
         assert converted.status_code == 409 and "being worked on" in converted.json()["detail"], at_work
     monkeypatch.setattr(app.state.hub.jobs, "active_props", lambda project, stage: set())
-    done = client.post(url, params={"glb": MODEL})
-    assert done.status_code == 200 and done.json()["mesh"].get("refined") is None
-    assert (folder / MODEL).read_bytes() == MADE
-    assert client.post(url, params={"glb": MODEL}).status_code == 404
+    done = client.post(url, params={"glb": MODEL, "use": 0})
+    assert done.status_code == 200 and done.json()["mesh"]["refined"]["current"] == 0
+    assert (folder / MODEL).read_bytes() == MADE and (folder / "mesh" / REFINED_KEPT(1)).read_bytes() == REFINED
+    assert client.post(url, params={"glb": MODEL, "use": 1}).status_code == 200 and (folder / MODEL).read_bytes() == REFINED
+    assert client.post(url, params={"glb": MODEL, "use": 2}).status_code == 404
+    assert client.post(url, params={"glb": MODEL, "use": "the first"}).status_code == 422
 
 
 # ---- the launcher ----------------------------------------------------------------------------------------

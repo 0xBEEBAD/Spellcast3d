@@ -461,40 +461,53 @@ def test_the_passes_a_refinement_runs_are_the_hubs() -> None:
 
 
 def test_whether_a_refinement_makes_the_texture_again_is_the_hubs() -> None:
-    """rules.js refineTextured == projects.refine_textured: a model made with or without its texture, the artist's own
-    with or without a base colour map, and one of theirs refined already (its own flag then)."""
+    """rules.js refineTextured == projects.refine_textured: a model made here, with or without its texture (always:
+    its pictures paint it); the artist's own with or without a base colour map, as imported - also when it is the
+    prop's own again beside its refinements - and one of its refinements (its own flag then)."""
     from spellcast.projects import refine_textured
 
     maps = [[], [{"role": "normal"}], [{"role": "basecolor"}], [{"role": "orm"}, {"role": "basecolor"}]]
+    picked_again = {"passes": [1536], "kept": [{"glb": "mesh/refined-1.glb", "textured": True}], "current": 0}
     meshes = [{"glb": "mesh/mesh.glb", "textured": textured} for textured in (True, False, None)]
     meshes += [{"glb": "mesh/imported_001.glb", "textured": textured, "refined": refined,
                 "imported": {"materials": [{"name": "a", "maps": found}, {"name": "b", "maps": []}]}}
                for found in maps for textured in (True, False) for refined in (None, {"passes": [1536]})]
+    again = [{"glb": "mesh/mesh.glb", "textured": textured, "refined": picked_again,
+              "imported": {"materials": [{"name": "a", "maps": found}]}} for found in maps for textured in (True, False)]
+    assert [refine_textured(mesh) for mesh in meshes[:3]] == [True, True, True], "made here: \"Textures now\" decides"
+    assert [refine_textured(mesh) for mesh in again] == [False, False, False, False, True, True, True, True]
+    meshes += again
     script = (f"import {{ refineTextured }} from {json.dumps(RULES.as_uri())};\n"
               f"console.log(JSON.stringify({json.dumps(meshes)}.map((mesh) => refineTextured({{ mesh }}))));")
     run = _node("--input-type=module", "-e", script)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == [refine_textured(mesh) for mesh in meshes]
-    assert [refine_textured(mesh) for mesh in meshes[3::4]] == [False, False, True, True], "imported, not refined"
+    assert [refine_textured(mesh) for mesh in meshes[3:19:4]] == [False, False, True, True], "imported, not refined"
 
 
 def test_the_models_of_the_refinements_are_the_hubs() -> None:
-    """rules.js refinedModels == projects.refined_models: a model never refined, refined before the refinements' models
-    were kept, with them kept (some missing), with a record that names other files, is no list, or has no model."""
-    from spellcast.projects import refined_models
+    """rules.js refinedModels / refinedCurrent == projects.refined_models / refinements: a model never refined, refined
+    before the refinements' models were kept, with them kept (some missing), with a record that names other files, is
+    no list, or has no model; and records that say which model is the prop's own, in or out of their range."""
+    from spellcast.projects import refined_models, refinements
 
+    parked = [{"glb": "mesh/refined-1.glb", "textured": False}, {"glb": "mesh/refined-2.glb"}, None]
     records = [None, {}, "refined", {"passes": [1536]}, {"passes": [1536, 1536, 1024]}, {"passes": "1536"},
+               *[{"passes": [1536] * 3, "kept": parked, "current": current} for current in (0, 1, 2, 3, 7, -2, "2", True, None)],
+               {"passes": [1536] * 2, "kept": [{"glb": "mesh/unrefined.glb"}, ["mesh/refined-2.glb"]], "current": 0},
                {"passes": [1536] * 3, "kept": ["mesh/refined-1.glb", "mesh/refined-2.glb"]},
                {"passes": [1536] * 3, "kept": [None, "mesh/refined-2.glb"]}, {"passes": [1536], "kept": []},
                {"passes": [1536] * 2, "kept": ["mesh/mesh.glb"]}, {"passes": [1536] * 2, "kept": ["../refined-1.glb"]},
                {"passes": [1536] * 2, "kept": [7]}, {"passes": [1536] * 2, "kept": "mesh/refined-1.glb"}]
     meshes = [{"glb": glb, "refined": record} for record in records for glb in ("mesh/mesh.glb", None)]
-    script = (f"import {{ refinedModels }} from {json.dumps(RULES.as_uri())};\n"
-              f"console.log(JSON.stringify({json.dumps(meshes)}.map((mesh) => refinedModels({{ mesh }}))));")
+    script = (f"import {{ refinedCurrent, refinedModels }} from {json.dumps(RULES.as_uri())};\n"
+              f"console.log(JSON.stringify({json.dumps(meshes)}.map((mesh) => [refinedModels({{ mesh }}), "
+              f"refinedCurrent({{ mesh }})])));")
     run = _node("--input-type=module", "-e", script)
     assert run.returncode == 0, run.stderr
-    assert json.loads(run.stdout) == [refined_models(mesh) for mesh in meshes]
-    assert [len(refined_models(mesh)) for mesh in meshes[::2]] == [0, 0, 0, 1, 3, 1, 3, 3, 1, 2, 2, 2, 2]
+    assert json.loads(run.stdout) == [[refined_models(mesh), refinements(mesh)[1]] for mesh in meshes]
+    assert [len(refined_models(mesh)) for mesh in meshes[::2]] == [0, 0, 0, 1, 3, 1, *[3] * 6, *[4] * 3, 2, 3, 3, 1, 2, 2, 2, 2]
+    assert [refinements(mesh)[1] for mesh in meshes[12:30:2]] == [0, 1, 2, 3, 3, 0, 4, 4, 4]
 
 
 def test_the_side_a_refinement_reads_is_the_hubs() -> None:
@@ -508,6 +521,10 @@ def test_the_side_a_refinement_reads_is_the_hubs() -> None:
                {"passes": [1536, 1536, 1536], "sides": ["front", "back", "front"]}, {"passes": [1536], "sides": "back"},
                {"passes": [1536, 1536], "sides": ["front", "left"]}, {"passes": [1536], "sides": ["front", "back"]},
                {"passes": "1536", "sides": ["back"]}, "refined"]
+    # ... and where the artist picked which model is the prop's own: the side goes by that one
+    turns = {"passes": [1536] * 3, "sides": ["front", "back", "front"],
+             "kept": [{"glb": "mesh/refined-1.glb"}, {"glb": "mesh/refined-2.glb"}, {"glb": "mesh/refined-3.glb"}]}
+    records += [{**turns, "current": current} for current in (0, 1, 2, 3)]
     meshes = [{"glb": "mesh/mesh.glb", "refined": record} for record in records]
     script = (f"import {{ REFINE_SIDES, refinedSides, refineSide }} from {json.dumps(RULES.as_uri())};\n"
               f"console.log(JSON.stringify([REFINE_SIDES, {json.dumps(meshes)}"
@@ -519,6 +536,7 @@ def test_the_side_a_refinement_reads_is_the_hubs() -> None:
     assert page == [[refined_sides(mesh), refine_side(mesh, True), refine_side(mesh, False)] for mesh in meshes]
     assert [refine_side(mesh, True) for mesh in meshes[:8]] == ["front", "front", "back", "back", "back", "front",
                                                                 "front", "back"]
+    assert [refine_side(mesh, True) for mesh in meshes[-4:]] == ["front", "back", "front", "back"]
     assert {refine_side(mesh, False) for mesh in meshes} == {"front"}, "no picture of its back: its front, always"
 
 
