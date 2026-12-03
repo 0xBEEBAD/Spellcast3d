@@ -426,7 +426,7 @@ test('"Generate 3D" and "Textures: ON | OFF" in the viewport\'s corner make the 
   const [on, off] = textures.byClass('seg-btn');
   assert.equal(row.parentNode, host.byClass('sv-stagebox')[0], 'in the viewport');
   assert.deepEqual([whole.textContent, textures.textContent, whole.disabled, on.classList.contains('on')],
-    ['Generate 3D2', 'Textures:ONOFF', false, true], 'the two props with a picture and no model, with their textures');
+    ['Generate 3D2', 'Textures now:ONOFF', false, true], 'the two props with a picture and no model, with their textures');
   assert.match(whole.title, /^Makes the 3D models of 2 props\. Each gets its shape and its texture\.$/);
   assert.deepEqual(sent, [], 'arriving in the stage starts nothing');
   // The stage holds its props back until each that can have a 3D model has one: never for a tileable texture, a

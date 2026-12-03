@@ -296,7 +296,7 @@ test('"3D-Refine more" asks the 3D stage for a job of the chosen props as they a
   // the project keeps the choice for this stage alone.
   const plainly = await mount([prop(1, { chosen: true })]);
   const [textures] = plainly.host.byClass('ms-textures');
-  assert.equal(textures.textContent, 'Textures:ONOFF');
+  assert.equal(textures.textContent, 'Textures now:ONOFF');
   store.project.ui = { textures: { mesh: false } };
   textures.byClass('seg-btn')[1].click();
   assert.deepEqual(store.project.ui.textures, { mesh: false, refine: false }, 'the 3D stage keeps its own');

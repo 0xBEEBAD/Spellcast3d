@@ -340,7 +340,7 @@ export function texturesBox(stage, onChange = () => {}) {
       updateUi({ textures: { ...store.project?.ui?.textures, [stage]: picked === 'on' } });
       onChange();
     });
-  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Textures:'), seg);
+  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Textures now:'), seg);
   el.sync = () => seg.set(texturesOn(stage) ? 'on' : 'off');
   return el;
 }
