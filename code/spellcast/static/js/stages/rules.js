@@ -79,11 +79,11 @@ export function refineTextured(box) {
   return mesh.textured !== false;
 }
 /**
- * The passes a refinement of the prop's model may run, of REFINE_PASSES: any for the artist's own model and for one
- * made at 1024; one made at 1536 is never taken back to 1024 (projects.refine_choices).
+ * The passes the artist may pick for a refinement of the prop's model: one, at 1024 or at 1536 - a model made at 1536 is
+ * never taken back to 1024 (the artist's own model may take either). Refined again, a model goes through its pass once
+ * more (projects.refine_choices).
  */
-export const refineChoices = (box) => (box?.mesh?.imported || meshGrid(box) === 1024 ? REFINE_PASSES
-  : REFINE_PASSES.filter((passes) => !passes.includes(1024)));
+export const refineChoices = (box) => (box?.mesh?.imported || meshGrid(box) === 1024 ? [[1024], [1536]] : [[1536]]);
 /**
  * The passes a refinement of the prop's model runs: the artist's pick (mesh.settings.refine_passes) where the model
  * may take it (refineChoices), else one pass - at the grid the model was made at, at 1536 for the artist's own model

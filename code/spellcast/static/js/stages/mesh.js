@@ -240,6 +240,7 @@ function buildProp(prop) {
   // server.py check_sculpt), and while the model is converted.
   const sculpt = createSculptBar({
     busy: () => ['mesh', 'omnitexture', 'retopo', 'projection'].some((stage) => !!jobFor(stage, id)) || !converting.hidden,
+    brushUp: () => pane.maps.select('none', true),
   });
   pane.stage.append(busy, converting, go, sculpt.el);
   const media = h('div', { class: 'sv-media' }, pane.el);

@@ -79,8 +79,10 @@ def test_refine_is_a_stage_of_the_page_whose_work_is_the_3d_stages(tmp_path: Pat
 
 
 def test_the_passes_are_the_props_own_and_begin_at_the_grid_its_model_was_made_at(tmp_path: Path) -> None:
-    """mesh.settings.refine_passes, each pass named by the grid it ends at. Unset: one pass at the model's own grid, so
-    a model made at 1024 stays at 1024. A model made at 1536 is never taken back to 1024, whatever was picked."""
+    """mesh.settings.refine_passes, each pass named by the grid it ends at; the artist picks one pass, at 1024 or 1536
+    (refining again goes through it once more). Unset: one pass at the model's own grid, so a model made at 1024 stays
+    at 1024. A model made at 1536 is never taken back to 1024, whatever was picked; two passes picked before count as
+    none."""
     store, pid, folder = a_prop(tmp_path)
 
     def made_at(resolution: int | None, quality: int = 1536, picked: list[int] | None = None) -> dict[str, Any]:
@@ -90,21 +92,22 @@ def test_the_passes_are_the_props_own_and_begin_at_the_grid_its_model_was_made_a
     assert [mesh_grid(made_at(r)) for r in (1024, 1536, 1280, None)] == [1024, 1536, 1536, 1536]
     assert mesh_grid(made_at(None, quality=1024)) == 1024, "a model from before its grid was noted: its prop's Quality"
     assert refine_passes(made_at(1024)) == (1024,) and refine_passes(made_at(1536)) == (1536,)
-    for picked in REFINE_PASSES:
+    for picked in ((1024,), (1536,)):
         assert refine_passes(made_at(1024, picked=list(picked))) == picked
-        assert refine_passes(made_at(1536, picked=list(picked))) == (picked if 1024 not in picked else (1536,))
-    assert refine_passes(made_at(1024, picked=[512])) == (1024,)
+        assert refine_passes(made_at(1536, picked=list(picked))) == (1536,)
+    for picked in ([512], [1024, 1536], [1536, 1536]):
+        assert refine_passes(made_at(1024, picked=picked)) == (1024,), picked
     # saved by the page, checked, the prop's alone
-    picked = store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": [1536, 1536]}}})
-    assert picked["mesh"]["settings"]["refine_passes"] == [1536, 1536]
+    picked = store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": [1536]}}})
+    assert picked["mesh"]["settings"]["refine_passes"] == [1536]
     assert store.add_prop("P", "Next")["mesh"]["settings"]["refine_passes"] is None
     for wrong in ([1536, 1024], [2048], 1536, [1024, 1536, 1536]):
         with pytest.raises(ProjectError, match="no passes 3D-Refine knows"):
             store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": wrong}}})
-    # the request: the prop's passes, and the last one's grid as its quality
+    # the request: the prop's pass, its grid as its quality
     adapter = Pixal3DAdapter()
     body = adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body
-    assert (body["refine_passes"], body["resolution"]) == ([1536, 1536], 1536)
+    assert (body["refine_passes"], body["resolution"]) == ([1536], 1536)
     small = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "source": store.get_prop("P", pid)["mesh"]["source"],
                                                        "stats": {"seed": 77, "resolution": 1024}})
     store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": None}}})
@@ -195,9 +198,9 @@ def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(
         "source": store.get_prop("P", pid)["images"]["chosen"]}}
     assert (mesh["stats"]["seconds"], mesh["stats"]["resolution"]) == (500.0, 1536)
     assert store.get_prop("P", pid)["retopo"]["stale"] is True, "what was made from the model is of an older one"
-    # refined once more: its passes follow the first ones, the original stays the model before the first time
-    mesh = refined_once(store, pid, folder, passes=[1536, 1536])["mesh"]
-    assert mesh["refined"]["passes"] == [1536, 1536, 1536] and mesh["refined"]["before"]["stats"]["seconds"] == 200.0
+    # refined once more: its pass follows the first one, the original stays the model before the first time
+    mesh = refined_once(store, pid, folder, passes=[1536])["mesh"]
+    assert mesh["refined"]["passes"] == [1536, 1536] and mesh["refined"]["before"]["stats"]["seconds"] == 200.0
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE
     # a model made anew: nothing of the refinement is its
     (folder / MODEL).write_bytes(MADE)

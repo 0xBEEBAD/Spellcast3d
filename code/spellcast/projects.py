@@ -599,11 +599,10 @@ def refine_textured(mesh: Mapping[str, Any]) -> bool:
 
 
 def refine_choices(mesh: Mapping[str, Any]) -> tuple[tuple[int, ...], ...]:
-    """The passes a refinement of the prop's 3D model may run, of REFINE_PASSES: any for the artist's own model and for
-    one made at 1024; one made at 1536 is never taken back to 1024. rules.js refineChoices gives the same."""
-    if mesh.get("imported") or mesh_grid(mesh) == 1024:
-        return REFINE_PASSES
-    return tuple(passes for passes in REFINE_PASSES if 1024 not in passes)
+    """The passes the artist may pick for a refinement of the prop's 3D model: one, at 1024 or at 1536 - a model made at
+    1536 is never taken back to 1024 (the artist's own model may take either). Refined again, a model goes through its
+    pass once more. rules.js refineChoices gives the same."""
+    return ((1024,), (1536,)) if mesh.get("imported") or mesh_grid(mesh) == 1024 else ((1536,),)
 
 
 def refine_passes(mesh: Mapping[str, Any]) -> tuple[int, ...]:

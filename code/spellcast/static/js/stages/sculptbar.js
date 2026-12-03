@@ -122,11 +122,12 @@ function putShape({ project, propId, glb }, shape) {
 }
 
 /**
- * busy() -> true while the stage works on the model: no stroke begins, Ctrl+Z / Ctrl+Y wait.
+ * busy() -> true while the stage works on the model: no stroke begins, Ctrl+Z / Ctrl+Y wait. brushUp() follows a
+ * click on Smooth or Sharpen that takes the brush up (the stage shows the bare shape: the map view None).
  * Returns {el (the layer over the viewport), bind({viewer, project, propId, glb, sculpted}), unbind(), flush(),
  * forget(), destroy()}.
  */
-export function createSculptBar({ busy = () => false } = {}) {
+export function createSculptBar({ busy = () => false, brushUp = () => {} } = {}) {
   let viewer = null;
   let sculptor = null;      // sculpt3d.js's, once a brush was taken up on this viewer
   let binding = null;       // {project, propId, glb, sculpted}
@@ -224,6 +225,7 @@ export function createSculptBar({ busy = () => false } = {}) {
       toast(sculptor.why, 'warn');
       brush.tool = null;
     }
+    if (toolUp()) brushUp();
     sync();
   }
 

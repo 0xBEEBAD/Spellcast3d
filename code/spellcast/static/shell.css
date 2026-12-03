@@ -258,7 +258,7 @@ pre.log {
 }
 .st-step.past { color: var(--text-2); }
 .st-step.past > .st-n { background: rgba(139, 125, 255, 0.2); color: var(--accent-2); }
-.st-step.on { color: var(--text); background: var(--accent-soft); border-color: var(--accent); }
+.st-step.on { color: var(--text); background: var(--accent-soft); }
 .st-step.on > .st-n { background: var(--accent); color: #fff; }
 .st-step.on::after { background: var(--accent); }
 .st-step.skipped { opacity: 0.5; }

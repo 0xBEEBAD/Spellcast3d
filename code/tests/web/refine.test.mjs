@@ -221,7 +221,7 @@ async function mount(props, hi3d = { available: true, code: true }) {
   };
 }
 
-test('which models can be refined, what a tile says, and the box beside it', async () => {
+test('which models can be refined, what a tile says, and its None | 1024 | 1536 in place of a box beside it', async () => {
   const imported = prop(4, { mesh: { imported: { materials: [] } } });
   imported.omnitexture.settings.examples = { front: 'omnitexture/given/front-0a1b2c.png' };
   const texture = prop(5, { images: { settings: { tileable: true } } });
@@ -231,71 +231,66 @@ test('which models can be refined, what a tile says, and the box beside it', asy
     'A tileable texture: it has no 3D model'], 'the artist\'s own model too, with a Front picture given');
   const bare = prop(4, { mesh: { imported: { materials: [] } } });
   assert.equal(cannotRefine(bare), 'Your own model needs a Front picture to be refined by');
-  assert.deepEqual([REFINE.tileCheck(bare), REFINE.status(bare).state], [null, 'unreachable']);
-  // A model of another picture than the prop has now is made again first: no box, no refinement.
+  assert.equal(REFINE.status(bare).state, 'unreachable');
+  // A model of another picture than the prop has now is made again first: no refinement.
   const older = prop(1, { chosen: true, images: { chosen: 'images/0002.png', candidates: ['images/0001.png', 'images/0002.png'] } });
   assert.equal(cannotRefine(older), 'Made from an older picture: make it again in 3D first');
-  assert.deepEqual([REFINE.tileCheck(older), refineBatch([older])], [null, []]);
+  assert.deepEqual(refineBatch([older]), []);
   assert.deepEqual(props.slice(0, 4).map((p) => REFINE.status(p)), [
     { state: 'idle', message: 'Not chosen: stays as it was made' }, { state: 'done', message: 'Refined at 1536 → 1536' },
     { state: 'unreachable', message: 'No 3D model yet: it is made in 3D first' },
     { state: 'idle', message: 'Not chosen: stays as it was made' }]);
-  // A box only where a model can be refined, ticked for the chosen.
-  assert.deepEqual(props.map((p) => REFINE.tileCheck(p)?.on ?? null), [false, true, null, false, null]);
-  assert.equal(REFINE.tileCheck(props[0]).title, 'Choose it for 3D-Refine');
-  assert.equal(REFINE.tileCheck({ ...props[0], draft: true }), null);
-  // A click on the box chooses the prop, saved as a setting of its 3D stage (never the job's parameter "refine").
-  REFINE.checkTile('p_1');
-  assert.equal(REFINE.tileCheck(store.project.props[0]).on, true);
-  assert.deepEqual(REFINE.status(store.project.props[0]), { state: 'idle', message: 'Chosen: waits for “3D-Refine the chosen”' });
+  // No box beside the tiles: the choice is on every tile with a 3D model, always.
+  assert.equal(REFINE.tileCheck, undefined);
+  const value = (p) => REFINE.tileChoice(p)?.value ?? null;
+  assert.deepEqual(props.map(value), ['none', '1536', null, 'none', null]);
+  assert.deepEqual(REFINE.tileChoice(props[0]).options.map((o) => o.label), ['None', '1536'], 'made at 1536: no 1024');
+  assert.equal(REFINE.tileChoice({ ...props[0], draft: true }), null);
+  // A pick chooses the prop at that grid, saved as settings of its 3D stage (never the job's parameter "refine"); None
+  // leaves it out again.
+  REFINE.chooseTile('p_1', '1536');
+  assert.equal(value(store.project.props[0]), '1536');
+  assert.deepEqual(REFINE.status(store.project.props[0]), { state: 'idle', message: 'Chosen: waits for “3D-Refine more”' });
   await flushSettings();
-  assert.deepEqual([changes(), hub.bodies], [['PATCH /api/projects/Props/props/p_1'], [{ mesh: { settings: { refine_chosen: true } } }]]);
-  REFINE.checkTile('p_1');
-  assert.equal(REFINE.tileCheck(store.project.props[0]).on, false);
-  REFINE.checkTile('p_3');
-  assert.equal(store.project.props[2].mesh.settings.refine_chosen, true, 'a model that cannot be refined stays as it was');
-  REFINE.checkTile('p_4');
-  assert.equal(store.project.props[3].mesh.settings.refine_chosen, true, 'the artist\'s own model is chosen');
+  assert.deepEqual([changes(), hub.bodies], [['PATCH /api/projects/Props/props/p_1'],
+    [{ mesh: { settings: { refine_chosen: true, refine_passes: [1536] } } }]]);
+  REFINE.chooseTile('p_1', 'none');
+  assert.equal(value(store.project.props[0]), 'none');
+  REFINE.chooseTile('p_4', '1024');
+  assert.deepEqual(store.project.props[3].mesh.settings, { refine_chosen: true, refine_passes: [1024] },
+    'the artist\'s own model at either grid');
   assert.deepEqual([REFINE.enter.label, typeof REFINE.enter.run], ['3D-Refine', 'undefined'], 'the way in queues nothing');
 });
 
-test('"3D-Refine the chosen" asks the 3D stage for a job of the ticked props with the passes; once all are refined, again', async () => {
+test('"3D-Refine more" asks the 3D stage for a job of the chosen props as they are now: a refined one is refined once more', async () => {
   const props = [prop(1), prop(2, { chosen: true }), prop(3, { refined: 1, chosen: true }), prop(4, { made: false, chosen: true })];
   const v = await mount(props);
-  assert.deepEqual(refineBatch(props).map((p) => p.id), ['p_2'], 'the chosen models not refined yet');
-  assert.deepEqual(refineBatch(props, { again: true }).map((p) => p.id), ['p_3']);
-  assert.deepEqual([v.go.textContent, v.go.disabled], ['3D-Refine the chosen1', false]);
-  REFINE.checkTile('p_1');
+  assert.deepEqual(refineBatch(props).map((p) => p.id), ['p_2', 'p_3'], 'the chosen models, refined or not');
+  assert.deepEqual([v.go.textContent, v.go.disabled], ['3D-Refine more2', false]);
+  REFINE.chooseTile('p_1', '1536');
   await settle();
-  assert.equal(v.go.textContent, '3D-Refine the chosen2');
+  assert.equal(v.go.textContent, '3D-Refine more3');
   v.go.click();
   await settle();
-  assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1', 'p_2'], params: { refine: true } },
-    'each prop in its own passes: the job names none');
+  assert.equal(dialog(), undefined, 'nothing asked first');
+  assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1', 'p_2', 'p_3'], params: { refine: true } },
+    'each prop at its own grid: the job names none');
   // Their models are being made: the buttons wait, nothing leads on, and they are not asked for again.
-  store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'running', prop_ids: ['p_1', 'p_2'], progress: { done: 0, total: 2, fraction: 0.1 } })];
+  store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'running', prop_ids: ['p_1', 'p_2', 'p_3'], progress: { done: 0, total: 3, fraction: 0.1 } })];
   await v.update();
   assert.deepEqual(refineBatch(store.project.props).map((p) => p.id), []);
   assert.deepEqual(v.host.byClass('ms-go').map((b) => [b.textContent, b.disabled]), [['Refining…', true]]);
-  assert.deepEqual([v.side('Refining…').disabled, v.side('Back to the original')?.hidden ?? true], [true, true]);
+  assert.deepEqual([v.side('Refining…').disabled, v.side('Reset to the original mesh')?.hidden ?? true], [true, true]);
   assert.deepEqual(REFINE.ctaEnabled(), { enabled: false, blocked: true, hint: 'The 3D models are being made. Wait until they are done.' });
   assert.equal(viewer.shown.length > 0 && v.host.byClass('sv-viewer-msg')[0].hidden, false, 'no model shows while models are made');
   store.jobs = [];
   assert.deepEqual(REFINE.ctaEnabled(), { enabled: true });
-  // Every chosen model refined: once more, asked first.
+  // While a refined model is refined once more, there is no going back to its original.
   const again = await mount([prop(1, { refined: 1, chosen: true }), prop(2)]);
-  assert.deepEqual([again.go.textContent, again.go.disabled], ['3D-Refine the chosen again1', false]);
-  again.go.click();
-  await settle();
-  assert.match(dialog().textContent, /Refine 1 prop once more\?/);
-  press('Refine them again');
-  await settle();
-  assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true } });
-  // While the refined model is refined once more, there is no going back to its original.
-  assert.equal(again.side('Back to the original').hidden, false);
+  assert.equal(again.side('Reset to the original mesh').hidden, false);
   store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'running', prop_ids: ['p_1'], progress: { done: 0, total: 1, fraction: 0.1 } })];
   await again.update();
-  assert.deepEqual([again.side('Back to the original').hidden, again.side('Refining…').disabled], [true, true]);
+  assert.deepEqual([again.side('Reset to the original mesh').hidden, again.side('Refining…').disabled], [true, true]);
   store.jobs = [];
   // "Textures: OFF", beside it: the same props' shapes alone (the job's own choice, as in 3D), the panel's button too;
   // the project keeps the choice for this stage alone.
@@ -316,7 +311,7 @@ test('"3D-Refine the chosen" asks the 3D stage for a job of the ticked props wit
   // Nothing chosen: the button says what to do.
   const none = await mount([prop(1), prop(2)]);
   assert.deepEqual([none.go.textContent, none.go.disabled, none.go.title],
-    ['3D-Refine the chosen', true, 'Choose props first: tick the boxes beside them on the left.']);
+    ['3D-Refine more', true, 'Pick 1024 or 1536 on a prop’s tile on the left to choose it, then press “3D-Refine more”.']);
   assert.equal(none.host.byClass('seg-btn').find((b) => b.textContent === 'ON').classList.contains('on'), true,
     'another project: textures ON');
 });
@@ -360,7 +355,7 @@ test('"Original | Refined": the refined model shows first, the kept original a c
   assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'));
   assert.equal(plain.brushes(), true);
   assert.equal(plain.chip(), 'Not chosen: stays as it was made');
-  assert.equal(plain.side('Back to the original').hidden, true);
+  assert.equal(plain.side('Reset to the original mesh').hidden, true);
   assert.equal(plain.side('Refine this model').disabled, false);
   // A click on "Original" there changes nothing - and the refinement that follows shows itself, not the kept original.
   plain.original.click();
@@ -379,6 +374,11 @@ test('"Original | Refined": the refined model shows first, the kept original a c
   store.bust['mesh:p_1'] = 12346;
   await plain.update();
   assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'));
+  // Smooth or Sharpen taken up: the model shows its bare shape (the map view None).
+  viewer.setView('all');
+  plain.host.byClass('pt-tool').find((b) => b.getAttribute('aria-label') === 'Smooth').click();
+  await settle();
+  assert.equal(viewer.view, 'none');
   // A model without its texture says that it stays so.
   const bare = await mount([prop(1, { mesh: { textured: false } })]);
   const said = (view) => view.host.byClass('hint').filter((e) => !e.hidden).map((e) => e.textContent);
@@ -393,7 +393,7 @@ test('"Original | Refined": the refined model shows first, the kept original a c
     && e.textContent.startsWith(reason)).length, 1);
 });
 
-test('the artist’s own model is refined by the Front picture given in the panel: any passes, 1.5K at first, its shape alone without a map of its own', async () => {
+test('the artist’s own model is refined by the Front picture given in the panel: either grid, 1536 at first, its shape alone without a map of its own', async () => {
   const own = (maps = [], front = 'omnitexture/given/front-0a1b2c.png') => {
     const p = prop(1, { chosen: true, mesh: { source: 'mesh/import_001/dragon.obj', stats: { seconds: 0.5 },
       settings: { refine_chosen: true }, imported: { materials: [{ name: 'default', maps }] } } });
@@ -406,15 +406,14 @@ test('the artist’s own model is refined by the Front picture given in the pane
   assert.deepEqual([slot.hidden, slot.byClass('ot-slot').length], [false, 1], 'the Front slot alone');
   assert.match(slot.textContent, /^Hi3D refines the shape by this front picture:/);
   assert.equal(none.side('Refine this model').disabled, true);
-  assert.equal(REFINE.tileChoice(store.project.props[0]), null);
+  assert.deepEqual(refineBatch(store.project.props), [], 'chosen, but not refined until it has one');
   const v = await mount([own()]);
   const said = () => v.host.byClass('hint').filter((e) => !e.hidden).map((e) => e.textContent);
   assert.equal(v.side('Refine this model').disabled, false);
-  assert.ok(said().some((words) => words.startsWith('Your own model was made from no picture')));
   assert.ok(said().includes('This model has no texture, and a refinement gives it none: its shape alone is refined.'));
   const offer = REFINE.tileChoice(store.project.props[0]);
-  assert.deepEqual(offer.options.map((o) => o.label), ['1K', '1.5K', '1K+1.5K', '1.5K+1.5K']);
-  assert.equal(offer.value, '1536');
+  assert.deepEqual(offer.options.map((o) => o.label), ['None', '1024', '1536'], 'either grid');
+  assert.equal(offer.value, '1536', '1536 at first');
   v.side('Refine this model').click();
   await settle();
   assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true } },
@@ -425,21 +424,21 @@ test('the artist’s own model is refined by the Front picture given in the pane
   assert.equal(mapped.host.byClass('hint').some((e) => !e.hidden && /has no texture/.test(e.textContent)), false);
 });
 
-test('"Back to the original": asked first, then the prop has its model as it was and the viewport loads the file anew', async () => {
+test('"Reset to the original mesh": asked first, then the prop has its model as it was and the viewport loads the file anew', async () => {
   const v = await mount([prop(1, { refined: 1 })]);
   const refinedUrl = viewer.shown.at(-1);
-  const back = v.side('Back to the original');
+  const back = v.side('Reset to the original mesh');
   assert.equal(back.hidden, false);
   assert.equal(v.side('Refine it once more').disabled, false);
   back.click();
   await settle();
-  assert.match(dialog().textContent, /Go back to the original 3D model\?/);
+  assert.match(dialog().textContent, /Reset to the original mesh\?/);
   press('Cancel');
   await settle();
   assert.deepEqual(changes(), [], 'not agreed: nothing changes');
   back.click();
   await settle();
-  press('Back to the original');
+  press('Reset to the original mesh');
   await settle();
   assert.deepEqual(changes(), ['POST /api/projects/Props/props/p_1/mesh/unrefine?glb=mesh%2Fmesh.glb']);
   assert.equal(store.project.props[0].mesh.refined, undefined);
@@ -450,30 +449,32 @@ test('"Back to the original": asked first, then the prop has its model as it was
   assert.equal(REFINE.status(store.project.props[0]).message, 'Not chosen: stays as it was made');
 });
 
-test('the passes are the prop’s own, on its tile while it is chosen: the one at its model’s grid at first, no 1K shown for a model made at 1536', async () => {
-  const at = (resolution, picked = null) => prop(1, { mesh: { stats: { seconds: 190, seed: 7, resolution }, settings: { refine_chosen: true, refine_passes: picked } } });
-  assert.equal(REFINE.tileChoice(prop(1)), null, 'not chosen: no passes on its tile');
+test('"None | 1024 | 1536" on every tile with a model: the model\'s own grid when chosen, no 1024 for a model made at 1536', async () => {
+  const at = (resolution, settings = {}) => prop(1, { mesh: { stats: { seconds: 190, seed: 7, resolution },
+    settings: { refine_chosen: false, ...settings } } });
   const shown = (p) => {
     const offer = REFINE.tileChoice(p);
     return offer.options.map((o) => `${o.label}${o.value === offer.value ? '*' : ''}`);
   };
-  // made at 1024: every choice, and it stays at 1024 unless the artist picks another
+  // made at 1024: either grid; picked, it is chosen at that grid; None leaves it out
   await mount([at(1024)]);
-  assert.deepEqual(shown(store.project.props[0]), ['1K*', '1.5K', '1K+1.5K', '1.5K+1.5K']);
-  assert.match(REFINE.tileChoice(store.project.props[0]).options[1].title, /^One pass at the 1536 grid/);
-  REFINE.chooseTile('p_1', '1024,1536');
-  assert.deepEqual(store.project.props[0].mesh.settings.refine_passes, [1024, 1536]);
+  assert.deepEqual(shown(store.project.props[0]), ['None*', '1024', '1536']);
+  assert.match(REFINE.tileChoice(store.project.props[0]).options[2].title, /at the 1536 grid/);
+  REFINE.chooseTile('p_1', '1536');
+  assert.deepEqual(store.project.props[0].mesh.settings, { refine_chosen: true, refine_passes: [1536] });
   await flushSettings();
-  assert.deepEqual(hub.bodies.at(-1), { mesh: { settings: { refine_passes: [1024, 1536] } } });
-  assert.deepEqual(shown(store.project.props[0]), ['1K', '1.5K', '1K+1.5K*', '1.5K+1.5K']);
-  // made at 1536: the choices with 1K in them are not offered, and one picked earlier does not count
-  await mount([at(1536, [1024, 1536])]);
-  assert.deepEqual(shown(store.project.props[0]), ['1.5K*', '1.5K+1.5K']);
-  REFINE.chooseTile('p_1', '1536,1536');
-  assert.deepEqual(shown(store.project.props[0]), ['1.5K', '1.5K+1.5K*']);
+  assert.deepEqual(hub.bodies.at(-1), { mesh: { settings: { refine_chosen: true, refine_passes: [1536] } } });
+  assert.deepEqual(shown(store.project.props[0]), ['None', '1024', '1536*']);
+  REFINE.chooseTile('p_1', 'none');
+  assert.deepEqual(shown(store.project.props[0]), ['None*', '1024', '1536']);
+  // chosen with no grid picked: its model's own; made at 1536: no 1024, and one picked earlier does not count
+  assert.deepEqual(shown(at(1024, { refine_chosen: true })), ['None', '1024*', '1536']);
+  assert.deepEqual(shown(at(1536, { refine_chosen: true, refine_passes: [1024] })), ['None', '1536*']);
+  assert.deepEqual(shown(at(1536, { refine_chosen: true, refine_passes: [1536, 1536] })), ['None', '1536*'],
+    'two passes picked before: one at the model\'s grid');
   // a model from before its grid was noted: its prop's Quality
-  assert.deepEqual(shown(prop(1, { mesh: { settings: { refine_chosen: true, resolution: 1024 } } })), ['1K*', '1.5K', '1K+1.5K', '1.5K+1.5K']);
-  // none where the model cannot be refined, and the panel has no passes of its own any more
+  assert.deepEqual(shown(prop(1, { mesh: { settings: { refine_chosen: true, resolution: 1024 } } })), ['None', '1024*', '1536']);
+  // none where there is no model, and the panel has no passes of its own
   assert.equal(REFINE.tileChoice(prop(3, { made: false })), null);
   const v = await mount([at(1536)]);
   assert.equal(v.host.textContent.includes('Passes'), false);
