@@ -13,9 +13,9 @@ import {
   jobLoading, jobStopping, projectId, stageNoun, stepTime, store, thumbOf, toolName, toolStatus,
 } from '../store.js';
 import { croppedPicture, propPicture } from '../cropped.js';
-import { cancelJob, startJob } from '../actions.js';
+import { cancelJob, startJob, updateUi } from '../actions.js';
 import { attempt } from '../ui.js';
-import { progressBar, spinner } from '../controls.js';
+import { progressBar, segmented, spinner } from '../controls.js';
 import { FASTER, fasterOn } from './faster.js';
 import { carryPlan, planCount, planSummary, reaches, rowPlan } from './rules.js';
 
@@ -308,6 +308,27 @@ export const lessonsCorner = () => h('a', {
   class: 'btn lessons', href: LESSONS_URL, target: '_blank', rel: 'noopener', draggable: 'false',
   title: 'Short videos that show how to use Spellcast3D (opens in a new tab)',
 }, icon('video'), 'Video Lessons');
+
+const TEXTURES_HINT = 'ON: each 3D model gets its texture. OFF: its shape alone, with plain grey maps in place of a '
+  + 'texture - quicker, for props that Omni-Texture paints anyway.';
+
+/** The 3D models the button in `stage`'s corner makes get their texture (the project's ui.textures; ON at first). */
+export const texturesOn = (stage) => store.project?.ui?.textures?.[stage] !== false;
+
+/**
+ * "Textures: ON | OFF", beside the button in the viewport's corner that makes 3D models (3D, 3D-Refine): what
+ * texturesOn says, the project's choice for `stage`. onChange() follows a click; sync() shows the choice.
+ */
+export function texturesBox(stage, onChange = () => {}) {
+  const seg = segmented([{ value: 'on', label: 'ON' }, { value: 'off', label: 'OFF' }], texturesOn(stage) ? 'on' : 'off',
+    (picked) => {
+      updateUi({ textures: { ...store.project?.ui?.textures, [stage]: picked === 'on' } });
+      onChange();
+    });
+  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Textures:'), seg);
+  el.sync = () => seg.set(texturesOn(stage) ? 'on' : 'off');
+  return el;
+}
 
 /** "Show the file": File Explorer on Spellcast3D's folder with spellcast3d-config.ini selected. */
 export const showConfigFile = () => attempt(() => api('POST', '/api/open-folder', { which: 'config' }));

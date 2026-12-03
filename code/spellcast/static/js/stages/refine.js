@@ -4,7 +4,7 @@
 // so its jobs, their progress and their errors are the 3D stage's. Only a model made here can be refined: an imported
 // one has no picture it was made from.
 // Nothing is refined by arriving here: the artist ticks the box beside a prop's tile (mesh.settings.refine_chosen), and
-// "3D-Refine the chosen" in the viewport's lower-left corner refines the ticked props' models - "Skip Textures",
+// "3D-Refine the chosen" in the viewport's lower-left corner refines the ticked props' models - with "Textures: OFF"
 // to its right, their shapes alone (plain grey maps: quicker, for props Omni-Texture paints anyway). The workbench shows
 // the prop's model: "Original | Refined" in the viewport's upper-right corner goes between the model as it was (kept
 // beside the refined one) and the refined one; the Smooth and Sharpen brushes of the 3D stage (sculptbar.js) work on
@@ -22,7 +22,7 @@ import { attempt, confirmDialog, toast } from '../ui.js';
 import { ring } from '../shell/anim.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine, gateOpen,
-  jobState, liveDeps, stageJob, statsBlock, thumbUrl, toolGate,
+  jobState, liveDeps, stageJob, statsBlock, texturesBox, texturesOn, thumbUrl, toolGate,
 } from './common.js';
 import { hi3dDownloadNote, hi3dHere, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
@@ -67,8 +67,7 @@ export const refineBatch = (boxes, { again = false } = {}) => boxes.filter((p) =
 
 /**
  * Asks the 3D generator to refine these props' models, each in its own passes (a 3D job with the parameter
- * `refine`). textured false: their shapes alone, no texture made on them (the job's "textured": false, as the 3D
- * stage's "Skip Textures").
+ * `refine`). textured false: their shapes alone, no texture made on them (the job's "textured": false: "Textures: OFF").
  */
 export async function refine(ids, textured = true) {
   if (!ids.length || !(await hi3dHere())) return;
@@ -92,34 +91,31 @@ function status(prop) {
   return { state: 'idle', message: refineChosen(prop) ? 'Chosen: waits for “3D-Refine the chosen”' : 'Not chosen: stays as it was made' };
 }
 
-// ---- "3D-Refine the chosen" and "Skip Textures", in the viewport's lower-left corner (as the 3D stage's) ---------
-
-const PLAIN = 'Skip Textures';
-const PLAIN_DOES = 'Their shapes alone are refined, with plain grey maps in place of a texture: about a fifth '
-  + 'quicker, for props that Omni-Texture paints anyway.';
+// ---- "3D-Refine the chosen" and "Textures: ON | OFF", in the viewport's lower-left corner (as the 3D stage's) ----
 
 /**
- * The two buttons that start the job for the chosen props (refineBatch): the first refines them with their texture
- * made again, the second, to its right, their shapes alone. "… again" once every chosen prop is refined (asked
- * first: they are refined once more). Hidden where this computer makes no 3D models. (What the brushes did last is
- * in the model's file before any job reads it: actions.js startJob.)
+ * The button that starts the job for the chosen props (refineBatch), and to its right whether their texture is made
+ * again on the new shapes (common.texturesBox; OFF: their shapes alone, about a fifth quicker). "… again" once every
+ * chosen prop is refined (asked first: they are refined once more). Hidden where this computer makes no 3D models.
+ * (What the brushes did last is in the model's file before any job reads it: actions.js startJob.)
  */
 function goButtons() {
   const words = h('span');
   const count = h('span', { class: 'go-count' });
   const glyph = h('span', { class: 'ms-glyph' });
   let starting = false;
-  const btn = h('button', { type: 'button', class: 'btn primary ms-go', onclick: () => go(true) }, glyph, words, count);
-  const plain = h('button', { type: 'button', class: 'btn ms-go ms-plain', onclick: () => go(false) }, PLAIN);
-  const el = h('div', { class: 'ms-go-row' }, btn, plain);
+  const btn = h('button', { type: 'button', class: 'btn primary ms-go', onclick: () => go() }, glyph, words, count);
+  const textures = texturesBox('refine', () => sync());
+  const el = h('div', { class: 'ms-go-row' }, btn, textures);
 
-  async function go(textured) {
+  async function go() {
     if (starting) return;
+    const textured = texturesOn('refine');
     let ids = refineBatch(boxesOf()).map((p) => p.id);
     if (!ids.length) {
       ids = refineBatch(boxesOf(), { again: true }).map((p) => p.id);
       if (!ids.length || !(await confirmDialog({
-        title: `Refine ${plural(ids.length, 'prop')} once more${textured ? '' : ', skipping textures'}?`, ok: 'Refine them again',
+        title: `Refine ${plural(ids.length, 'prop')} once more${textured ? '' : ', without textures'}?`, ok: 'Refine them again',
         message: 'Every chosen prop is refined already. Hi3D then goes over the refined models once more; the '
           + 'models as they were first made stay kept.',
       }))) return;
@@ -138,7 +134,8 @@ function goButtons() {
     const again = todo.length ? [] : refineBatch(boxesOf(), { again: true });
     const busy = starting || (!todo.length && !!stageJob('mesh'));
     const n = todo.length || again.length;
-    btn.disabled = plain.disabled = busy || !n || !gateOpen(toolGate('mesh'));
+    btn.disabled = busy || !n || !gateOpen(toolGate('mesh'));
+    textures.sync();
     btn.classList.toggle('working', busy);
     words.textContent = busy ? 'Refining…' : todo.length || !again.length ? '3D-Refine the chosen' : '3D-Refine the chosen again';
     count.textContent = n && !busy ? String(n) : '';
@@ -149,10 +146,10 @@ function goButtons() {
       glyph.replaceChildren(busy ? spinner() : icon('sparkles'));
     }
     btn.title = busy ? 'The 3D models are being made. The props’ tiles say how far each one is.'
-      : n ? `Hi3D refines the 3D model of ${plural(n, 'chosen prop')}, one after the other, each in its own passes.`
-        : boxesOf().some(refineChosen) ? 'The chosen props need a 3D model made here first: make them in 3D.'
+      : n ? `Hi3D refines the 3D model of ${plural(n, 'chosen prop')}, one after the other, each in its own passes${
+        texturesOn('refine') ? '.' : ': their shapes alone, with plain grey maps in place of a texture (Textures: OFF).'}`
+        : boxesOf().some(refineChosen) ? 'The chosen props need a 3D model first: make them in 3D.'
           : 'Choose props first: tick the boxes beside them on the left.';
-    plain.title = busy || !n ? btn.title : `${btn.title} ${PLAIN_DOES}`;
   }
   el.sync = sync;
   el.button = btn;
@@ -239,7 +236,9 @@ function buildProp(prop) {
     refinePasses(prop).join(), (picked) => queueSettings(id, 'mesh', { refine_passes: picked.split(',').map(Number) }));
   passes.classList.add('rf-passes');
   const oneWords = h('span');
-  const one = h('button', { class: 'btn primary sv-wide', onclick: () => attempt(() => refine([id])) }, icon('sparkles'), oneWords);
+  const one = h('button', {
+    class: 'btn primary sv-wide', onclick: () => attempt(() => refine([id], texturesOn('refine'))),
+  }, icon('sparkles'), oneWords);
   const back = h('button', {
     class: 'btn ghost sv-wide', hidden: true, title: 'The prop gets the 3D model it had before it was refined; the refined one goes.',
     onclick: () => attempt(backToOriginal),

@@ -270,7 +270,7 @@ test('"3D-Refine the chosen" asks the 3D stage for a job of the ticked props wit
   store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'running', prop_ids: ['p_1', 'p_2'], progress: { done: 0, total: 2, fraction: 0.1 } })];
   await v.update();
   assert.deepEqual(refineBatch(store.project.props).map((p) => p.id), []);
-  assert.deepEqual(v.host.byClass('ms-go').map((b) => [b.textContent, b.disabled]), [['Refining…', true], ['Skip Textures', true]]);
+  assert.deepEqual(v.host.byClass('ms-go').map((b) => [b.textContent, b.disabled]), [['Refining…', true]]);
   assert.deepEqual([v.side('Refining…').disabled, v.side('Back to the original')?.hidden ?? true], [true, true]);
   assert.deepEqual(REFINE.ctaEnabled(), { enabled: false, blocked: true, hint: 'The 3D models are being made. Wait until they are done.' });
   assert.equal(viewer.shown.length > 0 && v.host.byClass('sv-viewer-msg')[0].hidden, false, 'no model shows while models are made');
@@ -291,18 +291,28 @@ test('"3D-Refine the chosen" asks the 3D stage for a job of the ticked props wit
   await again.update();
   assert.deepEqual([again.side('Back to the original').hidden, again.side('Refining…').disabled], [true, true]);
   store.jobs = [];
-  // "Skip Textures", beside it: the same props' shapes alone (the job's own choice, as in 3D).
+  // "Textures: OFF", beside it: the same props' shapes alone (the job's own choice, as in 3D), the panel's button too;
+  // the project keeps the choice for this stage alone.
   const plainly = await mount([prop(1, { chosen: true })]);
-  const [, plain] = plainly.host.byClass('ms-go');
-  assert.deepEqual([plain.textContent, plain.disabled], ['Skip Textures', false]);
-  plain.click();
+  const [textures] = plainly.host.byClass('ms-textures');
+  assert.equal(textures.textContent, 'Textures:ONOFF');
+  textures.byClass('seg-btn')[1].click();
+  assert.deepEqual(store.project.ui.textures, { refine: false });
+  plainly.go.click();
   await settle();
   assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true, textured: false } });
-  // Nothing chosen: the buttons say what to do.
+  store.jobs = [];
+  plainly.side('Refine this model').click();
+  await settle();
+  assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true, textured: false } });
+  await new Promise((resolve) => realTimeout(resolve, 450));          // (the project's saved, after its pause)
+  assert.deepEqual(hub.bodies.at(-1), { ui: { textures: { refine: false } } });
+  // Nothing chosen: the button says what to do.
   const none = await mount([prop(1), prop(2)]);
   assert.deepEqual([none.go.textContent, none.go.disabled, none.go.title],
     ['3D-Refine the chosen', true, 'Choose props first: tick the boxes beside them on the left.']);
-  assert.equal(none.host.byClass('ms-go')[1].disabled, true);
+  assert.equal(none.host.byClass('seg-btn').find((b) => b.textContent === 'ON').classList.contains('on'), true,
+    'another project: textures ON');
 });
 
 test('Hi3D’s AI models still on their way: the panel follows the download, and a refinement waits for it', async () => {

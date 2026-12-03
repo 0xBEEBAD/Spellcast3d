@@ -1,8 +1,8 @@
 // Stage 2, 3D: each prop's picture (or the views sliced from its pictures) becomes a textured 3D model
 // (Pixal3D). Nothing is made by arriving here: "Generate 3D" in the viewport's lower-left corner makes the model
-// of every prop that lacks one, and "Skip Textures" to its right makes them without their texture (the shape
-// and its UVs, plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on
-// to Omni-Texture once every prop that can have a 3D model has one.
+// of every prop that lacks one, with its texture or - "Textures: OFF" to its right - without (the shape and its UVs,
+// plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on to
+// Omni-Texture once every prop that can have a 3D model has one.
 // The workbench shows the prop's model in the 3D viewer with its map bar (and a Wireframe toggle
 // at its right end, for the model's triangles), the Smooth and Sharpen brushes in the viewport's lower-right corner
 // (sculptbar.js: they change the model's shape, saved into its file), its settings, "Make 3D again" and the [.glb]
@@ -24,7 +24,7 @@ import { progressBar, rowField, segmented, seedInput, sliderField, spinner } fro
 import { ShellRefusal, attempt, confirmDialog, toast } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox,
-  gateLine, gateOpen, jobState, liveDeps, stageJob, thumbUrl, toolGate,
+  gateLine, gateOpen, jobState, liveDeps, stageJob, texturesBox, texturesOn, thumbUrl, toolGate,
 } from './common.js';
 import {
   asideHint, effectiveViews, frontOnly, madeWith, meshFresh, meshGeometry, meshMissing, meshPlan, meshTextured,
@@ -150,36 +150,32 @@ async function dropped(files) {
   }
 }
 
-// ---- "Generate 3D" and "Skip Textures", in the viewport's lower-left corner ---------------------------------
-
-const PLAIN = 'Skip Textures';
-const PLAIN_DOES = 'Each gets its shape and its UVs, with plain grey maps in place of a texture: quicker, for props '
-  + 'that Omni-Texture paints anyway.';
+// ---- "Generate 3D" and "Textures: ON | OFF", in the viewport's lower-left corner ------------------------------
 
 /**
- * The two buttons that start the job for every prop that lacks an up-to-date 3D model (rules.meshPlan): the first
- * makes them with their texture, the second, to its right, without (the job's "textured": false). "… again" once
- * no prop lacks one (asked first: every 3D model made from a picture is made anew). Hidden where this computer
- * makes no 3D models.
+ * The button that starts the job for every prop that lacks an up-to-date 3D model (rules.meshPlan), and to its right
+ * whether they get their texture (common.texturesBox; OFF: the job's "textured": false). "… again" once no prop lacks
+ * one (asked first: every 3D model made from a picture is made anew). Hidden where this computer makes no 3D models.
  */
 function goButtons() {
   const words = h('span');
   const count = h('span', { class: 'go-count' });
   const glyph = h('span', { class: 'ms-glyph' });
   let starting = false;
-  const whole = h('button', { type: 'button', class: 'btn primary ms-go', onclick: () => go(true) }, glyph, words, count);
-  const plain = h('button', { type: 'button', class: 'btn ms-go ms-plain', onclick: () => go(false) }, PLAIN);
-  const el = h('div', { class: 'ms-go-row' }, whole, plain);
+  const whole = h('button', { type: 'button', class: 'btn primary ms-go', onclick: () => go() }, glyph, words, count);
+  const textures = texturesBox('mesh', () => sync());
+  const el = h('div', { class: 'ms-go-row' }, whole, textures);
 
-  async function go(textured) {
+  async function go() {
     if (starting) return;
+    const textured = texturesOn('mesh');
     const deps = liveDeps();
     let plan = meshPlan(boxesOf(), deps);
     if (!plan.length) {
       plan = meshPlan(boxesOf(), deps, { again: true });
       const n = planCount(plan, 'mesh');
       if (!n || !(await confirmDialog({
-        title: `Make ${n === 1 ? 'the 3D model' : `${n} 3D models`} again${textured ? '' : ', skipping textures'}?`,
+        title: `Make ${n === 1 ? 'the 3D model' : `${n} 3D models`} again${textured ? '' : ', without textures'}?`,
         ok: 'Make them again',
         message: 'Every prop has its 3D model already. Making them again replaces them; their clean meshes, '
           + 'Omni-Textures and bakes are then of the old models and need making again too.',
@@ -202,7 +198,8 @@ function goButtons() {
     const again = todo.length ? [] : meshPlan(boxesOf(), deps, { again: true });
     const busy = starting || (!todo.length && !!stageJob('mesh'));
     const n = planCount(todo.length ? todo : again, 'mesh');
-    whole.disabled = plain.disabled = busy || !n;
+    whole.disabled = busy || !n;
+    textures.sync();
     whole.classList.toggle('working', busy);
     words.textContent = busy ? 'Generating 3D…' : todo.length || !again.length ? 'Generate 3D' : 'Generate 3D again';
     count.textContent = n && !busy ? String(n) : '';
@@ -214,10 +211,10 @@ function goButtons() {
     }
     const does = todo.length ? planSummary(todo) : n ? `${planSummary(again)} Every one is made anew.` : '';
     whole.title = busy ? 'The 3D models are being made. The props’ tiles say how far each one is.'
-      : n ? `${does} Each gets its shape and its texture.`
+      : n ? `${does} ${texturesOn('mesh') ? 'Each gets its shape and its texture.'
+        : 'Each gets its shape alone, with plain grey maps in place of a texture (Textures: OFF).'}`
         : boxesOf().length ? 'Every prop has its 3D model. A prop needs a picture before it can become 3D.'
           : 'Make some props in Images first.';
-    plain.title = busy ? whole.title : n ? `${does} ${PLAIN_DOES}` : whole.title;
   }
   el.sync = sync;
   return el;
