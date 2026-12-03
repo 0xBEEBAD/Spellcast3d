@@ -321,13 +321,17 @@ UNSCULPTED = "unsculpted.glb"
 # never takes), so that "Reset shape" works again on the model that is back.
 UNREFINED = "unrefined.glb"
 UNREFINED_UNSCULPTED = "unrefined-unsculpted.glb"
-# What mesh.refined.before keeps of that model's record.
+# mesh.refined: {"passes": the grids of its passes so far, "sides": the side each read its shape by (refined_sides),
+# "before": what is kept of the record of the model as it was}.
 REFINED_BEFORE = ("stats", "geometry", "textured", "source", "unsculpted")
 # The passes a refinement request may name, each by the grid it ends at: one, or two with the second at 1536 (Hi3D's
 # finest pass, after its 1024 pass or twice). The launcher (pixal3d_server.py REFINE_PASSES), the engine and the page
 # (rules.js) know the same four; the stage offers the one-pass ones (refine_choices), and a pick of two is one saved
 # before that, which counts as none (refine_passes).
 REFINE_PASSES: tuple[tuple[int, ...], ...] = ((1024,), (1536,), (1024, 1536), (1536, 1536))
+# The sides whose pictures a refinement reads a shape by, in turn (refine_side). Their slots (Omni-Texture's too) stay
+# as they are while a 3D job has the prop (server.py check_shape_pictures_stay).
+REFINE_SIDES = ("front", "back")
 MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of the old one was not saved."
 MODEL_IN_USE = "The 3D model's file is held by another program just now. The shape is saved once it is free."
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
@@ -620,6 +624,23 @@ def refine_passes(mesh: Mapping[str, Any]) -> tuple[int, ...]:
     picked = (mesh.get("settings") or {}).get("refine_passes")
     picked = tuple(picked) if isinstance(picked, (list, tuple)) else ()
     return picked if picked in refine_choices(mesh) else (1536,) if mesh.get("imported") else (mesh_grid(mesh),)
+
+
+def refined_sides(mesh: Mapping[str, Any]) -> list[str]:
+    """The side each pass of the model's refinements read its shape by (mesh.refined.sides, one a pass of
+    mesh.refined.passes; a pass noted before the sides were went by the front). rules.js refinedSides gives the same."""
+    refined = mesh.get("refined") if isinstance(mesh.get("refined"), dict) else {}
+    passes = refined.get("passes") if isinstance(refined.get("passes"), list) else []
+    sides = [side for side in refined.get("sides") or [] if side in REFINE_SIDES] \
+        if isinstance(refined.get("sides"), list) else []
+    return [*["front"] * (len(passes) - len(sides)), *sides]
+
+
+def refine_side(mesh: Mapping[str, Any], back: bool) -> str:
+    """The side whose picture Hi3D reads the next refinement of the prop's 3D model by, "front" or "back". Hi3D reads
+    one picture, so a model last refined by its front is refined by its back the next time - where the prop has a
+    picture of it (`back`) -, then by its front again. rules.js refineSide gives the same."""
+    return "back" if back and refined_sides(mesh)[-1:] == ["front"] else "front"
 
 
 def check_mesh_settings(changes: dict[str, Any]) -> dict[str, Any]:

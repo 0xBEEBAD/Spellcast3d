@@ -1,11 +1,13 @@
 // "3D-Refine All": a second pass over the 3D models the artist chooses. Hi3D takes a model that exists and carves it
 // finer by the prop's picture - cleaner surfaces, crisper edges -, then the model's texture is made again on the new
 // shape. It is the 3D stage's work with one parameter more (a 3D job with `refine`; adapters/pixal3d.py),
-// so its jobs, their progress and their errors are the 3D stage's. The panel's Front slot (omniexamples.js, the
-// picture Omni-Texture's Front slot holds too) shows the picture Hi3D reads the shape by: the prop's own, or one the
-// artist gives in its place. The artist's own imported model has no picture: it is refined only once one is given,
-// and its texture is painted from a drawing of it that the 3D generator makes - from the front, or from all four
-// sides where the artist picks that under the slot ("Texture from": SIDES).
+// so its jobs, their progress and their errors are the 3D stage's. The panel's Front and Back slots (omniexamples.js,
+// the pictures Omni-Texture's slots hold too) show the pictures Hi3D reads the shape by: the prop's own, or ones the
+// artist gives in their place. Hi3D reads one picture, the model's front: so a model refined once more is read by the
+// picture of its back where the prop has one - the 3D generator turns it round for that -, then by its front again
+// (rules.js refineSide); the slot whose turn is next says so. The artist's own imported model has no picture: it is
+// refined only once a Front one is given, and its texture is painted from a drawing of it that the 3D generator makes
+// - from the front, or from all four sides where the artist picks that under the slots ("Texture from": SIDES).
 // Nothing is refined by arriving here: on each prop's tile in the props column the artist picks "Skip | 1024 | 1536"
 // (tileChoice: whether it is chosen, mesh.settings.refine_chosen, and the grid of its pass, refine_passes - 1024 only
 // where its model may take it, rules.js refineChoices), and "3D-Refine more" in the viewport's lower-left corner refines
@@ -29,7 +31,10 @@ import {
 } from './common.js';
 import { hi3dDownloadNote, hi3dHere, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
-import { frontGiven, meshFresh, meshGrid, refineChoices, refinePasses, refineTextured, tileable } from './rules.js';
+import {
+  REFINE_SIDES, frontGiven, meshFresh, meshGrid, refineChoices, refinePasses, refineSide, refineTextured, refinedSides,
+  tileable,
+} from './rules.js';
 import { createExamplesBox } from './omniexamples.js';
 import { createSculptBar } from './sculptbar.js';
 
@@ -47,13 +52,15 @@ const CHOICE_TITLE = 'Whether “3D-Refine more” refines this 3D model, and at
 const PICK = 'Pick 1024 or 1536 on a prop’s tile on the left to choose it, then press “3D-Refine more”.';
 const RESET = 'Reset to the original mesh';
 const NO_TEXTURE = 'This model has no texture, and a refinement gives it none: its shape alone is refined.';
-// The Front slot (omniexamples.js, the picture Omni-Texture's Front slot holds too).
-const FRONT = {
-  title: 'Hi3D refines the shape by this front picture:',
-  hint: 'The prop’s own picture, or one you give here: click or drag-drop an image. Omni-Texture’s Front picture is '
-    + 'the same one.',
+// The Front and Back slots (omniexamples.js, the pictures Omni-Texture's slots hold too).
+const PICTURES = {
+  title: 'Hi3D refines the shape by these pictures:',
+  hint: 'The first refinement reads the Front picture, the next one the Back (where there is one), then the Front '
+    + 'again. Click or drag-drop an image to give your own; Omni-Texture’s Front and Back are the same ones.',
   note: 'Add the Front picture: your own model is refined by it.',
+  nextHint: 'The next refinement of this model reads its shape by this picture.',
 };
+const SIDE_NAME = { front: 'Front', back: 'Back' };
 // "Texture from: Front | All sides", under the Front slot of the artist's own model that has a texture, where
 // Pixal3D's multi-view models are on this PC (mesh.settings.refine_all_round; the front at first).
 const SIDES = {
@@ -256,7 +263,11 @@ function buildProp(prop) {
   const back = h('button', { class: 'btn ghost sv-wide', hidden: true, onclick: () => attempt(backToOriginal) },
     icon('reset'), RESET);
   const bare = h('p', { class: 'hint', hidden: true }, NO_TEXTURE);
-  const front = createExamplesBox(id, { sides: ['front'], ...FRONT });
+  // (the side the next refinement reads: asked of the slots, which know from the hub whether there is a Back picture)
+  const nextSide = (p) => refineSide(p, pictures.shows('back'));
+  const pictures = createExamplesBox(id, {
+    sides: REFINE_SIDES, ...PICTURES, next: (p) => (cannotRefine(p) ? null : nextSide(p)), onShown: () => render(),
+  });
   const textureFrom = segmented([{ value: 'front', label: 'Front', title: SIDES.front },
     { value: 'all', label: 'All sides', title: SIDES.all }], 'front', (picked) => {
     queueSettings(id, 'mesh', { refine_all_round: picked === 'all' });
@@ -267,7 +278,7 @@ function buildProp(prop) {
   const hi3d = hi3dDownloadNote(() => render());
   const el = h('div', { class: 'sv sv-refine' }, h('div', { class: 'sv-media' }, pane.el),
     h('div', { class: 'sv-side' },
-      h('div', { class: 'sv-side-scroll' }, heading, front.el, textureField, poweredByHi3d(), bare, hi3d, facts),
+      h('div', { class: 'sv-side-scroll' }, heading, pictures.el, textureField, poweredByHi3d(), bare, hi3d, facts),
       h('div', { class: 'sv-foot' }, error, gate, back, one)));
 
   /** The prop's model is again the one kept from before its refinement; the viewport loads that file anew. */
@@ -305,8 +316,8 @@ function buildProp(prop) {
       busy.sync(p, made.glb ? HELD : '');
       go.sync();
       bare.hidden = !!cannot || refineTextured(p);
-      front.el.hidden = !made.glb || tileable(p);
-      if (!front.el.hidden) front.update(p);
+      pictures.el.hidden = !made.glb || tileable(p);
+      if (!pictures.el.hidden) pictures.update(p);
       const allRound = made.settings?.refine_all_round === true;
       textureField.hidden = !!cannot || !made.imported || !refineTextured(p) || !store.status?.multiview?.available;
       textureFrom.set(allRound ? 'all' : 'front');
@@ -316,18 +327,20 @@ function buildProp(prop) {
       one.hidden = unsupported();
       one.disabled = !!cannot || working || !gateOpen(toolGate('mesh'));
       oneWords.textContent = working ? 'Refining…' : made.refined ? 'Refine it once more' : 'Refine this model';
-      one.title = cannot || working ? '' : `Hi3D refines this model at the ${refinePasses(p)[0]} grid.`;
+      one.title = cannot || working ? ''
+        : `Hi3D refines this model at the ${refinePasses(p)[0]} grid, by its ${SIDE_NAME[nextSide(p)]} picture.`;
       const held = modelHeld(p.id);
       back.hidden = !made.unrefined || working;
       back.disabled = changing || held;
       back.title = held ? WORKED_ON : 'The prop gets the 3D model it had before it was refined; the refined one goes.';
       facts.replaceChildren(made.refined ? statsBlock([
         ['Refined at', passesWords(made.refined.passes) || String(meshGrid(p))],
+        ['Read by', refinedSides(p).map((side) => SIDE_NAME[side]).join(' → ') || null],
         ['Made in', made.stats?.seconds ? `${Math.round(made.stats.seconds / 60)} min` : null],
       ], [made.stats?.warning]) : '');
     },
     destroy() {
-      front.destroy();
+      pictures.destroy();
       sculpt.destroy();
       pane.destroy();
     },

@@ -148,7 +148,7 @@ const STATIC = new URL('../../spellcast/static/', import.meta.url);
 const load = (path) => import(new URL(`js/${path}`, STATIC));
 
 const { store } = await load('store.js');
-const { GEOMETRIES, madeWith, meshGeometry } = await load('stages/rules.js');
+const { GEOMETRIES, meshGeometry } = await load('stages/rules.js');
 const { HI3D_SITE, POWERED_BY_HI3D, agreeToHi3d } = await load('stages/hi3d.js');
 const { SHAPES, shapeNote, default: MESH } = await load('stages/mesh.js');
 
@@ -195,6 +195,11 @@ function mount(p, st = status()) {
   const note = field.nextElementSibling;
   return { host, seg, chip, note, update: () => MESH.update(ctx) };
 }
+/** Whether Hi3D's credit shows. Its line under the Shape is always its own: it is never taken out of the panel. */
+const credited = (chip) => {
+  assert.equal(chip.hidden, false, 'the credit keeps its line, so the settings under it never move');
+  return chip.style.visibility !== 'hidden';
+};
 
 test('two shapes, Hi3D first: their words, and Pixal3D\'s for a prop that names none (made before the choice)', () => {
   assert.deepEqual(GEOMETRIES, ['hi3d', 'pixal3d'], 'projects.GEOMETRIES, the default first');
@@ -206,9 +211,6 @@ test('two shapes, Hi3D first: their words, and Pixal3D\'s for a prop that names 
   assert.equal(meshGeometry(prop(undefined)), 'pixal3d', 'a prop of before the choice: Pixal3D made its model');
   assert.equal(meshGeometry(prop('trellis')), 'pixal3d');
   assert.equal(meshGeometry({}), 'pixal3d');
-  assert.equal(madeWith(prop('pixal3d', 'hi3d')), 'hi3d');
-  assert.equal(madeWith(prop('hi3d')), null, 'no model yet');
-  assert.equal(madeWith(prop('hi3d', 'nobody')), null);
   assert.equal(POWERED_BY_HI3D, 'Powered by Hi3D 1.0', 'the words of Hi3D\'s licence, section 7');
   assert.equal(HI3D_SITE, 'http://hi3d.ai/', 'the site its Schedule 2 names for the link');
 });
@@ -228,7 +230,7 @@ test('the Shape comes first among the settings, is saved per prop, and "Powered 
   assert.ok(hi3d.classList.contains('on') && !pixal3d.classList.contains('on'));
   assert.equal(seg.getAttribute('aria-label'), 'Shape');
   // Hi3D picked: its credit, a link that opens its site outside the page
-  assert.equal(chip.hidden, false);
+  assert.equal(credited(chip), true);
   assert.equal(chip.tagName, 'A');
   assert.equal(chip.textContent, 'Powered by Hi3D 1.0');
   assert.deepEqual([chip.getAttribute('href'), chip.getAttribute('target'), chip.getAttribute('rel')],
@@ -237,7 +239,11 @@ test('the Shape comes first among the settings, is saved per prop, and "Powered 
   pixal3d.click();
   assert.equal(store.project.props[0].mesh.settings.geometry, 'pixal3d');
   assert.ok(pixal3d.classList.contains('on') && !hi3d.classList.contains('on'));
-  assert.equal(chip.hidden, true);
+  assert.equal(credited(chip), false);
+  hi3d.click();
+  await new Promise((resolve) => setTimeout(resolve));       // (a pick of Hi3D may ask first: agreeToHi3d)
+  assert.equal(credited(chip), true, 'picked again: shown again');
+  pixal3d.click();
   update();
   assert.ok(pixal3d.classList.contains('on'), 'the prop stays on its pick');
   await new Promise((resolve) => setTimeout(resolve, 600));     // the settings' own save (0.5 s) goes out
@@ -273,20 +279,20 @@ test('Faster 3D generation sits under More, off until the hub says otherwise, on
   }
 });
 
-test('the credit stays while the model shown was made with Hi3D, whatever the prop is set to now', () => {
-  let view = mount(prop('pixal3d', 'hi3d'));
-  assert.equal(view.chip.hidden, false, 'made with Hi3D');
+test('the credit shows only while Hi3D is the Shape picked, whatever made or refined the model shown', () => {
+  let view = mount(prop('hi3d', 'pixal3d'));
+  assert.equal(credited(view.chip), true, 'set to Hi3D');
   MESH.unmount();
-  view = mount(prop('pixal3d', 'pixal3d'));
-  assert.equal(view.chip.hidden, true, 'made with Pixal3D, set to Pixal3D');
+  view = mount(prop('pixal3d', 'hi3d'));
+  assert.equal(credited(view.chip), false, 'made with Hi3D, set to Pixal3D');
   MESH.unmount();
   const refined = prop('pixal3d', 'pixal3d');
-  refined.mesh.refined = { passes: 1 };
+  refined.mesh.refined = { passes: [1536] };
   view = mount(refined);
-  assert.equal(view.chip.hidden, false, 'made with Pixal3D and refined by Hi3D');
+  assert.equal(credited(view.chip), false, 'refined by Hi3D, set to Pixal3D: 3D-Refine shows the credit');
   MESH.unmount();
   view = mount(prop(undefined));
-  assert.ok(view.seg.children[1].classList.contains('on') && view.chip.hidden, 'a prop of before the choice: Pixal3D');
+  assert.ok(view.seg.children[1].classList.contains('on') && !credited(view.chip), 'a prop of before the choice: Pixal3D');
   MESH.unmount();
 });
 

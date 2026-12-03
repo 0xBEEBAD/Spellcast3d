@@ -478,6 +478,31 @@ def test_whether_a_refinement_makes_the_texture_again_is_the_hubs() -> None:
     assert [refine_textured(mesh) for mesh in meshes[3::4]] == [False, False, True, True], "imported, not refined"
 
 
+def test_the_side_a_refinement_reads_is_the_hubs() -> None:
+    """rules.js REFINE_SIDES / refinedSides / refineSide == projects.REFINE_SIDES / refined_sides / refine_side: a model
+    never refined, refined before the sides were noted, by either side last, with a record that is no list or names
+    something else, and each with and without a picture of its back."""
+    from spellcast.projects import REFINE_SIDES, refine_side, refined_sides
+
+    records = [None, {}, {"passes": [1536]}, {"passes": [1024, 1536]}, {"passes": [1536], "sides": ["front"]},
+               {"passes": [1536, 1536], "sides": ["front", "back"]}, {"passes": [1536, 1536], "sides": ["back"]},
+               {"passes": [1536, 1536, 1536], "sides": ["front", "back", "front"]}, {"passes": [1536], "sides": "back"},
+               {"passes": [1536, 1536], "sides": ["front", "left"]}, {"passes": [1536], "sides": ["front", "back"]},
+               {"passes": "1536", "sides": ["back"]}, "refined"]
+    meshes = [{"glb": "mesh/mesh.glb", "refined": record} for record in records]
+    script = (f"import {{ REFINE_SIDES, refinedSides, refineSide }} from {json.dumps(RULES.as_uri())};\n"
+              f"console.log(JSON.stringify([REFINE_SIDES, {json.dumps(meshes)}"
+              f".map((mesh) => [refinedSides({{ mesh }}), refineSide({{ mesh }}, true), refineSide({{ mesh }}, false)])]));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    sides, page = json.loads(run.stdout)
+    assert tuple(sides) == REFINE_SIDES == ("front", "back")
+    assert page == [[refined_sides(mesh), refine_side(mesh, True), refine_side(mesh, False)] for mesh in meshes]
+    assert [refine_side(mesh, True) for mesh in meshes[:8]] == ["front", "front", "back", "back", "back", "front",
+                                                                "front", "back"]
+    assert {refine_side(mesh, False) for mesh in meshes} == {"front"}, "no picture of its back: its front, always"
+
+
 _ST = "omnitexture/ot_002/omnitexture.glb"
 def _painted(mesh: str | None, chosen: bool, glb: str | None = _ST, source: str | None = "mesh/mesh.glb",
              stale: bool = False, own: bool = False, by_hand: bool = False, repaints: int = 0) -> dict[str, Any]:

@@ -879,7 +879,18 @@ def test_membench_batch_body_passes_the_launchers_validation(tmp_path: Path, mon
     assert all(set(item) | {"geometry", "textured"} == hub_keys for item in body["items"])
     # (and never refines a model that exists: only a 3D job with the parameter "refine" does, _refining)
     assert set(server.BatchItem.model_fields) == hub_keys | {"refine_from", "refine_passes", "refine_imported",
-                                                             "refine_all_round", "shape_picture"}
+                                                             "refine_all_round", "shape_picture", "shape_rect",
+                                                             "shape_back"}
+    # ... unless its props file says so: a model refined by the picture of its back, a part of a sheet
+    (pictures / "model.glb").write_bytes(b"x")
+    (pictures / "refine.json").write_text(json.dumps([{
+        "id": "turned", "resolution": 1536, "picture": "a.png", "refine_from": "model.glb", "refine_passes": [1536],
+        "shape_picture": "b.png", "shape_rect": [32, 0, 32, 32], "shape_back": True}]), encoding="utf-8")
+    refining = bench.batch_body(bench.stage_inputs(bench.parse_props([str(pictures / "refine.json")], pictures=pictures),
+                                                   work), work, "b2", wave_size=1, faces=300_000, texture=2048)
+    [turned] = server.BatchRequest.model_validate(json.loads(json.dumps(refining))).items
+    assert server.validate(turned) is None and (turned.shape_rect, turned.shape_back) == ([32, 0, 32, 32], True)
+    assert Path(turned.shape_picture).name == "b.png" and server.refining(turned)["refine_from_back"] is True
     assert set(body) == set(server.BatchRequest.model_fields)
     mv = body["items"][0]
     assert [v["azimuth"] for v in mv["views"]] == [0, 90, 180, 270] and mv["image_path"] == mv["views"][0]["image_path"]

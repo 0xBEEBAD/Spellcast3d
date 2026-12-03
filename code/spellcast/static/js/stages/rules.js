@@ -54,8 +54,6 @@ export const GEOMETRIES = ['hi3d', 'pixal3d'];
 /** A prop that names none (saved before there was a choice) keeps Pixal3D's: projects.mesh_geometry. */
 export const meshGeometry = (box) => (GEOMETRIES.includes(box?.mesh?.settings?.geometry) ? box.mesh.settings.geometry
   : 'pixal3d');
-/** The geometry that made the prop's 3D model (mesh.geometry), or null: imported, none yet, or made before the choice. */
-export const madeWith = (box) => (box?.mesh?.glb && GEOMETRIES.includes(box.mesh.geometry) ? box.mesh.geometry : null);
 
 /**
  * The passes a refinement may run over a model, each named by the grid it ends at (projects.REFINE_PASSES). The
@@ -94,6 +92,24 @@ export function refinePasses(box) {
   const known = Array.isArray(picked) && refineChoices(box).find((passes) => passes.join() === picked.join());
   return known || (box?.mesh?.imported ? [1536] : [meshGrid(box)]);
 }
+/** The sides whose pictures a refinement reads a shape by, in turn (projects.REFINE_SIDES). */
+export const REFINE_SIDES = ['front', 'back'];
+/**
+ * The side each pass of the model's refinements read its shape by (mesh.refined.sides, one a pass; a pass noted before
+ * the sides were went by the front) (projects.refined_sides).
+ */
+export function refinedSides(box) {
+  const refined = box?.mesh?.refined;
+  const passes = Array.isArray(refined?.passes) ? refined.passes : [];
+  const sides = Array.isArray(refined?.sides) ? refined.sides.filter((side) => REFINE_SIDES.includes(side)) : [];
+  return [...Array(Math.max(0, passes.length - sides.length)).fill('front'), ...sides];
+}
+/**
+ * The side whose picture Hi3D reads the next refinement of the prop's model by: a model last refined by its front is
+ * refined by its back the next time, where the prop has a picture of it (`back`), then by its front again
+ * (projects.refine_side).
+ */
+export const refineSide = (box, back) => (back && refinedSides(box).at(-1) === 'front' ? 'back' : 'front');
 
 // ---- views: the sides of the object a prop's pictures show ------------------------------------------
 

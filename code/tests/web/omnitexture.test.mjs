@@ -1323,11 +1323,12 @@ test('the pictures a prop is painted by stand in four slots at the top of the pa
   drop('right');
   await settle();
   assert.equal(changes().length, asked);
-  // A 3D job of the prop (a refinement reads its shape by the Front picture): that slot alone waits, as the hub has it.
+  // A 3D job of the prop (a refinement reads its shape by the Front or the Back picture): those two wait, as the hub has it.
   store.jobs = [hubJob({ id: 'j_2', stage: 'mesh', status: 'running', prop_ids: ['p_1'], progress: { fraction: 0.2, message: '' }, errors: {} })];
   s.update();
   await settle();
-  assert.deepEqual(slots().map((e) => e.byClass('ot-slot-zone')[0].disabled), [true, false, false, false]);
+  assert.deepEqual(slots().map((e) => [e.getAttribute('data-view'), e.byClass('ot-slot-zone')[0].disabled]),
+    [['front', true], ['back', true], ['left', false], ['right', false]]);
   store.jobs = [];
   s.update();
   await settle();

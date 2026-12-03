@@ -166,7 +166,7 @@ const prop = (n, { made = true, refined = 0, chosen = false, mesh = {}, images =
   omnitexture: { settings: {} }, retopo: { obj: null, settings: {} },
 });
 
-const hub = { calls: [], bodies: [] };
+const hub = { calls: [], bodies: [], examples: [] };     // examples: what the hub says the panel's slots show
 const answer = (body) => ({ status: 200, text: async () => JSON.stringify(body) });
 globalThis.fetch = async (path, init = {}) => {
   const method = init.method || 'GET';
@@ -176,6 +176,7 @@ globalThis.fetch = async (path, init = {}) => {
   if (path === '/api/jobs' && method === 'POST') {
     return answer(hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'queued', prop_ids: body.prop_ids, progress: {} }));
   }
+  if (method === 'GET' && path.endsWith('/omnitexture/examples')) return answer({ examples: hub.examples });
   if (path.includes('/mesh/unrefine')) {      // the hub's answer: the prop with the model it had before
     const { refined, unrefined, ...mesh } = store.project.props[0].mesh;
     return answer({ ...store.project.props[0], mesh: { ...mesh, stats: { seconds: 130, seed: 7 } } });
@@ -188,8 +189,8 @@ const dialog = () => document.body.children.find((d) => d.open);
 const press = (label) => dialog().querySelectorAll('.modal-actions .btn').find((b) => b.textContent === label).click();
 
 let opened = 0;
-/** The stage on `props`, the first one on the workbench with its model in the viewer. */
-async function mount(props, hi3d = { available: true, code: true }) {
+/** The stage on `props`, the first one on the workbench with its model in the viewer; `examples`: the slots' pictures. */
+async function mount(props, hi3d = { available: true, code: true }, examples = []) {
   REFINE.unmount();
   store.connected = true;
   store.jobs = [];
@@ -203,6 +204,7 @@ async function mount(props, hi3d = { available: true, code: true }) {
   store.openStamp = ++opened;          // a model of its own for each test
   hub.calls = [];
   hub.bodies = [];
+  hub.examples = examples;
   const host = new FakeEl('div');
   const ctx = { selectedId: 'p_1', stageId: 'refine', project: store.project, select() {}, goto() {}, moving: false };
   REFINE.mount(host, ctx);
@@ -404,8 +406,9 @@ test('the artist’s own model is refined by the Front picture given in the pane
   // without a Front picture: the panel's slot asks for one, and nothing can be refined yet
   const none = await mount([own([], null)]);
   const [slot] = none.host.byClass('ot-given');
-  assert.deepEqual([slot.hidden, slot.byClass('ot-slot').length], [false, 1], 'the Front slot alone');
-  assert.match(slot.textContent, /^Hi3D refines the shape by this front picture:/);
+  assert.deepEqual([slot.hidden, slot.byClass('ot-slot').map((e) => e.getAttribute('data-view'))], [false, ['front', 'back']],
+    'the Front and the Back slot');
+  assert.match(slot.textContent, /^Hi3D refines the shape by these pictures:/);
   assert.equal(none.side('Refine this model').disabled, true);
   assert.deepEqual(refineBatch(store.project.props), [], 'chosen, but not refined until it has one');
   const v = await mount([own()]);
@@ -481,7 +484,8 @@ test('"Skip | 1024 | 1536" on every tile with a model: the model\'s own grid whe
   assert.equal(REFINE.tileChoice(prop(3, { made: false })), null);
   const v = await mount([at(1536)]);
   assert.equal(v.host.textContent.includes('Passes'), false);
-  assert.equal(v.side('Refine this model').title, 'Hi3D refines this model at the 1536 grid.', 'the grid of a tile that says Skip');
+  assert.equal(v.side('Refine this model').title, 'Hi3D refines this model at the 1536 grid, by its Front picture.',
+    'the grid of a tile that says Skip');
 });
 
 test('"Original" stays on while the prop is read again; only another refinement shows the refined model', async () => {
@@ -526,6 +530,7 @@ test('what the hub would refuse is not offered: the reset and the Front picture 
   const v = await mount([prop(1, { refined: 1 })]);
   const back = v.side('Reset to the original mesh');
   const slot = () => v.host.byClass('ot-slot-zone')[0];
+  const slots = () => v.host.byClass('ot-slot-zone').map((zone) => zone.disabled);
   assert.deepEqual([back.disabled, slot().disabled], [false, false]);
   store.jobs = job('omnitexture');
   await v.update();
@@ -534,13 +539,45 @@ test('what the hub would refuse is not offered: the reset and the Front picture 
   store.jobs = job('retopo');           // (reads the model: no reset; its Front picture is free)
   await v.update();
   assert.deepEqual([back.disabled, slot().disabled], [true, false]);
-  store.jobs = job('mesh');             // (a refinement reads the shape by the Front picture)
+  store.jobs = job('mesh');             // (a refinement reads the shape by the Front or the Back picture)
   await v.update();
-  assert.deepEqual([back.hidden, slot().disabled], [true, true]);
+  assert.deepEqual([back.hidden, slots()], [true, [true, true]]);
   // The artist's own model, chosen, without a Front picture: the button says what is missing.
   const own = await mount([prop(1, { chosen: true, mesh: { imported: { materials: [] }, settings: { refine_chosen: true } } })]);
   assert.deepEqual([own.go.disabled, own.go.title],
     [true, 'The chosen props cannot be refined yet. Your own model needs a Front picture to be refined by.']);
+});
+
+test('a model refined once more is read by its Back picture where the prop has one, then by its Front again: the slot whose turn is next says so', async () => {
+  const both = [{ side: 'front', path: 'mesh/views/0_front.png', given: false }, { side: 'back', path: 'mesh/views/1_back.png', given: false }];
+  /** What the panel says of the prop: the slot marked "next", the side in the button's tooltip, the sides its passes read. */
+  const said = async (p, examples = both) => {
+    const v = await mount([p], undefined, examples);
+    const marked = v.host.byClass('ot-slot').filter((e) => e.classList.contains('next'));
+    assert.deepEqual(marked.map((e) => e.byClass('ot-slot-next').length), marked.map(() => 1), 'the mark stands by the slot’s name');
+    const button = v.side(p.mesh.refined ? 'Refine it once more' : 'Refine this model');
+    const read = v.host.byClass('sv-side-scroll')[0].textContent.match(/Read by((?:Front|Back| → )+)/)?.[1] ?? null;
+    return [marked.map((e) => e.getAttribute('data-view')), button.title.match(/by its (\w+) picture/)?.[1] ?? null, read];
+  };
+  assert.deepEqual(await said(prop(1)), [['front'], 'Front', null], 'never refined: by its front');
+  assert.deepEqual(await said(prop(1, { refined: 1 })), [['back'], 'Back', 'Front'], 'refined once (before the sides were noted)');
+  const sided = (...sides) => prop(1, { mesh: { refined: { passes: sides.map(() => 1536), sides }, unrefined: ORIGINAL } });
+  assert.deepEqual(await said(sided('front')), [['back'], 'Back', 'Front']);
+  assert.deepEqual(await said(sided('front', 'back')), [['front'], 'Front', 'Front → Back'], 'in turn');
+  assert.deepEqual(await said(sided('front', 'back', 'front')), [['back'], 'Back', 'Front → Back → Front']);
+  // without a picture of its back every refinement reads the front; one given later is read at the next turn
+  assert.deepEqual(await said(sided('front'), both.slice(0, 1)), [['front'], 'Front', 'Front']);
+  assert.deepEqual(await said(sided('front', 'front')), [['back'], 'Back', 'Front → Front']);
+  // a model that cannot be refined has no next turn
+  const older = prop(1, { refined: 1, mesh: { source: 'images/0000.png' } });
+  assert.match(cannotRefine(older), /older picture/);
+  assert.deepEqual((await said(older))[0], []);
+  // the job of "Refine it once more" names no side: the hub picks it by the same rule as it starts on the prop
+  const v = await mount([prop(1, { refined: 1 })], undefined, both);
+  v.side('Refine it once more').click();
+  await settle();
+  assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true } });
+  store.jobs = [];
 });
 
 test('"Texture from: Front | All sides" for the artist\'s own textured model where the multi-view models are here: the front at first', async () => {

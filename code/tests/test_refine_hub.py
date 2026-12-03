@@ -195,7 +195,7 @@ def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(
     assert mesh["glb"] == MODEL and (folder / MODEL).read_bytes() == REFINED + b"\x01"
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE and mesh["unrefined"] == f"mesh/{UNREFINED}"
     assert mesh["geometry"] == "pixal3d", "the model stays the one its geometry made"
-    assert mesh["refined"] == {"passes": [1536], "before": {
+    assert mesh["refined"] == {"passes": [1536], "sides": ["front"], "before": {
         "stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"}, "geometry": "pixal3d", "textured": True,
         "source": store.get_prop("P", pid)["images"]["chosen"], "unsculpted": None}}
     assert (mesh["stats"]["seconds"], mesh["stats"]["resolution"]) == (500.0, 1536)
@@ -290,16 +290,103 @@ def test_a_front_picture_given_is_what_hi3d_reads_the_shape_of_a_model_made_here
     assert "shape_picture" not in adapter._request(store.get_prop("P", pid), {"seed": 1}, folder).body, "3D alone: no"
 
 
-def test_api_the_front_picture_stays_while_a_3d_job_of_the_prop_waits_or_runs(hub: Any,  # noqa: F811
-                                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+def views_prop(tmp_path: Path) -> tuple[ProjectStore, str, Path]:
+    """A prop with a 3D model made here from two views: its front, a picture of its own, and its back, a part of
+    another (as Images slices a sheet); the framed views the model saw lie in mesh/views."""
+    store, pid, folder = a_prop(tmp_path)
+    front = store.get_prop("P", pid)["images"]["chosen"]
+    sheet = store.add_images("P", pid, [(PNG + b"sheet", "sheet.png")])["images"]["candidates"][-1]
+    store.select_image("P", pid, front)
+    store.set_views("P", pid, [{"view": "front", "src": front, "rect": None},
+                               {"view": "back", "src": sheet, "rect": [32, 0, 32, 32]}])
+    (folder / "mesh" / "views").mkdir()
+    for name in ("0_front.png", "1_back.png"):
+        (folder / "mesh" / "views" / name).write_bytes(PNG)
+    store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "geometry": "pixal3d", "textured": True,
+                                               "source": mesh_source(store.get_prop("P", pid)["images"]),
+                                               "stats": {"seconds": 200.0, "seed": 77, "views": 2, "mode": "multi"}})
+    return store, pid, folder
+
+
+def test_a_model_refined_once_more_is_read_by_the_picture_of_its_back_then_by_its_front_again(tmp_path: Path) -> None:
+    """Hi3D reads one picture, the model's front. A model that was refined by its front is refined by its back the next
+    time, where the prop has a picture of it: the request names that picture - the part of it that shows the back, as
+    Images has the view - and says it is the back's (shape_back: the 3D generator turns the model to face it). Then
+    the front again. mesh.refined.sides notes each pass's; the texture's views are the prop's own either way."""
+    store, pid, folder = views_prop(tmp_path)
+    adapter = Pixal3DAdapter()
+    sheet = next(v["src"] for v in store.get_prop("P", pid)["images"]["views"] if v["view"] == "back")
+    shape = lambda: {key: value for key, value in adapter._request(      # noqa: E731
+        store.get_prop("P", pid), {"refine": True}, folder).body.items() if key.startswith("shape_")}
+    assert pixal3d.back_picture(store.get_prop("P", pid), folder) == (folder / sheet, [32, 0, 32, 32])
+    assert shape() == {}, "the first refinement: by the prop's own front"
+    assert refined_once(store, pid, folder)["mesh"]["refined"]["sides"] == ["front"]
+    by_back = {"shape_picture": str((folder / sheet).resolve()), "shape_rect": [32, 0, 32, 32], "shape_back": True}
+    assert shape() == by_back
+    body = adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body
+    assert [view["azimuth"] for view in body["views"]] == [0, 180], "the texture is painted by the prop's views, as ever"
+    asked = launcher().BatchItem.model_validate({"id": pid, **body})       # what the 3D generator's route parses
+    assert launcher().validate(asked) is None
+    assert launcher().refining(asked) == {"refine_passes": (1536,), "refine_from_back": True}
+    refined = refined_once(store, pid, folder)["mesh"]["refined"]
+    assert (refined["passes"], refined["sides"]) == ([1536, 1536], ["front", "back"])
+    assert shape() == {}, "the third: its front again"
+    assert refined_once(store, pid, folder)["mesh"]["refined"]["sides"] == ["front", "back", "front"]
+    # a Back picture the artist gave is read in the place of the prop's own, all of it
+    store.give_omnitexture_example("P", pid, "back", PNG + b"given")
+    given = folder / store.get_prop("P", pid)["omnitexture"]["settings"]["examples"]["back"]
+    assert shape() == {"shape_picture": str(given.resolve()), "shape_rect": None, "shape_back": True}
+    # ... and a Front one given is not named at the back's turn (nor the back's at the front's)
+    store.give_omnitexture_example("P", pid, "front", PNG + b"front")
+    assert shape()["shape_picture"] == str(given.resolve())
+    assert refined_once(store, pid, folder)["mesh"]["refined"]["sides"][-1] == "back"
+    front = folder / store.get_prop("P", pid)["omnitexture"]["settings"]["examples"]["front"]
+    assert shape() == {"shape_picture": str(front.resolve())}
+    # back to the original: the turns begin anew
+    store.unrefine("P", pid, MODEL)
+    assert shape() == {"shape_picture": str(front.resolve())} and "refined" not in store.get_prop("P", pid)["mesh"]
+
+
+def test_without_a_picture_of_its_back_a_model_is_refined_by_its_front_every_time(tmp_path: Path) -> None:
+    """One picture, no Back given: every refinement reads the front. A Back picture given later is read at the next
+    refinement; a model refined before the sides were noted counts as refined by its front."""
+    store, pid, folder = a_prop(tmp_path)
+    adapter = Pixal3DAdapter()
+    back = lambda: adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body.get("shape_back")  # noqa: E731
+    assert pixal3d.back_picture(store.get_prop("P", pid), folder) is None
+    refined_once(store, pid, folder)
+    assert back() is None
+    assert refined_once(store, pid, folder)["mesh"]["refined"]["sides"] == ["front", "front"]
+    store.give_omnitexture_example("P", pid, "back", PNG + b"given")
+    assert back() is True
+    # a record of before the sides were noted
+    old = store.get_prop("P", pid)["mesh"]["refined"]
+    store.apply_stage_patch("P", pid, "mesh", {"refined": {"passes": old["passes"], "before": old["before"]}})
+    assert "sides" not in store.get_prop("P", pid)["mesh"]["refined"] and back() is True
+    assert refined_once(store, pid, folder)["mesh"]["refined"]["sides"] == ["front", "front", "back"]
+    # the artist's own model: its Front picture is needed still, and a Back one given is read at its turn
+    own, opid, ofolder = own_prop(tmp_path / "own")
+    own.give_omnitexture_example("P", opid, "back", PNG + b"its back")
+    first = adapter._request(own.get_prop("P", opid), {"refine": True}, ofolder).body
+    assert "shape_back" not in first and Path(first["shape_picture"]).read_bytes() == PNG
+    refined_once(own, opid, ofolder, textured=False)
+    second = adapter._request(own.get_prop("P", opid), {"refine": True}, ofolder).body
+    assert second["shape_back"] is True and Path(second["shape_picture"]).read_bytes() == PNG + b"its back"
+    assert second["refine_imported"] is True
+
+
+def test_api_the_front_and_back_pictures_stay_while_a_3d_job_of_the_prop_waits_or_runs(
+        hub: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     app, client, pid = hub
     url = f"/api/projects/Demo/props/{pid}/omnitexture/examples"
     monkeypatch.setattr(app.state.hub.jobs, "active_props", lambda project, stage: {pid} if stage == "mesh" else set())
-    assert client.put(f"{url}/front", content=PNG).status_code == 409
-    assert client.delete(f"{url}/front").status_code == 409
-    assert client.put(f"{url}/back", content=PNG).status_code == 200, "Omni-Texture's other sides: no 3D job reads them"
+    for side in ("front", "back"):      # (a refinement reads its shape by one of them)
+        assert client.put(f"{url}/{side}", content=PNG).status_code == 409, side
+        assert client.delete(f"{url}/{side}").status_code == 409, side
+    assert client.put(f"{url}/left", content=PNG).status_code == 200, "Omni-Texture's other sides: no 3D job reads them"
     monkeypatch.setattr(app.state.hub.jobs, "active_props", lambda project, stage: set())
     assert client.put(f"{url}/front", content=PNG).status_code == 200
+    assert client.put(f"{url}/back", content=PNG).status_code == 200
 
 
 def test_a_model_of_an_older_picture_is_not_refined(tmp_path: Path) -> None:
@@ -487,6 +574,55 @@ def test_the_launcher_and_the_hub_agree_on_a_refining_request() -> None:
     assert server.outside_projects(request.model_copy(update={"refine_from": "C:/elsewhere/mesh.glb"}), root) is True
 
 
+def test_the_launcher_cuts_the_backs_picture_out_and_has_the_engine_turn_the_model_to_face_it(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """shape_cutout: the picture the request names, or the part of it (as a view's), cut out like any picture - a
+    failure names the side. Only a request whose picture shows the back tells the engine so (refine_from_back, a field
+    of the engine's own request), and it is another request than the same one read from the front."""
+    server = launcher()
+    opened: list[tuple[Any, ...]] = []
+
+    class PropFailed(Exception):
+        def __init__(self, detail: str, kind: str) -> None:
+            super().__init__(detail)
+            self.kind = kind
+
+    def cut(px: Any, picture: Any, cutter: Any = None, keep: list[Any] | None = None) -> str:
+        if picture == "EMPTY":
+            raise server.pixal3d_mv.ViewProblem("no prop was found in it.")
+        assert keep is not None
+        keep.append(f"SQUARE OF {picture}")
+        return "RGB"
+
+    monkeypatch.setattr(server, "staged_module", lambda: types.SimpleNamespace(PropFailed=PropFailed))
+    monkeypatch.setattr(server, "preprocess", cut)
+    monkeypatch.setattr(server.pixal3d_mv, "open_crop",
+                        lambda path, rect, azimuth=0: opened.append((path, rect, azimuth)) or Path(path).stem.upper())
+    hooks = server.BatchHooks.__new__(server.BatchHooks)
+    hooks.px = None
+    asked = lambda picture, **more: types.SimpleNamespace(      # noqa: E731
+        id="p_1", payload=types.SimpleNamespace(shape_picture=picture, **more))
+    assert hooks.shape_cutout(asked("sheet.png", shape_rect=[32, 0, 32, 32], shape_back=True), None) == "SQUARE OF SHEET"
+    assert hooks.shape_cutout(asked("front.png"), None) == "SQUARE OF FRONT", "a request that names the picture alone"
+    assert opened == [("sheet.png", [32, 0, 32, 32], 180), ("front.png", None, 0)]
+    for back, side in ((True, "Back"), (False, "Front")):
+        with pytest.raises(PropFailed, match=f"^The {side} picture: no prop") as said:
+            hooks.shape_cutout(asked("empty.png", shape_back=back), None)
+        assert said.value.kind == "input"
+    # what the engine is told, and takes
+    spec = importlib.util.spec_from_file_location("staged_types_for_refine", paths.PIXAL3D_DIR / "pixal3d/staged/types.py")
+    if spec is None or spec.loader is None or not Path(str(spec.origin)).is_file():
+        pytest.skip("needs the 3D generator's code (code/pixal3d)")
+    engine = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = engine         # (dataclasses looks the module up by its name)
+    spec.loader.exec_module(engine)
+    request = lambda **shape: types.SimpleNamespace(refine_from="m.glb", refine_passes=[1536], **shape)     # noqa: E731
+    told = [server.refining(request(shape_back=back)) for back in (True, False)]
+    assert told == [{"refine_passes": (1536,), "refine_from_back": True}, {"refine_passes": (1536,)}]
+    made = [engine.PropRequest(id="p_1", seed=1, resolution=1536, multi=False, sampler_params={}, **said) for said in told]
+    assert [prop.refine_from_back for prop in made] == [True, False]
+
+
 def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_in_its_place(tmp_path: Path) -> None:
     """refine_imported: only with a model to refine and no views; nothing is opened ahead for it (its picture is
     drawn); the camera is the rig's; the GLB's turn ends with the way out of the cube back to the model's own place."""
@@ -508,9 +644,14 @@ def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_
     front.write_bytes(PNG)
     with_front = asked.model_copy(update={"shape_picture": str(front)})
     assert server.validate(with_front) is None
-    assert "front picture" in server.validate(asked.model_copy(update={"shape_picture": str(tmp_path / "gone.png")}))
-    assert "front picture" in server.validate(with_front.model_copy(update={"refine_from": None, "refine_passes": [],
-                                                                            "refine_imported": False}))
+    for wrong in ({"shape_picture": str(tmp_path / "gone.png")},
+                  {"refine_from": None, "refine_passes": [], "refine_imported": False}):
+        assert "picture a refined shape is read by" in server.validate(with_front.model_copy(update=wrong)), wrong
+    # ... from its back, or by a part of it: only with the picture named
+    of_back = with_front.model_copy(update={"shape_back": True, "shape_rect": [32, 0, 32, 32]})
+    assert server.validate(of_back) is None
+    for wrong in ({"shape_back": True}, {"shape_rect": [0, 0, 32, 32]}):
+        assert "only with that picture named" in server.validate(asked.model_copy(update=wrong)), wrong
     assert server.outside_projects(with_front.model_copy(update={"image_path": str(root / "a.glb"),
         "out_path": str(root / "a.glb"), "refine_from": str(root / "a.glb"), "shape_picture": "C:/elsewhere/f.png"}), root)
     hooks = server.BatchHooks.__new__(server.BatchHooks)
@@ -530,6 +671,10 @@ def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_
     samplers = {"ss": {}, "shape": {}, "tex": {}}
     assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(plain, 1, False, samplers, 1)
     assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(with_front, 1, False, samplers, 1)
+    # ... and a shape read from its back from one read from its front, by one part of the picture from another
+    read = [with_front, with_front.model_copy(update={"shape_back": True}), of_back,
+            of_back.model_copy(update={"shape_rect": [0, 0, 32, 32]})]
+    assert len({server.fingerprint(request, 1, False, samplers, 1) for request in read}) == len(read)
     assert server.outside_projects(asked.model_copy(update={"image_path": "C:/elsewhere/own.glb"}), root) is True
     # fitted into the cube, and from there back to its own place and size
     np = pytest.importorskip("numpy")

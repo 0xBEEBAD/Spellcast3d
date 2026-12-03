@@ -835,7 +835,7 @@ class FakeHooks:
             images.append(image if req.multi else image.convert("RGB"))
             if view == 0:
                 cutout = image
-        mesh = given_mesh(req) if getattr(req, "refine_passes", 0) else None
+        mesh = (spec.get("mesh") or given_mesh(req)) if getattr(req, "refine_passes", 0) else None
         if getattr(req, "geometry", "pixal3d") == "hi3d" and not req.multi:
             return Prepared(images, {}, cutout=cutout, mesh=mesh)
         return Prepared(images, {"azimuths": [0, 90, 180, 270][:spec["views"]]} if req.multi else {}, cutout=cutout,
@@ -3563,6 +3563,38 @@ def a_refining_request_runs_hi3ds_last_passes_on_the_mesh_it_was_given() -> None
         mesh, _ = world.finished[name]
         assert float(mesh.vertices.abs().max()) <= 0.5 and (mesh.attrs is not None) == textured
         expect_alone(world, "A")
+
+
+@test
+def a_shape_refined_by_a_picture_of_its_back_goes_through_hi3d_turned_half_round_and_comes_back() -> None:
+    """PropRequest.refine_from_back: Hi3D's passes get the given mesh turned half round about Y - the picture is of
+    its front then -, and the mesh they make is turned back. So it is, point for point, the half turn of what the same
+    passes make of that mesh handed over turned already, and it lies where the given mesh does (one standing to one
+    side of the cube's middle: turned and never turned back, it would stand on the other)."""
+    import numpy as np
+    import torch
+
+    turn = np.array([-1.0, 1.0, -1.0], dtype=np.float32)
+    points = np.random.default_rng(5).uniform((0.1, -0.4, 0.05), (0.4, 0.4, 0.3), size=(36, 3)).astype(np.float32)
+    faces = np.arange(36, dtype=np.int32).reshape(-1, 3)
+    made, voxels = {}, {}
+    for name, given, back in (("back", points, True), ("handed over turned", points * turn, False),
+                              ("front", points, False)):
+        world = World()
+        voxels[name] = []
+        world.taps["hi3d_sample"] = [lambda tokens, name=name, **_: voxels[name].append(tokens)]
+        payload = {**REQUESTS["H"]["payload"], "mesh": (given, faces)}
+        world.run([request("H", refine_passes=(1536,), refine_from_back=back, payload=payload)], hi3d=True)
+        assert world.states() == {"H": "done"}, world.results
+        made[name] = world.finished["H"][0].vertices
+    assert voxels["back"] == voxels["handed over turned"], "Hi3D saw the same shape either way"
+    assert torch.allclose(made["back"], made["handed over turned"] * torch.from_numpy(turn), atol=1e-6)
+    middle = {name: mesh.mean(0) for name, mesh in made.items()}
+    given_middle = torch.from_numpy(points.mean(0))
+    for name in ("back", "front"):
+        assert float((middle[name] - given_middle).abs().max()) < 0.05, (name, middle[name], given_middle)
+    assert float(middle["handed over turned"][0]) < -0.1 and float(middle["handed over turned"][2]) < -0.05
+    assert not torch.equal(made["back"], made["front"]), "read from its back, it is another refinement"
 
 
 @test

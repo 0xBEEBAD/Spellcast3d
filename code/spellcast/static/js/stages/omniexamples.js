@@ -3,9 +3,9 @@
 // is shown of that side: the prop's own picture (one its 3D model was made from), or one the artist gave here in
 // its place - for a model of their own, which has no pictures, or because another says more. A picture given here
 // leaves the prop's pictures, its 3D model and what was made from them as they are. 3D-Refine's panel shows the Front
-// slot alone (its own words): the same picture, which Hi3D reads a refined shape by (projects.front_given). The hub
-// says what the slots show (GET .../omnitexture/examples: adapters/omnitexture.py examples_shown) and keeps what is
-// given (PUT / DELETE .../omnitexture/examples/<side>).
+// and Back slots (its own words): the same pictures, which Hi3D reads a refined shape by in turn (rules.js refineSide),
+// the one whose turn is next marked. The hub says what the slots show (GET .../omnitexture/examples:
+// adapters/omnitexture.py examples_shown) and keeps what is given (PUT / DELETE .../omnitexture/examples/<side>).
 
 import { api, propApi, putBytes } from '../api.js';
 import { replaceProp } from '../actions.js';
@@ -15,16 +15,16 @@ import { getProp, jobFor, projectId } from '../store.js';
 import { attempt, toast } from '../ui.js';
 import { boxFile } from './common.js';
 import { SLOTS, choosePicture, facingIcon, notAnImage, pastePicture } from './importpanel.js';
-import { viewsSignature } from './rules.js';
+import { REFINE_SIDES, viewsSignature } from './rules.js';
 
 const TITLE = 'Will use these for inspiration when omni-texturing:';
 const HINT = 'At least the front is needed: click or drag-drop an image. Front will be shown in full res, if you give only 3 images';
 const NEEDS_FRONT = 'Add the Front picture: Omni-Texture needs that one at least to go by.';
 const PAINTING = 'This prop is being painted: its pictures can be changed once that is done.';
-const MAKING = 'This prop’s 3D model is being made or refined, by its Front picture: that one can be changed once that is done.';
+const MAKING = 'This prop’s 3D model is being made or refined, by its Front or Back picture: those can be changed once that is done.';
 const SAVING = 'Wait a moment: the last picture is still being added.';
-/** Who goes by a picture given for `side`: the Front one is also the picture 3D-Refine has Hi3D read a shape by. */
-const usedBy = (side) => (side === 'front' ? 'Omni-Texture and 3D-Refine' : 'Omni-Texture');
+/** Who goes by a picture given for `side`: 3D-Refine too has Hi3D read a shape by the Front and Back ones. */
+const usedBy = (side) => (REFINE_SIDES.includes(side) ? 'Omni-Texture and 3D-Refine' : 'Omni-Texture');
 
 /** What the hub is asked anew for: the prop's own pictures, its 3D model and what was given here, as one text. */
 const examplesKey = (p) => JSON.stringify([p.images?.chosen, viewsSignature(p.images?.views), p.mesh?.glb,
@@ -33,11 +33,14 @@ const examplesKey = (p) => JSON.stringify([p.images?.chosen, viewsSignature(p.im
 /**
  * The box for the prop `propId`. Nothing of a side changes while the hub would refuse it (held), nor while busy()
  * (what the stage alone knows of: a job it is about to start). sides: the slots shown (all four at first); title,
- * hint, note: the box's words (Omni-Texture's at first; the note shows while there is no Front picture). Returns
- * {el, update(p): follows the prop, destroy()}.
+ * hint, note: the box's words (Omni-Texture's at first; the note shows while there is no Front picture). next(p):
+ * the side whose slot is marked as the one read next, with nextHint as the mark's tooltip (none at first); onShown():
+ * the hub said anew what the slots show. Returns {el, shows(side): that slot holds a picture, update(p): follows the
+ * prop, destroy()}.
  */
 export function createExamplesBox(propId, {
   busy = () => false, sides = SLOTS.map((slot) => slot.view), title = TITLE, hint = HINT, note: needsFront = NEEDS_FRONT,
+  next = () => null, nextHint = '', onShown = () => {},
 } = {}) {
   const project = projectId();
   const url = `${propApi(project, propId)}/omnitexture/examples`;
@@ -50,8 +53,9 @@ export function createExamplesBox(propId, {
 
   const slots = h('div', { class: 'ot-slots' });
   const note = h('p', { class: 'ip-note warn', hidden: true }, icon('alert'), needsFront);
-  const el = h('div', { class: `ot-given${sides.length === 1 ? ' one' : ''}` },
+  const el = h('div', { class: `ot-given${sides.length === 2 ? ' two' : ''}` },
     h('div', { class: 'ot-given-title' }, title), h('div', { class: 'hint' }, hint), slots, note);
+  const shows = (side) => shown.some((e) => e.side === side);
 
   /** The hub's answer to a reading or a change: the slots follow, and the prop when the change made it anew. */
   function took(said) {
@@ -62,6 +66,7 @@ export function createExamplesBox(propId, {
       replaceProp(said.prop);
     }
     draw();
+    onShown();
   }
 
   async function read() {
@@ -77,10 +82,11 @@ export function createExamplesBox(propId, {
 
   /**
    * Why the picture of `side` cannot change now ('' when it can), as the hub refuses it (server.py check_steps_stay,
-   * check_front_stays): the prop is being painted, or - the Front one - a 3D job of the prop reads a shape by it.
+   * check_shape_pictures_stay): the prop is being painted, or - the Front and Back ones - a 3D job of the prop reads
+   * a shape by one of them.
    */
   const held = (side) => (jobFor('omnitexture', propId) || busy() ? PAINTING
-    : side === 'front' && jobFor('mesh', propId) ? MAKING : '');
+    : REFINE_SIDES.includes(side) && jobFor('mesh', propId) ? MAKING : '');
 
   /** One change of the picture given for `side`: the slots wait for it, a failure shows as a toast. */
   async function change(side, fn) {
@@ -100,7 +106,7 @@ export function createExamplesBox(propId, {
   const give = (side, file) => change(side, () => putBytes(`${url}/${side}`, file));
   const take = (side) => change(side, () => api('DELETE', `${url}/${side}`));
 
-  function card(p, slot, off) {
+  function card(p, slot, off, marked) {
     const have = shown.find((e) => e.side === slot.view);
     const use = (file) => give(slot.view, file);
     const zone = h('button', {
@@ -113,12 +119,13 @@ export function createExamplesBox(propId, {
       ? h('span', { class: 'ip-thumb' }, h('img', { src: boxFile(p, have.path, have.path.split('/')[0]), alt: '', draggable: 'false' }))
       : slot.view === 'left' || slot.view === 'right' ? facingIcon(slot.view) : icon('upload'));
     const out = `Take your ${slot.label} picture out (the prop’s own comes back, when it has one)`;
-    const el = h('div', { class: `ot-slot${have ? ' filled' : ''}`, 'data-view': slot.view },
+    const el = h('div', { class: `ot-slot${have ? ' filled' : ''}${marked ? ' next' : ''}`, 'data-view': slot.view },
       zone,
       have?.given ? h('span', { class: 'ot-slot-tag', title: `You gave this picture, for ${usedBy(slot.view)} alone` }, 'yours') : null,
       have?.given ? h('button', { type: 'button', class: 'ip-x', title: out, 'aria-label': out, disabled: off, onclick: () => take(slot.view) },
         icon('x')) : null,
-      h('span', { class: 'ot-slot-name', title: slot.hint }, slot.label),
+      h('span', { class: 'ot-slot-name', title: slot.hint }, slot.label,
+        marked ? h('span', { class: 'ot-slot-next', title: nextHint }, 'next') : null),
       h('button', {
         type: 'button', class: 'btn ghost small ip-paste', disabled: off, onclick: () => pastePicture(use),
         title: `Use the picture you copied as the ${slot.label} one`,
@@ -132,15 +139,17 @@ export function createExamplesBox(propId, {
     if (dead || !p) return;
     const mine = SLOTS.filter((slot) => sides.includes(slot.view));
     const off = mine.map((slot) => working || !!held(slot.view));
-    const key = JSON.stringify([off, shown]);
+    const marked = next(p);
+    const key = JSON.stringify([off, shown, marked]);
     if (key === drawn) return;
     drawn = key;
-    slots.replaceChildren(...mine.map((slot, i) => card(p, slot, off[i])));
-    note.hidden = shown.some((e) => e.side === 'front');
+    slots.replaceChildren(...mine.map((slot, i) => card(p, slot, off[i], slot.view === marked)));
+    note.hidden = shows('front');
   }
 
   return {
     el,
+    shows,
     update(p) {
       const key = examplesKey(p);
       if (key !== asked) {

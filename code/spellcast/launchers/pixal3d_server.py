@@ -208,9 +208,13 @@ class GenerateRequest(BaseModel):
     refine_imported: bool = False
     # ... and drawn from the four sides for its texture (drawn_all_round), where the artist chose that
     refine_all_round: bool = False
-    # A model refined: the front picture the artist gave, which Hi3D reads the shape by (cut out like any picture) in
-    # the place of the prop's own; the texture is still painted by the picture that lies over the model
+    # A model refined: the picture Hi3D reads the shape by (cut out like any picture) in the place of the prop's own
+    # front - one the artist gave, or the part shape_rect of one ([x, y, w, h], as a view's). shape_back: it shows the
+    # model's back, and Hi3D refines the model turned half round to face it (the engine's refine_from_back). The
+    # texture is still painted by the picture that lies over the model
     shape_picture: str | None = None
+    shape_rect: list[int] | None = None
+    shape_back: bool = False
 
 
 class BatchItem(GenerateRequest):
@@ -1279,8 +1283,10 @@ def validate(req: GenerateRequest, projects_root: Path | None = None, work_dir: 
     if req.refine_all_round and not req.refine_imported:
         return "Only the artist's own model is drawn from the four sides."
     if req.shape_picture is not None and (req.refine_from is None or not Path(req.shape_picture).is_file()):
-        return (f"The front picture a refined shape is read by was not found: {req.shape_picture}. Give it again in "
+        return (f"The picture a refined shape is read by was not found: {req.shape_picture}. Give it again in "
                 f"3D-Refine and retry.")
+    if req.shape_picture is None and (req.shape_back or req.shape_rect is not None):
+        return "A refined shape is read from its back, or by a part of a picture, only with that picture named."
     if req.decimation_target < 1000:
         return f"Detail must be at least 1000 faces (got {req.decimation_target})."
     if not 256 <= req.texture_size <= 8192:
@@ -1780,8 +1786,8 @@ class BatchHooks:
 
     def prepare(self, req: Any, matte: Callable[[Any], Any]) -> Any:
         """The prop's picture(s) as the models take them (pictures), and for a model that is refined its mesh - for
-        the artist's own model both from its file (own_picture) - and, where the artist gave one, the front picture
-        Hi3D reads its shape by (shape_cutout)."""
+        the artist's own model both from its file (own_picture) - and, where the request names one, the picture Hi3D
+        reads its shape by (shape_cutout)."""
         if getattr(req.payload, "refine_imported", False):
             return self.own_picture(req, matte)
         prepared = self.pictures(req, matte)
@@ -1797,8 +1803,8 @@ class BatchHooks:
     def own_picture(self, req: Any, matte: Callable[[Any], Any]) -> Any:
         """The artist's own model fitted into the cube, and its pictures drawn (own_model): the texture's, lit softly -
         from the front, RGB on black as a cut-out picture, or for a multi-view prop (drawn_all_round) from the four
-        sides as framed RGBA views, the front first - and, where no front picture was given (shape_cutout), the RGBA
-        Hi3D reads the shape from and frames the prop by."""
+        sides as framed RGBA views, the front first - and, where the request names no picture to read the shape by
+        (shape_cutout), the RGBA Hi3D reads the shape from and frames the prop by."""
         self.ahead.take(req.id)                 # (nothing to open for it: the next props' pictures start opening)
         self.still_there(req)
         types = staged_module()
@@ -1823,13 +1829,21 @@ class BatchHooks:
         return types.Prepared(images=[drawn[0][0]], meta={}, cutout=cutout, mesh=mesh)
 
     def shape_cutout(self, req: Any, matte: Callable[[Any], Any]) -> Any:
-        """The front picture the artist gave (payload.shape_picture) cut out as any prop's picture is (preprocess):
-        the RGBA square Hi3D reads the refined shape by. A picture with no prop in it fails the prop (kind "input")."""
+        """The picture Hi3D reads the refined shape by (payload.shape_picture, or its part shape_rect) cut out as any
+        prop's picture is (preprocess): an RGBA square - of the model's back where the request says so (shape_back:
+        the engine turns the model to face it). A picture with no prop in it fails the prop (kind "input")."""
+        payload = req.payload
+        back = bool(getattr(payload, "shape_back", False))
+        azimuth = 180 if back else 0        # (the side's name, for what the artist is told)
         keep: list[Any] = []
         try:
-            preprocess(self.px, pixal3d_mv.open_crop(req.payload.shape_picture, None), matte_shim(matte), keep=keep)
+            crop = pixal3d_mv.open_crop(payload.shape_picture, getattr(payload, "shape_rect", None), azimuth)
+            preprocess(self.px, crop, matte_shim(matte), keep=keep)
         except pixal3d_mv.ViewProblem as exc:
-            raise staged_module().PropFailed(f"The Front picture: {exc}", "input") from None
+            raise staged_module().PropFailed(f"The {pixal3d_mv.label(azimuth)} picture: {exc}", "input") from None
+        if back:
+            print(f"[spellcast] {req.id}: Hi3D reads the shape by a picture of its back, the model turned half round "
+                  "to face it.", flush=True)
         return keep[0]
 
     def camera(self, req: Any, image: Any, moge: Any) -> dict[str, float]:
@@ -2232,37 +2246,39 @@ def fingerprint(payload: BatchItem, seed: int, multi: bool, samplers: dict[str, 
     """pixal3d_batch.request_hash of a prop's request: the seed used, the quality, whether it is made from
     several views, the sampler settings, the token limit, and each picture it is made from - its size and
     change time on disk, its rectangle and its direction. Detail and texture size are not part of it: they
-    only shape the mesh clean-up, which a resumed prop goes through again."""
-    views = pixal3d_mv.ordered(payload.views or [])
-    sources = [(v.image_path, v.rect, v.azimuth) for v in views] or [(payload.image_path, None, 0)]
-    pictures = []
-    for path, rect, azimuth in sources:
+    only shape the mesh clean-up, which a resumed prop goes through again. A request that refines a model: that
+    model's file too, its passes, and the picture its shape is read by where the request names one (from which side)."""
+    def on_disk(path: str) -> dict[str, int | None]:
         try:
             stat = os.stat(path)
-            size, changed = stat.st_size, stat.st_mtime_ns
         except OSError:
-            size = changed = None
-        pictures.append({"size": size, "changed": changed, "rect": rect, "azimuth": azimuth})
+            return {"size": None, "changed": None}
+        return {"size": stat.st_size, "changed": stat.st_mtime_ns}
+
+    views = pixal3d_mv.ordered(payload.views or [])
+    sources = [(v.image_path, v.rect, v.azimuth) for v in views] or [(payload.image_path, None, 0)]
+    pictures = [{**on_disk(path), "rect": rect, "azimuth": azimuth} for path, rect, azimuth in sources]
     geometry = {"geometry": payload.geometry} if payload.geometry != "pixal3d" else {}
     refined = {}
-    if getattr(payload, "refine_from", None):       # the model refined is part of what the result is made from
-        own = {"imported": True} if getattr(payload, "refine_imported", False) else {}
-        if getattr(payload, "shape_picture", None):     # (its file's name holds what is in it: projects.py)
-            own["shape_picture"] = Path(payload.shape_picture).name
-        try:
-            stat = os.stat(payload.refine_from)
-            refined = {"refine": {"size": stat.st_size, "changed": stat.st_mtime_ns, **refining(payload), **own}}
-        except OSError:
-            refined = {"refine": {"size": None, "changed": None, **refining(payload), **own}}
+    if getattr(payload, "refine_from", None):
+        own: dict[str, Any] = {"imported": True} if getattr(payload, "refine_imported", False) else {}
+        if getattr(payload, "shape_picture", None):
+            own["shape"] = {**on_disk(payload.shape_picture), "name": Path(payload.shape_picture).name,
+                            "rect": getattr(payload, "shape_rect", None)}
+        refined = {"refine": {**on_disk(payload.refine_from), **refining(payload), **own}}
     return pixal3d_batch.request_hash(seed=seed, resolution=payload.resolution, multi=multi, sampler_params=samplers,
                                       max_num_tokens=max_num_tokens, pictures=pictures, **geometry,
                                       **(without_texture(payload) or {}), **refined)
 
 
-def refining(payload: Any) -> dict[str, int]:
-    """{"refine_passes": the grids} for a request that refines a model that exists (the engine's
-    PropRequest.refine_passes), else {}."""
-    return {"refine_passes": tuple(payload.refine_passes)} if getattr(payload, "refine_from", None) else {}
+def refining(payload: Any) -> dict[str, Any]:
+    """What the engine is told of a request that refines a model that exists, else {}: {"refine_passes": the grids}
+    (PropRequest.refine_passes), and "refine_from_back" where the shape's picture shows its back (shape_back) - only
+    then, so an engine that cannot turn the model refuses the request rather than read its back as its front."""
+    if not getattr(payload, "refine_from", None):
+        return {}
+    back = {"refine_from_back": True} if getattr(payload, "shape_back", False) else {}
+    return {"refine_passes": tuple(payload.refine_passes), **back}
 
 
 def mesh_to_refine(path: str) -> tuple[Any, Any]:

@@ -126,8 +126,14 @@
 .ot-given-title { font-size: 14px; font-weight: 650; color: var(--text); }
 .ot-given > .hint { margin: -4px 0 0; }
 .ot-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-/* One slot alone (3D-Refine's Front): twice a slot's width, at the left. */
-.ot-given.one > .ot-slots { grid-template-columns: minmax(0, 50%); }
+/* Two slots (3D-Refine's Front and Back): each twice a slot's width. The one whose picture the next refinement reads
+   has the accent's outline, and "next" beside its name. */
+.ot-given.two > .ot-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ot-slot.next > .ot-slot-zone { border-color: var(--accent); }
+.ot-slot-next {
+  display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; cursor: help; vertical-align: 1px;
+  background: var(--accent-soft); color: var(--accent-2); font-size: 10px; font-weight: 700; line-height: 15px;
+}
 .ot-slot { position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ot-slot-zone {
   aspect-ratio: 1; display: grid; place-items: center; padding: 0; overflow: hidden; cursor: pointer;
