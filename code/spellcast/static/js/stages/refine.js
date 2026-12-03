@@ -5,7 +5,7 @@
 // picture Omni-Texture's Front slot holds too) shows the picture Hi3D reads the shape by: the prop's own, or one the
 // artist gives in its place. The artist's own imported model has no picture: it is refined only once one is given,
 // and its texture is painted from a drawing of it that the 3D generator makes.
-// Nothing is refined by arriving here: on each prop's tile in the props column the artist picks "None | 1024 | 1536"
+// Nothing is refined by arriving here: on each prop's tile in the props column the artist picks "Skip | 1024 | 1536"
 // (tileChoice: whether it is chosen, mesh.settings.refine_chosen, and the grid of its pass, refine_passes - 1024 only
 // where its model may take it, rules.js refineChoices), and "3D-Refine more" in the viewport's lower-left corner refines
 // the chosen props' models as they are now - a refined one once more - with "Textures: OFF" to its right, their shapes
@@ -36,9 +36,9 @@ import { createSculptBar } from './sculptbar.js';
 const passesWords = (passes) => (Array.isArray(passes) ? passes.join(' → ') : '');
 const GO = '3D-Refine more';
 // The choice on a prop's tile: left out, or refined at one of the grids its model may take.
-const NONE = 'none';
+const SKIP = 'skip';
 const CHOICE_DO = {
-  none: 'Left out: “3D-Refine more” does not refine it.',
+  skip: 'Left out: “3D-Refine more” does not refine it.',
   1024: 'Refined at the 1024 grid by “3D-Refine more”: the quicker.',
   1536: 'Refined at the 1536 grid by “3D-Refine more”: finer, two to four times as long as at 1024.',
 };
@@ -358,14 +358,14 @@ export default {
   status,
 
   /**
-   * "None | 1024 | 1536" on the tile of every prop with a 3D model: left out, or chosen and refined at that grid - 1024
+   * "Skip | 1024 | 1536" on the tile of every prop with a 3D model: left out, or chosen and refined at that grid - 1024
    * only where its model may take it (rules.js refineChoices: one made at 1536 shows none).
    */
   tileChoice: (prop) => (!prop.draft && !unsupported() && !!prop.mesh?.glb && !tileable(prop) ? {
-    options: [NONE, ...refineChoices(prop).map(([grid]) => String(grid))].map((value) => ({
-      value, label: value === NONE ? 'None' : value, title: CHOICE_DO[value],
+    options: [SKIP, ...refineChoices(prop).map(([grid]) => String(grid))].map((value) => ({
+      value, label: value === SKIP ? 'Skip' : value, title: CHOICE_DO[value],
     })),
-    value: refineChosen(prop) ? String(refinePasses(prop)[0]) : NONE,
+    value: refineChosen(prop) ? String(refinePasses(prop)[0]) : SKIP,
     title: CHOICE_TITLE,
   } : null),
 
@@ -373,9 +373,9 @@ export default {
   chooseTile(id, value) {
     const prop = getProp(id);
     if (!prop?.mesh?.glb || prop.draft) return;
-    queueSettings(id, 'mesh', value === NONE ? { refine_chosen: false } : { refine_chosen: true, refine_passes: [Number(value)] });
+    queueSettings(id, 'mesh', value === SKIP ? { refine_chosen: false } : { refine_chosen: true, refine_passes: [Number(value)] });
     render();
-    if (value !== NONE) ring(view?.go?.button);     // what the pick is for: the button that refines the chosen props
+    if (value !== SKIP) ring(view?.go?.button);     // what the pick is for: the button that refines the chosen props
   },
 
   /** The prop the workbench shows. */

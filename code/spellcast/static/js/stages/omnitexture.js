@@ -1,7 +1,7 @@
 // Stage 3, Omni-Texture (optional): for the props the artist chooses, the 3D model's colour texture is painted anew -
 // Qwen-Image 2.1 paints the model seen from a few sides (the hub's omnitexture.VIEW_COUNT), together in one picture
 // where they fit (a sheet: omnitexture.sheets), and each view is projected back onto it - into a copy of the model
-// (omnitexture.glb). The box beside a prop's tile chooses it or leaves it out again (tileCheck / checkTile, saved as
+// (omnitexture.glb). "Skip | Include" on a prop's tile leaves it out or chooses it (tileChoice / chooseTile, saved as
 // omnitexture.settings.chosen); a click on the tile only opens the prop. "Omni-Texture the chosen", in the viewport's
 // lower-left corner, starts one job for the chosen props that lack a fresh one. The viewport shows the result, or
 // the 3D model (the switch at its top right); on the right, the pictures that went onto the model: with the pointer
@@ -45,9 +45,12 @@ import { fasterSwitch } from './faster.js';
 import { createMaskBar, renameModels, tookOff } from './maskbar.js';
 import { createExamplesBox } from './omniexamples.js';
 
-const INTRO = 'Tick the box beside each prop on the left that needs Omni-Texture. Click a prop to look at it: you can '
+const INTRO = 'Pick “Include” on each prop on the left that needs Omni-Texture. Click a prop to look at it: you can '
   + 'also paint on it, or mask a part and have only that painted again, without choosing it.';
-const TICK = 'Tick the box beside its tile on the left to choose it for Omni-Texture.';
+const TICK = 'Pick “Include” on its tile on the left to choose it for Omni-Texture.';
+// The choice on a prop's tile (tileChoice).
+const SKIP = 'skip';
+const INCLUDE = 'include';
 const WHOLE = 'Take the whole Omni-Texture off this model';
 // The eye in the middle of a picture of the list, by what a click on the picture does.
 const VIEWS_EYE = {
@@ -350,7 +353,7 @@ function goButton({ before = null } = {}) {
         : boxesOf().some((b) => omniChosen(b) && !omniFront(b))
           ? 'A chosen prop needs a Front picture to go by: add one at the top of its panel on the right.'
           : boxesOf().some(omniChosen) ? 'The chosen props need a 3D model first: make them in 3D.'
-            : 'Choose props first: tick the boxes beside them on the left.';
+            : 'Choose props first: pick “Include” on their tiles on the left.';
   }
   btn.sync = sync;
   btn.starting = () => starting;
@@ -1035,30 +1038,32 @@ export default {
   },
 
   /**
-   * The box beside a prop's tile, ticked while it is chosen for Omni-Texture; none while Omni-Texture can't run here,
+   * "Skip | Include" on a prop's tile: whether it is chosen for Omni-Texture; none while Omni-Texture can't run here,
    * nor for a tileable texture (it has no 3D model to paint).
    */
-  tileCheck: (prop) => (canRun() && !prop.draft && !tileable(prop) ? {
-    on: omniChosen(prop),
-    title: omniChosen(prop) ? 'Chosen for Omni-Texture: click to leave it out' : 'Choose it for Omni-Texture',
+  tileChoice: (prop) => (canRun() && !prop.draft && !tileable(prop) ? {
+    options: [{ value: SKIP, label: 'Skip', title: 'Left out: it keeps its 3D model’s own texture' },
+      { value: INCLUDE, label: 'Include', title: 'Chosen: “Omni-Texture the chosen” paints it' }],
+    value: omniChosen(prop) ? INCLUDE : SKIP,
+    title: 'Whether “Omni-Texture the chosen” paints this prop',
   } : null),
 
   /**
-   * A click on that box chooses the prop or leaves it out (saved like any setting). A prop whose Omni-Texture is
+   * A click on one of them chooses the prop or leaves it out (saved like any setting). A prop whose Omni-Texture is
    * queued or being made stays chosen until its job is stopped.
    */
-  checkTile(id) {
+  chooseTile(id, value) {
     const prop = getProp(id);
     if (!prop || prop.draft || !canRun()) return;
-    if (omniChosen(prop) && jobFor('omnitexture', id)) {
+    const chosen = value === INCLUDE;
+    if (!chosen && omniChosen(prop) && jobFor('omnitexture', id)) {
       toast(`${prop.name} is being OmniTextured. Stop its job (over the model) to leave it out.`, 'info');
       return;
     }
-    const chosen = !omniChosen(prop);
     queueSettings(id, 'omnitexture', { chosen });
     if (!chosen) return;
     render();           // (the first prop chosen takes the viewport: its view has the button)
-    ring(view?.go);     // what the tick is for: the button that paints the chosen props
+    ring(view?.go);     // what the pick is for: the button that paints the chosen props
   },
 
   /** Qwen-Image 2.1 starts early only while a chosen prop waits for its Omni-Texture (most props never come here). */

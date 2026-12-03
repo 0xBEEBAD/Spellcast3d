@@ -308,34 +308,6 @@ test('the props list draws each prop of a job as it stands: bar and pulse, still
   assert.deepEqual([1, 2, 3].map((n) => tile(n).dataset.badge), [undefined, undefined, undefined], 'the clock is gone once a prop is begun');
 });
 
-test('a stage may put a box to tick beside each tile: a click on it goes to the stage alone, a click on the tile selects the prop', () => {
-  reset({ props: [prop(1), prop(2), prop(3)] });
-  const heard = [];
-  const list = createPropList({ select: (id) => heard.push(`select ${id}`), check: (id) => heard.push(`check ${id}`) });
-  const chosen = new Set(['p_2']);
-  // The stage offers a box for the first two props only.
-  const stage = { ...MESH, tileCheck: (p) => (p.id === 'p_3' ? null : { on: chosen.has(p.id), title: chosen.has(p.id) ? 'Chosen' : 'Choose it' }) };
-  list.render(ctxOf(), stage, 'p_1');
-  const box = (n) => list.tile(`p_${n}`).byClass('tile-check')[0];
-  assert.deepEqual([1, 2, 3].map((n) => box(n).hidden), [false, false, true]);
-  assert.deepEqual([1, 2].map((n) => [box(n).getAttribute('role'), box(n).getAttribute('aria-checked'), box(n).title]),
-    [['checkbox', 'false', 'Choose it'], ['checkbox', 'true', 'Chosen']]);
-  assert.equal(box(1).getAttribute('aria-label'), 'Choose it: Barrel');
-  assert.equal(list.el.classList.contains('checks'), true, 'the list makes room for the boxes');
-  let stopped = 0;
-  box(1).fire('click', { stopPropagation() { stopped += 1; } });
-  assert.deepEqual([heard, stopped], [['check p_1'], 1], 'the tile under it hears nothing: the prop is not selected');
-  list.tile('p_1').fire('click', {});
-  assert.deepEqual(heard, ['check p_1', 'select p_1']);
-  chosen.add('p_1');
-  list.render(ctxOf(), stage, 'p_1');
-  assert.equal(box(1).getAttribute('aria-checked'), 'true');
-  // A stage without boxes: none shows, and the list is as narrow as ever.
-  list.render(ctxOf(), MESH, 'p_1');
-  assert.deepEqual([1, 2, 3].map((n) => box(n).hidden), [true, true, true]);
-  assert.equal(list.el.classList.contains('checks'), false);
-});
-
 test('a tileable texture says so on its tile, top left, in every stage', () => {
   const texture = (settings) => ({ ...prop(1), images: { ...prop(1).images, settings } });
   reset({ props: [texture({ tileable: true }), prop(2)] });
@@ -1291,6 +1263,8 @@ test('a stage may put buttons on each tile to pick one of: a click on another go
   let stopped = 0;
   row(1).fire('click', { stopPropagation() { stopped += 1; } });
   assert.deepEqual([heard, stopped], [['choose p_1 1536,1536'], 1], 'the one on is no news; the prop is not selected');
+  list.tile('p_1').fire('click', {});
+  assert.deepEqual(heard, ['choose p_1 1536,1536', 'select p_1'], 'a click on the tile selects it');
   picked.p_1 = '1536,1536';
   list.render(ctxOf(), stage, 'p_1');
   assert.deepEqual(buttons().map((b) => b.classList.contains('on')), [false, true]);

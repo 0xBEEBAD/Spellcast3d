@@ -350,7 +350,7 @@ export function retopoSwitched(retopo, method) {
 
 // ---- Omni-Texture: the 3D model's colour texture painted anew, for the props the artist chooses ---------------
 
-/** The artist chose the prop for Omni-Texture (omnitexture.settings.chosen: the box beside its tile in that stage). */
+/** The artist chose the prop for Omni-Texture (omnitexture.settings.chosen: "Include" on its tile in that stage). */
 export const omniChosen = (box) => box?.omnitexture?.settings?.chosen === true;
 
 /**

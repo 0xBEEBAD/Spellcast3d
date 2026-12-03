@@ -221,7 +221,7 @@ async function mount(props, hi3d = { available: true, code: true }) {
   };
 }
 
-test('which models can be refined, what a tile says, and its None | 1024 | 1536 in place of a box beside it', async () => {
+test('which models can be refined, what a tile says, and its Skip | 1024 | 1536 in place of a box beside it', async () => {
   const imported = prop(4, { mesh: { imported: { materials: [] } } });
   imported.omnitexture.settings.examples = { front: 'omnitexture/given/front-0a1b2c.png' };
   const texture = prop(5, { images: { settings: { tileable: true } } });
@@ -243,10 +243,10 @@ test('which models can be refined, what a tile says, and its None | 1024 | 1536 
   // No box beside the tiles: the choice is on every tile with a 3D model, always.
   assert.equal(REFINE.tileCheck, undefined);
   const value = (p) => REFINE.tileChoice(p)?.value ?? null;
-  assert.deepEqual(props.map(value), ['none', '1536', null, 'none', null]);
-  assert.deepEqual(REFINE.tileChoice(props[0]).options.map((o) => o.label), ['None', '1536'], 'made at 1536: no 1024');
+  assert.deepEqual(props.map(value), ['skip', '1536', null, 'skip', null]);
+  assert.deepEqual(REFINE.tileChoice(props[0]).options.map((o) => o.label), ['Skip', '1536'], 'made at 1536: no 1024');
   assert.equal(REFINE.tileChoice({ ...props[0], draft: true }), null);
-  // A pick chooses the prop at that grid, saved as settings of its 3D stage (never the job's parameter "refine"); None
+  // A pick chooses the prop at that grid, saved as settings of its 3D stage (never the job's parameter "refine"); Skip
   // leaves it out again.
   REFINE.chooseTile('p_1', '1536');
   assert.equal(value(store.project.props[0]), '1536');
@@ -254,8 +254,8 @@ test('which models can be refined, what a tile says, and its None | 1024 | 1536 
   await flushSettings();
   assert.deepEqual([changes(), hub.bodies], [['PATCH /api/projects/Props/props/p_1'],
     [{ mesh: { settings: { refine_chosen: true, refine_passes: [1536] } } }]]);
-  REFINE.chooseTile('p_1', 'none');
-  assert.equal(value(store.project.props[0]), 'none');
+  REFINE.chooseTile('p_1', 'skip');
+  assert.equal(value(store.project.props[0]), 'skip');
   REFINE.chooseTile('p_4', '1024');
   assert.deepEqual(store.project.props[3].mesh.settings, { refine_chosen: true, refine_passes: [1024] },
     'the artist\'s own model at either grid');
@@ -412,7 +412,7 @@ test('the artist’s own model is refined by the Front picture given in the pane
   assert.equal(v.side('Refine this model').disabled, false);
   assert.ok(said().includes('This model has no texture, and a refinement gives it none: its shape alone is refined.'));
   const offer = REFINE.tileChoice(store.project.props[0]);
-  assert.deepEqual(offer.options.map((o) => o.label), ['None', '1024', '1536'], 'either grid');
+  assert.deepEqual(offer.options.map((o) => o.label), ['Skip', '1024', '1536'], 'either grid');
   assert.equal(offer.value, '1536', '1536 at first');
   v.side('Refine this model').click();
   await settle();
@@ -449,31 +449,31 @@ test('"Reset to the original mesh": asked first, then the prop has its model as 
   assert.equal(REFINE.status(store.project.props[0]).message, 'Not chosen: stays as it was made');
 });
 
-test('"None | 1024 | 1536" on every tile with a model: the model\'s own grid when chosen, no 1024 for a model made at 1536', async () => {
+test('"Skip | 1024 | 1536" on every tile with a model: the model\'s own grid when chosen, no 1024 for a model made at 1536', async () => {
   const at = (resolution, settings = {}) => prop(1, { mesh: { stats: { seconds: 190, seed: 7, resolution },
     settings: { refine_chosen: false, ...settings } } });
   const shown = (p) => {
     const offer = REFINE.tileChoice(p);
     return offer.options.map((o) => `${o.label}${o.value === offer.value ? '*' : ''}`);
   };
-  // made at 1024: either grid; picked, it is chosen at that grid; None leaves it out
+  // made at 1024: either grid; picked, it is chosen at that grid; Skip leaves it out
   await mount([at(1024)]);
-  assert.deepEqual(shown(store.project.props[0]), ['None*', '1024', '1536']);
+  assert.deepEqual(shown(store.project.props[0]), ['Skip*', '1024', '1536']);
   assert.match(REFINE.tileChoice(store.project.props[0]).options[2].title, /at the 1536 grid/);
   REFINE.chooseTile('p_1', '1536');
   assert.deepEqual(store.project.props[0].mesh.settings, { refine_chosen: true, refine_passes: [1536] });
   await flushSettings();
   assert.deepEqual(hub.bodies.at(-1), { mesh: { settings: { refine_chosen: true, refine_passes: [1536] } } });
-  assert.deepEqual(shown(store.project.props[0]), ['None', '1024', '1536*']);
-  REFINE.chooseTile('p_1', 'none');
-  assert.deepEqual(shown(store.project.props[0]), ['None*', '1024', '1536']);
+  assert.deepEqual(shown(store.project.props[0]), ['Skip', '1024', '1536*']);
+  REFINE.chooseTile('p_1', 'skip');
+  assert.deepEqual(shown(store.project.props[0]), ['Skip*', '1024', '1536']);
   // chosen with no grid picked: its model's own; made at 1536: no 1024, and one picked earlier does not count
-  assert.deepEqual(shown(at(1024, { refine_chosen: true })), ['None', '1024*', '1536']);
-  assert.deepEqual(shown(at(1536, { refine_chosen: true, refine_passes: [1024] })), ['None', '1536*']);
-  assert.deepEqual(shown(at(1536, { refine_chosen: true, refine_passes: [1536, 1536] })), ['None', '1536*'],
+  assert.deepEqual(shown(at(1024, { refine_chosen: true })), ['Skip', '1024*', '1536']);
+  assert.deepEqual(shown(at(1536, { refine_chosen: true, refine_passes: [1024] })), ['Skip', '1536*']);
+  assert.deepEqual(shown(at(1536, { refine_chosen: true, refine_passes: [1536, 1536] })), ['Skip', '1536*'],
     'two passes picked before: one at the model\'s grid');
   // a model from before its grid was noted: its prop's Quality
-  assert.deepEqual(shown(prop(1, { mesh: { settings: { refine_chosen: true, resolution: 1024 } } })), ['None', '1024*', '1536']);
+  assert.deepEqual(shown(prop(1, { mesh: { settings: { refine_chosen: true, resolution: 1024 } } })), ['Skip', '1024*', '1536']);
   // none where there is no model, and the panel has no passes of its own
   assert.equal(REFINE.tileChoice(prop(3, { made: false })), null);
   const v = await mount([at(1536)]);

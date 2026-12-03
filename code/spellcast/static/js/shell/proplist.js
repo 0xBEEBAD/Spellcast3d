@@ -3,12 +3,11 @@
 // screen as a small, quiet overlay: a check (done here; never in Images, where every prop has its
 // picture), a clock (queued), an orange progress bar and a pulse (being made), the same bar standing still
 // (begun, waiting for its next step), a red "!" (failed), an amber dot (made from older input), a hollow
-// dot (ready to review), dimmed (not reachable yet). A stage view may put a box to tick beside each tile
-// (view.tileCheck: Omni-Texture's, ticked for the props chosen there): it stands right of the tile, over the
-// workbench's edge, and a click on it goes to the view alone (handlers.check) - the prop is not selected. A view
-// may also put a row of small number boxes on each tile's picture, along its bottom edge (view.tileSizes: Retopo's sizes): what is
-// typed there goes to the view alone (handlers.sizes), and neither selects the prop nor reaches the page's keys - or, in the
-// same place, a row of buttons to pick one of (view.tileChoice: 3D-Refine's passes; a click goes to handlers.choose). A prop with
+// dot (ready to review), dimmed (not reachable yet). A stage view may put a row of small number boxes on each tile's
+// picture, along its bottom edge (view.tileSizes: Retopo's sizes): what is typed there goes to the view alone
+// (handlers.sizes), and neither selects the prop nor reaches the page's keys - or, in the same place, a row of buttons to
+// pick one of (view.tileChoice: 3D-Refine's passes, Omni-Texture's Skip | Include; a click goes to handlers.choose,
+// and the prop is not selected). A prop with
 // several views shows its picture (its Front view) as the top card of a small fanned deck; hovering it, or
 // reaching it with the keyboard, shows its views next to it, each with its side. Hovering a tile says its
 // status (hovering its check says what the check means); a click selects it and the workbench shows it,
@@ -111,9 +110,9 @@ export function boxNumbers(texts, offer) {
 }
 
 /**
- * handlers: {select(id), pick(id)?, check(id)?, sizes(id, numbers, places)?, choose(id, value)?}: pick is a click (or Enter /
- * Space) on a tile, select otherwise; check is a click on the box beside a tile; sizes, typing in the number boxes on it;
- * choose, a click on one of the buttons on it. Returns the
+ * handlers: {select(id), pick(id)?, sizes(id, numbers, places)?, choose(id, value)?}: pick is a click (or Enter / Space)
+ * on a tile, select otherwise; sizes, typing in the number boxes on it; choose, a click on one of the buttons on it.
+ * Returns the
  * list: {el, list, scroller, tail, render(ctx, view, shownId), tile(id), reveal(id, smooth)}. `tail`: what follows
  * the last tile in the scrolling list (the column's "+").
  */
@@ -173,13 +172,6 @@ export function createPropList(handlers) {
       type: 'button', class: 'tile-more', title: 'Delete this prop', 'aria-label': 'Delete',
       onclick: (e) => { e.stopPropagation(); deleteTile(t); },
     }, icon('trash'));
-    // The stage's box to tick, right of the tile (hidden unless the view offers one: render).
-    const check = h('button', {
-      type: 'button', class: 'tile-check', role: 'checkbox', hidden: true,
-      onclick: (e) => { e.stopPropagation(); hidePeek(); handlers.check?.(t.id); },
-      ondblclick: (e) => e.stopPropagation(),
-      onmouseenter: (e) => { e.stopPropagation(); hideTip(pic); hidePeek(); },
-    }, icon('check'));
     // The view's number boxes on the picture (none until the view offers them: paintSizes). Typing keeps to what
     // a number can be written with (boxText); a click, a double click or a key in them stays theirs.
     const sizesUnit = h('span', { class: 'tile-sizes-unit' });
@@ -222,11 +214,11 @@ export function createPropList(handlers) {
       onfocus: () => { if (tileEl.matches(':focus-visible')) peekNow(t); },
       onblur: () => hidePeek(),
       // The name (with its pencil and its bin) over the picture: read first, like a card's title.
-    }, h('div', { class: 'tile-head' }, name, edit, more), pic, sizes, choice, check);
+    }, h('div', { class: 'tile-head' }, name, edit, more), pic, sizes, choice);
     const t = {
-      id: prop.id, el: tileEl, pic, picture, holder, tag, badge, bar, barFill, name, more, check, sizes, sizesUnit, numberBox,
+      id: prop.id, el: tileEl, pic, picture, holder, tag, badge, bar, barFill, name, more, sizes, sizesUnit, numberBox,
       choice, src: undefined, placeholder: '', views: 0, deck: [], deckKey: '', state: undefined, badgeKind: '', fraction: '',
-      label: '', ticked: '', tip: '', propName: '', renaming: false, selected: null, shown: null, tabStop: false,
+      label: '', tip: '', propName: '', renaming: false, selected: null, shown: null, tabStop: false,
       numbers: [], sizesOffer: null, sized: '', choiceKey: '',
     };
     return t;
@@ -503,7 +495,6 @@ export function createPropList(handlers) {
         .then(() => t.el.remove());
     }
     const earned = [];
-    let checks = false;
     // One tab stop for the whole list (the prop in use, else the first): the arrow keys walk the props.
     const stop = ctx.selectedId || (shownId && ids.has(shownId) ? shownId : props[0]?.id);
     let prev = null;
@@ -555,12 +546,10 @@ export function createPropList(handlers) {
         if (peek?.t === t) hidePeek();
       }
       let st = null;
-      let box = null;     // {on, title}: the view's box beside this tile, if it has one
-      let offer = null;   // the view's number boxes on it, if it has them (paintSizes)
+      let offer = null;   // the view's number boxes on the tile, if it has them (paintSizes)
       let options = null; // the view's buttons on it, if it has them (paintChoice)
       try {
         st = view.status(prop, ctx);
-        box = view.tileCheck?.(prop, ctx) || null;
         offer = view.tileSizes?.(prop, ctx) || null;
         options = view.tileChoice?.(prop, ctx) || null;
       } catch (e) {
@@ -568,15 +557,6 @@ export function createPropList(handlers) {
       }
       paintSizes(t, offer);
       paintChoice(t, options);
-      checks ||= !!box;
-      const ticked = box ? `${box.on}|${box.title}` : '';
-      if (ticked !== t.ticked) {
-        t.ticked = ticked;
-        t.check.hidden = !box;
-        t.check.setAttribute('aria-checked', String(!!box?.on));
-        t.check.title = box?.title || '';
-        t.check.setAttribute('aria-label', box ? `${box.title}: ${propName}` : '');
-      }
       const had = t.badgeKind;
       const known = t.state !== undefined;   // a new tile's check is not news
       paintStatus(t, st, stage);
@@ -588,7 +568,6 @@ export function createPropList(handlers) {
       }
     }
     if (earned.length) popEarned(earned, ctx.moving);
-    el.classList.toggle('checks', checks);   // the list makes room for the boxes beside it (shell.css)
   }
 
   /**

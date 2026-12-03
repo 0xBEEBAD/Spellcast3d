@@ -492,36 +492,38 @@ test('the hub refusing to begin the result puts the brush down and says why', as
   OMNI.unmount();
 });
 
-test('a tile\'s box chooses the prop for Omni-Texture; a click on the tile no longer does', async () => {
+test('"Skip | Include" on a tile chooses the prop for Omni-Texture; a click on the tile no longer does', async () => {
   await mount([plain()]);
-  const box = () => OMNI.tileCheck(store.project.props[0]);
-  assert.deepEqual(box(), { on: false, title: 'Choose it for Omni-Texture' });
+  const choice = () => OMNI.tileChoice(store.project.props[0]);
+  assert.deepEqual(choice().options.map((o) => [o.value, o.label]), [['skip', 'Skip'], ['include', 'Include']]);
+  assert.equal(choice().value, 'skip');
+  assert.equal(OMNI.tileCheck, undefined, 'no box beside the tile');
   assert.equal(OMNI.pickTile, undefined, 'a click on the tile only opens the prop');
   assert.equal(OMNI.tileMark, undefined, 'no golden outline');
-  // A tick rings the button it is for, once ("Omni-Texture the chosen"); taking the tick away rings nothing.
+  // Include rings the button it is for, once ("Omni-Texture the chosen"); Skip rings nothing.
   const rung = [];
   const { animate } = FakeEl.prototype;
   FakeEl.prototype.animate = function (frames, timing) { rung.push([this.classList.contains('ot-go'), timing?.iterations]); return animate.call(this); };
-  OMNI.checkTile('p_1');
+  OMNI.chooseTile('p_1', 'include');
   assert.equal(store.project.props[0].omnitexture.settings.chosen, true);
-  assert.deepEqual(box(), { on: true, title: 'Chosen for Omni-Texture: click to leave it out' });
+  assert.equal(choice().value, 'include');
   assert.deepEqual(rung, [[true, 1]]);
-  OMNI.checkTile('p_1');
-  assert.equal(box().on, false);
+  OMNI.chooseTile('p_1', 'skip');
+  assert.equal(choice().value, 'skip');
   assert.equal(rung.length, 1);
   FakeEl.prototype.animate = animate;
-  // A prop whose Omni-Texture is being made stays chosen; Omni-Texture that can't run here offers no box.
-  OMNI.checkTile('p_1');
+  // A prop whose Omni-Texture is being made stays chosen; Omni-Texture that can't run here offers no choice.
+  OMNI.chooseTile('p_1', 'include');
   store.jobs = [hubJob({ id: 'j_1', stage: 'omnitexture', status: 'running', prop_ids: ['p_1'], progress: { fraction: 0.2, message: '' }, errors: {} })];
-  OMNI.checkTile('p_1');
-  assert.equal(box().on, true);
+  OMNI.chooseTile('p_1', 'skip');
+  assert.equal(choice().value, 'include');
   store.jobs = [];
-  // A tileable texture has no 3D model to paint: no box for it.
+  // A tileable texture has no 3D model to paint: no choice for it.
   const [object] = store.project.props;
-  assert.equal(OMNI.tileCheck({ ...object, images: { ...object.images, settings: { tileable: true } } }), null);
-  assert.notEqual(OMNI.tileCheck(object), null);
+  assert.equal(OMNI.tileChoice({ ...object, images: { ...object.images, settings: { tileable: true } } }), null);
+  assert.notEqual(OMNI.tileChoice(object), null);
   store.status.stage_tools.omnitexture = [];
-  assert.equal(OMNI.tileCheck(store.project.props[0]), null);
+  assert.equal(OMNI.tileChoice(store.project.props[0]), null);
   await new Promise((resolve) => realTimeout(resolve, 650));
   assert.deepEqual(changes(), [`PATCH ${API}`], 'saved like any setting, a moment later');
   OMNI.unmount();

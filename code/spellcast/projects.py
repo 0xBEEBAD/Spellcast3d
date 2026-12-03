@@ -138,7 +138,7 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         # texture is Pixal3D's either way. A new prop takes its project's Shape, the one picked last in it (the
         # project's "geometry", Pixal3D until one is: ProjectStore._geometry); a prop saved before there was a choice
         # keeps "pixal3d".
-        # refine_chosen: the artist ticked the prop in 3D-Refine - "3D-Refine the chosen" refines its model. Never
+        # refine_chosen: the artist picked a grid on the prop's tile in 3D-Refine - "3D-Refine more" refines its model. Never
         # inherited by a new prop (_new_prop). (Not "refine": that is the 3D job's parameter, and a job reads the
         # prop's settings under its own.)
         # refine_passes: the passes 3D-Refine runs on the prop's model (REFINE_PASSES); None: one at the grid the

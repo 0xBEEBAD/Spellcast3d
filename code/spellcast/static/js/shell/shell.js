@@ -192,17 +192,6 @@ function pick(id) {
 }
 
 /**
- * A click on the box beside a prop's tile (view.tileCheck): the view on screen ticks it or not (view.checkTile), and
- * the page is drawn again so the box shows it at once (a box that lags gets a second click, which undoes the first).
- */
-function check(id) {
-  const view = state.views?.[state.stage];
-  if (!view?.checkTile || state.mounted !== state.stage || state.moving) return;
-  guard(() => view.checkTile(id, makeCtx()));
-  refresh();
-}
-
-/**
  * The artist typed in the boxes on a prop's tile (view.tileSizes): the view on screen keeps the numbers
  * (view.sizeTile), and the page is drawn again with them.
  */
@@ -213,7 +202,10 @@ function sizes(id, values, places) {
   refresh();
 }
 
-/** A click on one of the buttons on a prop's tile (view.tileChoice): the view on screen keeps the pick (view.chooseTile). */
+/**
+ * A click on one of the buttons on a prop's tile (view.tileChoice): the view on screen keeps the pick (view.chooseTile),
+ * and the page is drawn again so the buttons show it at once (one that lags gets a second click).
+ */
 function choose(id, value) {
   const view = state.views?.[state.stage];
   if (!view?.chooseTile || state.mounted !== state.stage || state.moving) return;
@@ -386,7 +378,7 @@ export async function mountShell(host) {
   initMotion();
   initTooltips();
   statusLine = createStatusLine({ go: (s) => goto(s) });
-  list = createPropList({ select, pick, check, sizes, choose });
+  list = createPropList({ select, pick, sizes, choose });
   column = createColumn({ list, statusLine }, {
     go: (s) => goto(s), cta: onCta, plus: onPlus, row: onRowAction,
   });

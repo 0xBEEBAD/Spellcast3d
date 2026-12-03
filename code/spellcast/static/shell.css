@@ -471,31 +471,6 @@ pre.log {
 /* The prop the workbench shows although none is picked (a later stage follows the work). */
 .tile.shown .tile-pic { box-shadow: 0 0 0 1.5px rgba(139, 125, 255, 0.5); }
 .tile:focus-visible .tile-pic { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* A stage's box to tick beside each tile (view.tileCheck: Omni-Texture's "chosen"): right of the tile, level with the
-   picture's middle, over the gap and the workbench's edge - it ends short of the buttons in the viewport's corners.
-   The list is that much wider on the right while a stage has boxes (its scrollbar stands after them), and its tiles
-   are drawn whole: content-visibility would cut the box off at the tile's edge. That room lies over the workbench's
-   edge, so the list itself takes no pointer there - only what is in it does: a stroke or a click at the viewport's
-   left edge is the viewport's. */
-.props.checks .props-scroll { margin-right: -40px; padding-right: 34px; pointer-events: none; }
-.props.checks .props-scroll > * { pointer-events: auto; }
-.props.checks .tile { content-visibility: visible; }
-.tile-check {
-  position: absolute; left: calc(100% - 2px); top: calc(29px + (100% - 33px) / 2); z-index: 2;
-  width: 36px; height: 36px; padding: 0; display: grid; place-items: center; transform: translateY(-50%);
-  border: 2px solid var(--accent-2); border-radius: 10px; background: rgba(16, 19, 24, 0.86);
-  color: transparent; cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
-  transition: border-color 0.12s, background 0.12s, color 0.12s, transform 0.12s;
-}
-.tile-check[hidden] { display: none; }
-.tile-check::after { content: ""; position: absolute; inset: -7px; }   /* easy to hit */
-.tile-check .icon { width: 25px; height: 25px; stroke-width: 3; }
-.tile-check:hover { border-color: #fff; transform: translateY(-50%) scale(1.08); }
-.tile-check:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* ticked: the purple of the button the tick is for ("Omni-Texture the chosen": .btn.primary) */
-.tile-check[aria-checked="true"] {
-  border-color: transparent; color: #fff; background: linear-gradient(135deg, #9486ff, var(--accent-deep));
-}
 /* A stage's number boxes on the picture, along its bottom edge (view.tileSizes: Retopo's sizes, in thousands of
    vertices): a row on a dark glass across the tile, the boxes sharing its width, their unit after them. They take
    none of the list's height. Even in the narrower column (--col-w) a box holds "12.25" at its font with room for the
@@ -513,22 +488,25 @@ pre.log {
 .tile-size:hover { border-color: var(--text-3); }
 .tile-size:focus { border-color: var(--accent); }
 .tile-sizes-unit { margin-left: 2px; font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
-/* A stage's buttons to pick one of (view.tileChoice: 3D-Refine's passes, four at most - "1.5K+1.5K" the widest - across
-   the narrower column), the one picked lit like a switch's: a solid bar along the bottom of a one-picture tile's picture,
-   edge to edge (the tile's padding), as wide on a deck's tile. */
+/* A stage's buttons to pick one of (view.tileChoice: 3D-Refine's Skip | 1024 | 1536, Omni-Texture's Skip | Include): a
+   solid bar along the bottom of a one-picture tile's picture, edge to edge (the tile's padding), as wide on a deck's
+   tile; dark and grey like the panels' switches (.seg), the one picked a lighter grey. */
 .tile-choice {
   position: absolute; left: 4px; right: 4px; bottom: 4px; z-index: 2;
-  display: flex; gap: 1px; padding: 3px; border-radius: 0 0 12px 12px;
-  background: #101318; box-shadow: 0 -1px 0 var(--line); cursor: default;
+  display: flex; gap: 2px; padding: 3px; border-radius: 0 0 12px 12px;
+  background: var(--field); box-shadow: 0 -1px 0 var(--line-2); cursor: default;
 }
 .tile-choice[hidden] { display: none; }
 .tile-choice-btn {
-  flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 3px; border: 0; border-radius: 7px; background: transparent;
-  color: var(--text-2); cursor: pointer; font: 650 11px/1 var(--font); letter-spacing: -0.01em; white-space: nowrap;
+  flex: 1 1 0; min-width: 0; height: 24px; padding: 0 3px; border: 0; border-radius: 7px; background: transparent;
+  color: var(--text-2); cursor: pointer; font: 600 11.5px/1 var(--font); white-space: nowrap;
   transition: background 0.12s, color 0.12s;
 }
-.tile-choice-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
-.tile-choice-btn.on { color: #fff; background: var(--accent); cursor: default; }
+.tile-choice-btn:hover { color: var(--text); }
+.tile-choice-btn.on {
+  color: var(--text); background: var(--surface-3); cursor: default;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 1px var(--line-2);
+}
 /* A prop with several views (its 3D model is made from all of them): its picture is the top card of a small
    fanned deck, two more cards showing along its left and bottom edges. The picture makes room for them (a
    little smaller, in the top right corner of its place), so the tile keeps its size and the cards stay inside
