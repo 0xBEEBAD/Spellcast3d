@@ -236,7 +236,7 @@ pre.log {
    (below the header: the row is cut off at its sides only). It gives way first when the header runs short of room:
    a narrow window keeps the numbers, and the name of the stage the artist is in. */
 .stage-trail {
-  flex: 0 100 auto; min-width: 0; display: flex; align-items: center; margin-left: 32px;
+  flex: 0 100 auto; min-width: 0; display: flex; align-items: center; margin-left: 82px;
   overflow-x: clip; overflow-y: visible;
 }
 .stage-trail[hidden] { display: none; }

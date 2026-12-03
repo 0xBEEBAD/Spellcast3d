@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {
   RETOPO_ORDER, STAGE_TOOLS, bakeFresh, carryPlan, effectiveViews, frontOnly, highPoly, meshFresh, meshSource, nameFromPrompt,
   planCount, asideHint, planSummary, reaches, retopoFresh, retopoMethod, retopoMissing, retopoPlan, retopoReady,
-  retopoUsed, retopoVariant, rowPlan, omniBatch, omniChosen, omniRepaints,
+  retopoUsed, retopoVariant, rowPlan, omniBatch, omniChosen, omniFront, omniRepaints,
   omniOwn, omniStatus, omniTakeOff, omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh,
   omnitextureUsed, toolOf, viewsAside,
   tileable, viewsSignature,
@@ -561,6 +561,17 @@ test('"Omni-Texture the chosen" sends the chosen props with a 3D model and no fr
   assert.deepEqual(omniBatch(boxes, live).map((b) => b.id), ['chosen', 'stale', 'meshing']);
   assert.deepEqual(omniBatch(boxes, live, { again: true }).map((b) => b.id), ['chosen', 'done', 'stale', 'meshing']);
   assert.deepEqual(omniBatch([painted('a', { chosen: false, mesh: 'm.glb' })], deps()), []);
+});
+
+test('a chosen model of the artist\'s own waits for a Front picture: the button leaves it out and its tile says why', () => {
+  const own = painted('own', { image: null, mesh: 'mesh/imported_001.glb', imported: true });
+  assert.equal(omniFront(own), false);
+  assert.deepEqual(omniBatch([own], deps(), { again: true }), []);
+  assert.deepEqual(omniStatus(own), { state: 'idle', message: 'Chosen, but it needs a Front picture: add one on the right' });
+  own.omnitexture.settings.examples = { front: 'omnitexture/given/front.png' };
+  assert.equal(omniFront(own), true, 'one given in the Front slot');
+  assert.deepEqual(omniBatch([own], deps()).map((b) => b.id), ['own']);
+  assert.equal(omniFront(painted('made', { mesh: 'm.glb' })), true, 'a model made here has the picture it was made from');
 });
 
 test('a tile in Omni-Texture says whether its prop is chosen, waits, is done or is stale', () => {

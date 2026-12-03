@@ -368,11 +368,18 @@ export const omnitextureUsed = (box) => omnitextureFresh(box) && (omniOwn(box)
 export const highPoly = (box) => (omnitextureUsed(box) ? box.omnitexture.glb : box?.mesh?.glb ?? null);
 
 /**
- * The props "Omni-Texture the chosen" sends: the chosen ones with a 3D model (or one on its way) and no fresh
- * Omni-Texture, none queued for one; again: every such chosen prop, the done ones too (painted anew).
+ * The prop has a Front picture for Omni-Texture to go by: its own (the one it was made from), or one the artist gave in
+ * the stage's Front slot - an imported model has only that (adapters/omnitexture.py examples_shown).
+ */
+export const omniFront = (box) => !!box?.images?.chosen || typeof box?.omnitexture?.settings?.examples?.front === 'string';
+
+/**
+ * The props "Omni-Texture the chosen" sends: the chosen ones with a Front picture, a 3D model (or one on its way) and
+ * no fresh Omni-Texture, none queued for one; again: every such chosen prop, the done ones too (painted anew).
  */
 export const omniBatch = (boxes, deps, { again = false } = {}) => boxes.filter((b) => omniChosen(b) && !tileable(b)
-  && !deps.pending('omnitexture', b) && (!!b.mesh?.glb || deps.pending('mesh', b)) && (again || !omniTextured(b)));
+  && omniFront(b) && !deps.pending('omnitexture', b) && (!!b.mesh?.glb || deps.pending('mesh', b))
+  && (again || !omniTextured(b)));
 
 /**
  * What a prop's tile says in the Omni-Texture stage (besides a job's own state): {state, message}. Not chosen is
@@ -385,6 +392,7 @@ export function omniStatus(box, { canRun = true, meshComing = false } = {}) {
       : 'Not chosen: keeps its 3D model’s own texture' };
   }
   if (omniTextured(box)) return { state: 'done', message: 'Has its Omni-Texture' };
+  if (!omniFront(box)) return { state: 'idle', message: 'Chosen, but it needs a Front picture: add one on the right' };
   if (box.omnitexture?.glb && !omniOwn(box)) return { state: 'stale', message: '3D model changed: Omni-Texture again' };
   if (!box.mesh?.glb) {
     return meshComing ? { state: 'waiting', message: 'Chosen · waiting for its 3D model' }

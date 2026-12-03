@@ -34,7 +34,7 @@ import {
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  OMNI_BOLDNESS, TAKEN_OFF, meshTextured, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniOwn, omniRepaints, omniStatus, omniTakeOff,
+  OMNI_BOLDNESS, TAKEN_OFF, meshTextured, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniFront, omniOwn, omniRepaints, omniStatus, omniTakeOff,
   omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
@@ -347,8 +347,10 @@ function goButton({ before = null } = {}) {
     }
     btn.title = busy ? 'The chosen props are being painted. Their tiles say how far each one is.'
       : n ? `Qwen-Image 2.1 paints a new colour texture for ${plural(n, 'chosen prop')}, from a few sides each.`
-        : boxesOf().some(omniChosen) ? 'The chosen props need a 3D model first: make them in 3D.'
-          : 'Choose props first: tick the boxes beside them on the left.';
+        : boxesOf().some((b) => omniChosen(b) && !omniFront(b))
+          ? 'A chosen prop needs a Front picture to go by: add one at the top of its panel on the right.'
+          : boxesOf().some(omniChosen) ? 'The chosen props need a 3D model first: make them in 3D.'
+            : 'Choose props first: tick the boxes beside them on the left.';
   }
   btn.sync = sync;
   btn.starting = () => starting;
@@ -743,7 +745,7 @@ function buildProp(prop) {
     const idle = !jobFor('omnitexture', id) && canRun();
     const chosen = omniChosen(p);
     againBtn.hidden = !idle || !(masking || (chosen && omniTextured(p)));
-    againBtn.disabled = starting || (masking && mask.working());
+    againBtn.disabled = starting || (masking ? mask.working() : !omniFront(p));
     const kind = omniDetailAsked(p);
     const own = OWN[kind];
     ownBtn.hidden = !idle || masking || !chosen || !own || !meshTextured(p);    // (no texture of its own: nothing to make finer)

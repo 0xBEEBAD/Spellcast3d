@@ -597,7 +597,7 @@ export function createPropList(handlers) {
       const view = scroller.getBoundingClientRect();
       for (const t of tiles.values()) {
         const box = t.sizes.getBoundingClientRect();
-        if (!t.sizes.hidden && box.bottom > view.top && box.top < view.bottom) ripple(t.sizes, { spread: 16, times: 1 });
+        if (!t.sizes.hidden && box.bottom > view.top && box.top < view.bottom) ripple(t.sizes, { spread: 48, times: 1 });
       }
     },
     /** Scrolls the list so the tile shows. */
