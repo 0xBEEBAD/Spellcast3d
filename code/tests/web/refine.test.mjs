@@ -382,11 +382,10 @@ test('"Original | Refined": the refined model shows first, the kept original a c
   const own = await mount([prop(1, { mesh: { imported: { materials: [] } } })]);
   assert.equal(own.original.parentNode.hidden, true);
   assert.equal(own.side('Refine this model').disabled, true);
-  // ... the reason is said once, under its name, and there are no passes to pick
+  // ... the reason is said once, under its name
   const reason = 'Your own 3D model: one is refined by the picture it was made from';
   assert.equal(own.host.all((e) => !e.hidden && e.children.length === 1 && typeof e.children[0] === 'string'
     && e.textContent.startsWith(reason)).length, 1);
-  assert.equal(own.host.byClass('rf-passes')[0].parentNode.hidden, true);
 });
 
 test('"Back to the original": asked first, then the prop has its model as it was and the viewport loads the file anew', async () => {
@@ -414,29 +413,30 @@ test('"Back to the original": asked first, then the prop has its model as it was
   assert.equal(REFINE.status(store.project.props[0]).message, 'Not chosen: stays as it was made');
 });
 
-test('the passes are the prop’s own: two by two, the one at its model’s grid at first, none back to 1024 for a model made at 1536', async () => {
+test('the passes are the prop’s own, on its tile: the one at its model’s grid at first, no 1K shown for a model made at 1536', async () => {
   const at = (resolution, picked = null) => prop(1, { mesh: { stats: { seconds: 190, seed: 7, resolution }, settings: { refine_chosen: false, refine_passes: picked } } });
-  const passes = (view) => view.host.byClass('rf-passes')[0].byClass('seg-btn');
-  const shown = (view) => passes(view).map((b) => `${b.textContent}${b.classList.contains('on') ? '*' : ''}${b.disabled ? ' (off)' : ''}`);
+  const shown = (p) => {
+    const offer = REFINE.tileChoice(p);
+    return offer.options.map((o) => `${o.label}${o.value === offer.value ? '*' : ''}`);
+  };
   // made at 1024: every choice, and it stays at 1024 unless the artist picks another
-  const small = await mount([at(1024)]);
-  assert.deepEqual(shown(small), ['1024*', '1536', '1024 → 1536', '1536 → 1536']);
-  passes(small)[2].click();
-  await settle();
+  await mount([at(1024)]);
+  assert.deepEqual(shown(store.project.props[0]), ['1K*', '1.5K', '1K+1.5K', '1.5K+1.5K']);
+  assert.match(REFINE.tileChoice(store.project.props[0]).options[1].title, /^One pass at the 1536 grid/);
+  REFINE.chooseTile('p_1', '1024,1536');
   assert.deepEqual(store.project.props[0].mesh.settings.refine_passes, [1024, 1536]);
   await flushSettings();
   assert.deepEqual(hub.bodies.at(-1), { mesh: { settings: { refine_passes: [1024, 1536] } } });
-  await small.update();
-  assert.deepEqual(shown(small), ['1024', '1536', '1024 → 1536*', '1536 → 1536']);
-  // made at 1536: the choices with 1024 in them cannot be picked, and one picked earlier does not count
-  const fine = await mount([at(1536, [1024, 1536])]);
-  assert.deepEqual(shown(fine), ['1024 (off)', '1536*', '1024 → 1536 (off)', '1536 → 1536']);
-  assert.equal(passes(fine)[0].title, 'This model was made at 1536: it is not taken back to 1024.');
-  passes(fine)[3].click();
-  await settle();
-  await fine.update();
-  assert.deepEqual(shown(fine), ['1024 (off)', '1536', '1024 → 1536 (off)', '1536 → 1536*']);
+  assert.deepEqual(shown(store.project.props[0]), ['1K', '1.5K', '1K+1.5K*', '1.5K+1.5K']);
+  // made at 1536: the choices with 1K in them are not offered, and one picked earlier does not count
+  await mount([at(1536, [1024, 1536])]);
+  assert.deepEqual(shown(store.project.props[0]), ['1.5K*', '1.5K+1.5K']);
+  REFINE.chooseTile('p_1', '1536,1536');
+  assert.deepEqual(shown(store.project.props[0]), ['1.5K', '1.5K+1.5K*']);
   // a model from before its grid was noted: its prop's Quality
-  const old = await mount([prop(1, { mesh: { settings: { refine_chosen: false, resolution: 1024 } } })]);
-  assert.deepEqual(shown(old), ['1024*', '1536', '1024 → 1536', '1536 → 1536']);
+  assert.deepEqual(shown(prop(1, { mesh: { settings: { refine_chosen: false, resolution: 1024 } } })), ['1K*', '1.5K', '1K+1.5K', '1.5K+1.5K']);
+  // none where the model cannot be refined, and the panel has no passes of its own any more
+  assert.equal(REFINE.tileChoice(prop(3, { made: false })), null);
+  const v = await mount([at(1536)]);
+  assert.equal(v.host.textContent.includes('Passes'), false);
 });

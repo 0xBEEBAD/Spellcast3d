@@ -67,17 +67,21 @@ export function meshGrid(box) {
   const made = box?.mesh?.stats?.resolution || box?.mesh?.settings?.resolution;
   return Number.isInteger(made) && made <= 1024 ? 1024 : 1536;
 }
-/** Whether a model made at `grid` may be refined in `passes`: one made at 1536 is never taken back to 1024. */
-export const refineAllowed = (grid, passes) => grid === 1024 || !passes.includes(1024);
+/**
+ * The passes a refinement of the prop's model may run, of REFINE_PASSES: any for the artist's own model and for one
+ * made at 1024; one made at 1536 is never taken back to 1024 (projects.refine_choices).
+ */
+export const refineChoices = (box) => (box?.mesh?.imported || meshGrid(box) === 1024 ? REFINE_PASSES
+  : REFINE_PASSES.filter((passes) => !passes.includes(1024)));
 /**
  * The passes a refinement of the prop's model runs: the artist's pick (mesh.settings.refine_passes) where the model
- * may take it, else one pass at the model's own grid (projects.refine_passes).
+ * may take it (refineChoices), else one pass - at the grid the model was made at, at 1536 for the artist's own model
+ * (projects.refine_passes).
  */
 export function refinePasses(box) {
-  const grid = meshGrid(box);
   const picked = box?.mesh?.settings?.refine_passes;
-  const known = Array.isArray(picked) && REFINE_PASSES.find((passes) => passes.join() === picked.join());
-  return known && refineAllowed(grid, known) ? known : [grid];
+  const known = Array.isArray(picked) && refineChoices(box).find((passes) => passes.join() === picked.join());
+  return known || (box?.mesh?.imported ? [1536] : [meshGrid(box)]);
 }
 
 // ---- views: the sides of the object a prop's pictures show ------------------------------------------

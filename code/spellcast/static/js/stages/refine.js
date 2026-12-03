@@ -9,15 +9,16 @@
 // the prop's model: "Original | Refined" in the viewport's upper-right corner goes between the model as it was (kept
 // beside the refined one) and the refined one; the Smooth and Sharpen brushes of the 3D stage (sculptbar.js) work on
 // the prop's model - never on the kept original. "Back to the original" gives the prop the model as it was.
-// The passes are the prop's own (mesh.settings.refine_passes; rules.js refinePasses), picked in the panel's two-by-two
-// switch: one pass at the 1024 or the 1536 grid, or two, the second at 1536. A model starts at its own grid.
+// The passes are the prop's own (mesh.settings.refine_passes; rules.js refinePasses), picked on its tile in the props
+// column (tileChoice): one pass at the 1024 or the 1536 grid, or two, the second at 1536 - only those its model may take
+// (rules.js refineChoices). A model starts at its own grid.
 
 import { api, propApi } from '../api.js';
 import { h, plural } from '../dom.js';
 import { icon } from '../icons.js';
 import { boxesOf, bump, getProp, jobFor, projectId, store } from '../store.js';
 import { queueSettings, replaceProp, startJob } from '../actions.js';
-import { field, segmented, spinner } from '../controls.js';
+import { segmented, spinner } from '../controls.js';
 import { attempt, confirmDialog, toast } from '../ui.js';
 import { ring } from '../shell/anim.js';
 import {
@@ -26,18 +27,23 @@ import {
 } from './common.js';
 import { hi3dDownloadNote, hi3dHere, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
-import { REFINE_PASSES, meshFresh, meshGrid, refineAllowed, refinePasses, tileable } from './rules.js';
+import { meshFresh, meshGrid, refineChoices, refinePasses, tileable } from './rules.js';
 import { createSculptBar } from './sculptbar.js';
 
 const ABOUT = 'Hi3D goes over a 3D model once more by its picture: cleaner surfaces, crisper edges and small parts. '
   + 'The texture is made again on the new shape. It takes several minutes a prop, and the model as it was is kept: '
   + '“Back to the original” brings it back.';
-const PASSES_HINT = 'Top row: one pass, at the 1024 or the 1536 grid. Bottom row: two passes, the second at 1536; '
-  + 'they take longer and may reshape small parts. A pass at 1536 is finer and takes two to four times as long as '
-  + 'one at 1024. The texture is made once, after the last pass.';
-const MADE_FINER = 'This model was made at 1536: it is not taken back to 1024.';
 /** "1024 → 1536": passes in words. */
 const passesWords = (passes) => (Array.isArray(passes) ? passes.join(' → ') : '');
+// The passes on a prop's tile: "1K+1.5K" for [1024, 1536], what each is for on its button.
+const GRID_SHORT = { 1024: '1K', 1536: '1.5K' };
+const PASSES_DO = {
+  1024: 'One pass at the 1024 grid: the quickest.',
+  1536: 'One pass at the 1536 grid: finer, two to four times as long as one at 1024.',
+  '1024,1536': 'Two passes, at 1024 then at 1536: longer, and they may reshape small parts.',
+  '1536,1536': 'Two passes at 1536: the finest and the longest; they may reshape small parts.',
+};
+const PASSES_TITLE = 'The passes Hi3D runs over this 3D model (the texture is made once, after the last)';
 const TICK = 'Tick the box beside a prop on the left to choose it, then press “3D-Refine the chosen”.';
 const NO_TEXTURE = 'This model has no texture, and a refinement gives it none: its shape alone is refined.';
 // Over a prop that has its 3D model while models are being refined: the card is the job's (as in 3D).
@@ -231,10 +237,6 @@ function buildProp(prop) {
   const error = errorLine('mesh');
   const gate = gateLine('mesh');
   const facts = h('div');
-  // One pass in the top row, two in the bottom one; a button's value is its passes' grids ("1024,1536").
-  const passes = segmented(REFINE_PASSES.map((grids) => ({ value: grids.join(), label: passesWords(grids) })),
-    refinePasses(prop).join(), (picked) => queueSettings(id, 'mesh', { refine_passes: picked.split(',').map(Number) }));
-  passes.classList.add('rf-passes');
   const oneWords = h('span');
   const one = h('button', {
     class: 'btn primary sv-wide', onclick: () => attempt(() => refine([id], texturesOn('refine'))),
@@ -244,12 +246,10 @@ function buildProp(prop) {
     onclick: () => attempt(backToOriginal),
   }, icon('reset'), 'Back to the original');
   const bare = h('p', { class: 'hint', hidden: true }, NO_TEXTURE);
-  const passesField = field('Passes', passes, PASSES_HINT);
   const hi3d = hi3dDownloadNote(() => render());
   const el = h('div', { class: 'sv sv-refine' }, h('div', { class: 'sv-media' }, pane.el),
     h('div', { class: 'sv-side' },
-      h('div', { class: 'sv-side-scroll' }, heading, h('p', { class: 'hint' }, ABOUT), poweredByHi3d(), bare, hi3d, facts,
-        passesField),
+      h('div', { class: 'sv-side-scroll' }, heading, h('p', { class: 'hint' }, ABOUT), poweredByHi3d(), bare, hi3d, facts),
       h('div', { class: 'sv-foot' }, error, gate, back, one)));
 
   /** The prop's model is again the one kept from before its refinement; the viewport loads that file anew. */
@@ -287,14 +287,7 @@ function buildProp(prop) {
       busy.sync(p, made.glb ? HELD : '');
       go.sync();
       bare.hidden = !!cannot || made.textured !== false;
-      passesField.hidden = !!cannot;      // (why it cannot be refined is said under the prop's name)
       hi3d.sync(unsupported() ? null : hi3dNote(store.status, 'Models cannot be refined without it.'));
-      passes.set(refinePasses(p).join());
-      REFINE_PASSES.forEach((grids, i) => {
-        const allowed = refineAllowed(meshGrid(p), grids);
-        passes.buttons[i].disabled = !allowed;
-        passes.buttons[i].title = allowed ? PASSES_HINT : MADE_FINER;
-      });
       one.hidden = unsupported();
       one.disabled = !!cannot || working || !gateOpen(toolGate('mesh'));
       oneWords.textContent = working ? 'Refining…' : made.refined ? 'Refine it once more' : 'Refine this model';
@@ -369,6 +362,26 @@ export default {
     on: refineChosen(prop),
     title: refineChosen(prop) ? 'Chosen for 3D-Refine: click to leave it out' : 'Choose it for 3D-Refine',
   } : null),
+
+  /**
+   * The prop's passes on its tile, those its model may take (rules.js refineChoices: one made at 1536 shows no 1K), the
+   * ones it runs on; none for a model that cannot be refined.
+   */
+  tileChoice: (prop) => (!prop.draft && !unsupported() && !cannotRefine(prop) ? {
+    options: refineChoices(prop).map((grids) => ({
+      value: grids.join(), label: grids.map((grid) => GRID_SHORT[grid]).join('+'), title: PASSES_DO[grids.join()],
+    })),
+    value: refinePasses(prop).join(),
+    title: PASSES_TITLE,
+  } : null),
+
+  /** A click on one of them: the prop's passes from now on (saved like any setting). */
+  chooseTile(id, value) {
+    const prop = getProp(id);
+    if (!prop || prop.draft || cannotRefine(prop)) return;
+    queueSettings(id, 'mesh', { refine_passes: value.split(',').map(Number) });
+    render();
+  },
 
   /** A click on that box chooses the prop or leaves it out (saved like any setting). */
   checkTile(id) {

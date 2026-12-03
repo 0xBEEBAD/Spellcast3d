@@ -213,6 +213,14 @@ function sizes(id, values, places) {
   refresh();
 }
 
+/** A click on one of the buttons on a prop's tile (view.tileChoice): the view on screen keeps the pick (view.chooseTile). */
+function choose(id, value) {
+  const view = state.views?.[state.stage];
+  if (!view?.chooseTile || state.mounted !== state.stage || state.moving) return;
+  guard(() => view.chooseTile(id, value, makeCtx()));
+  refresh();
+}
+
 // ---- moving between stages ----------------------------------------------------------------------------
 
 /**
@@ -378,7 +386,7 @@ export async function mountShell(host) {
   initMotion();
   initTooltips();
   statusLine = createStatusLine({ go: (s) => goto(s) });
-  list = createPropList({ select, pick, check, sizes });
+  list = createPropList({ select, pick, check, sizes, choose });
   column = createColumn({ list, statusLine }, {
     go: (s) => goto(s), cta: onCta, plus: onPlus, row: onRowAction,
   });

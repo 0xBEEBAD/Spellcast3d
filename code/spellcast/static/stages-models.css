@@ -251,9 +251,7 @@
 /* ---- 3D-Refine (js/stages/refine.js): its corner button is the 3D stage's (.ms-go-row) ------------------------ */
 
 .sv-refine .sv-side-scroll > .chip.hi3d { align-self: flex-start; }
-/* The passes: one pass in the top row, two in the bottom one. */
-.seg.rf-passes { display: grid; grid-template-columns: 1fr 1fr; }
-/* Its two buttons with "... again" are wider than the 3D stage's: the brushes' dock leaves them their room. */
+/* Its corner with "... again" is wider than the 3D stage's: the brushes' dock leaves it the room. */
 .sv-refine .sv-stagebox:has(> .ms-go-row:not([hidden])) > .pt-layer > .pt-dock { max-width: calc(100% - 450px); }
 
 /* ---- Omni-Texture (js/stages/omnitexture.js) ------------------------------------------------------------------- */

@@ -586,14 +586,21 @@ def mesh_grid(mesh: Mapping[str, Any]) -> int:
     return 1024 if isinstance(made, int) and made <= 1024 else 1536
 
 
+def refine_choices(mesh: Mapping[str, Any]) -> tuple[tuple[int, ...], ...]:
+    """The passes a refinement of the prop's 3D model may run, of REFINE_PASSES: any for the artist's own model and for
+    one made at 1024; one made at 1536 is never taken back to 1024. rules.js refineChoices gives the same."""
+    if mesh.get("imported") or mesh_grid(mesh) == 1024:
+        return REFINE_PASSES
+    return tuple(passes for passes in REFINE_PASSES if 1024 not in passes)
+
+
 def refine_passes(mesh: Mapping[str, Any]) -> tuple[int, ...]:
     """The passes a refinement of the prop's 3D model runs: the artist's pick (mesh.settings.refine_passes) where the
-    model may take it - one made at 1536 is never taken back to 1024 -, else one pass at the model's own grid.
-    rules.js refinePasses gives the same."""
-    grid = mesh_grid(mesh)
+    model may take it (refine_choices), else one pass - at the grid the model was made at, at 1536 for the artist's own
+    model. rules.js refinePasses gives the same."""
     picked = (mesh.get("settings") or {}).get("refine_passes")
     picked = tuple(picked) if isinstance(picked, (list, tuple)) else ()
-    return picked if picked in REFINE_PASSES and (grid == 1024 or 1024 not in picked) else (grid,)
+    return picked if picked in refine_choices(mesh) else (1536,) if mesh.get("imported") else (mesh_grid(mesh),)
 
 
 def check_mesh_settings(changes: dict[str, Any]) -> dict[str, Any]:

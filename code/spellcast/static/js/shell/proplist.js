@@ -7,7 +7,8 @@
 // (view.tileCheck: Omni-Texture's, ticked for the props chosen there): it stands right of the tile, over the
 // workbench's edge, and a click on it goes to the view alone (handlers.check) - the prop is not selected. A view
 // may also put a row of small number boxes on each tile's picture, along its bottom edge (view.tileSizes: Retopo's sizes): what is
-// typed there goes to the view alone (handlers.sizes), and neither selects the prop nor reaches the page's keys. A prop with
+// typed there goes to the view alone (handlers.sizes), and neither selects the prop nor reaches the page's keys - or, in the
+// same place, a row of buttons to pick one of (view.tileChoice: 3D-Refine's passes; a click goes to handlers.choose). A prop with
 // several views shows its picture (its Front view) as the top card of a small fanned deck; hovering it, or
 // reaching it with the keyboard, shows its views next to it, each with its side. Hovering a tile says its
 // status (hovering its check says what the check means); a click selects it and the workbench shows it,
@@ -110,8 +111,9 @@ export function boxNumbers(texts, offer) {
 }
 
 /**
- * handlers: {select(id), pick(id)?, check(id)?, sizes(id, numbers, places)?}: pick is a click (or Enter / Space) on a tile,
- * select otherwise; check is a click on the box beside a tile; sizes, typing in the number boxes on it. Returns the
+ * handlers: {select(id), pick(id)?, check(id)?, sizes(id, numbers, places)?, choose(id, value)?}: pick is a click (or Enter /
+ * Space) on a tile, select otherwise; check is a click on the box beside a tile; sizes, typing in the number boxes on it;
+ * choose, a click on one of the buttons on it. Returns the
  * list: {el, list, scroller, tail, render(ctx, view, shownId), tile(id), reveal(id, smooth)}. `tail`: what follows
  * the last tile in the scrolling list (the column's "+").
  */
@@ -201,6 +203,12 @@ export function createPropList(handlers) {
       // What the boxes say once the artist is done with one: the numbers kept, each in its box.
       onblur: () => paintSizes(t, t.sizesOffer, true),
     });
+    // The view's buttons on the picture, one of them on (none until the view offers them: paintChoice).
+    const choice = h('div', {
+      class: 'tile-choice', role: 'radiogroup', hidden: true,
+      onclick: (e) => e.stopPropagation(), ondblclick: (e) => e.stopPropagation(),
+      onmouseenter: () => { hideTip(pic); hidePeek(); },
+    });
     const tileEl = h('div', {
       class: 'tile', role: 'listitem', tabindex: -1, 'data-id': prop.id,
       onclick: () => { hidePeek(); pick(t.id); },
@@ -214,14 +222,36 @@ export function createPropList(handlers) {
       onfocus: () => { if (tileEl.matches(':focus-visible')) peekNow(t); },
       onblur: () => hidePeek(),
       // The name (with its pencil and its bin) over the picture: read first, like a card's title.
-    }, h('div', { class: 'tile-head' }, name, edit, more), pic, sizes, check);
+    }, h('div', { class: 'tile-head' }, name, edit, more), pic, sizes, choice, check);
     const t = {
       id: prop.id, el: tileEl, pic, picture, holder, tag, badge, bar, barFill, name, more, check, sizes, sizesUnit, numberBox,
-      src: undefined, placeholder: '', views: 0, deck: [], deckKey: '', state: undefined, badgeKind: '', fraction: '', label: '', ticked: '',
-      tip: '', propName: '', renaming: false, selected: null, shown: null, tabStop: false,
-      numbers: [], sizesOffer: null, sized: '',
+      choice, src: undefined, placeholder: '', views: 0, deck: [], deckKey: '', state: undefined, badgeKind: '', fraction: '',
+      label: '', ticked: '', tip: '', propName: '', renaming: false, selected: null, shown: null, tabStop: false,
+      numbers: [], sizesOffer: null, sized: '', choiceKey: '',
     };
     return t;
+  }
+
+  /**
+   * The view's buttons on the tile (view.tileChoice: {options: [{value, label, title}], value, title}), or none (null):
+   * one per option, the one of `value` on; a click on another goes to the view (handlers.choose). Touched only when
+   * something changed.
+   */
+  function paintChoice(t, offer) {
+    const key = offer ? JSON.stringify([offer.options, offer.value, offer.title, t.propName]) : '';
+    if (key === t.choiceKey) return;
+    t.choiceKey = key;
+    t.choice.hidden = !offer;
+    t.choice.replaceChildren(...(offer?.options || []).map((o) => {
+      const on = o.value === offer.value;
+      return h('button', {
+        type: 'button', class: `tile-choice-btn${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), title: o.title,
+        onclick: () => { if (!on) handlers.choose?.(t.id, o.value); },
+      }, o.label);
+    }));
+    if (!offer) return;
+    t.choice.title = offer.title;
+    t.choice.setAttribute('aria-label', `${offer.title}: ${t.propName}`);
   }
 
   /**
@@ -527,14 +557,17 @@ export function createPropList(handlers) {
       let st = null;
       let box = null;     // {on, title}: the view's box beside this tile, if it has one
       let offer = null;   // the view's number boxes on it, if it has them (paintSizes)
+      let options = null; // the view's buttons on it, if it has them (paintChoice)
       try {
         st = view.status(prop, ctx);
         box = view.tileCheck?.(prop, ctx) || null;
         offer = view.tileSizes?.(prop, ctx) || null;
+        options = view.tileChoice?.(prop, ctx) || null;
       } catch (e) {
         console.error(e);
       }
       paintSizes(t, offer);
+      paintChoice(t, options);
       checks ||= !!box;
       const ticked = box ? `${box.on}|${box.title}` : '';
       if (ticked !== t.ticked) {

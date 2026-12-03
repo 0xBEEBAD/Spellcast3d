@@ -1254,7 +1254,10 @@ test('arriving at a stage with number boxes on the tiles: a ring out of each box
   const before = rings().length;
   const played = [];
   const { animate } = FakeEl.prototype;
-  FakeEl.prototype.animate = function (frames, timing) { played.push([this.className, timing?.iterations]); return animate.call(this); };
+  FakeEl.prototype.animate = function (frames, timing) {
+    played.push([this.className, timing?.iterations, timing?.duration, frames.at(-1).boxShadow]);
+    return animate.call(this);
+  };
   try {
     list.beckonSizes();
   } finally {
@@ -1263,7 +1266,36 @@ test('arriving at a stage with number boxes on the tiles: a ring out of each box
   const made = rings().slice(before);
   assert.equal(made.length, 1);
   assert.match(made[0].style.cssText, /left: 10px; top: 300px; width: 200px; height: 30px/);
-  assert.deepEqual(played, [['ripple', 1]], 'one ring, once; the boxes themselves do not move');
+  assert.deepEqual(played, [['ripple', 1, 900, '0 0 0 48px rgba(139, 125, 255, 0)']],
+    'one ring, once, reaching 48 px out; the boxes themselves do not move');
+});
+
+test('a stage may put buttons on each tile to pick one of: a click on another goes to the stage alone, the tile is not selected', () => {
+  reset({ props: [prop(1), prop(2)] });
+  const heard = [];
+  const list = createPropList({ select: (id) => heard.push(`select ${id}`), choose: (id, value) => heard.push(`choose ${id} ${value}`) });
+  const picked = { p_1: '1536' };
+  const stage = { ...MESH, tileChoice: (p) => (p.id === 'p_2' ? null : {
+    options: [{ value: '1536', label: '1.5K', title: 'One' }, { value: '1536,1536', label: '1.5K+1.5K', title: 'Two' }],
+    value: picked[p.id], title: 'Passes',
+  }) };
+  list.render(ctxOf(), stage, 'p_1');
+  const row = (n) => list.tile(`p_${n}`).byClass('tile-choice')[0];
+  const buttons = () => row(1).byClass('tile-choice-btn');
+  assert.deepEqual([row(1).hidden, row(2).hidden], [false, true]);
+  assert.deepEqual(buttons().map((b) => [b.textContent, b.classList.contains('on'), b.title]),
+    [['1.5K', true, 'One'], ['1.5K+1.5K', false, 'Two']]);
+  assert.equal(row(1).getAttribute('aria-label'), 'Passes: Barrel');
+  buttons()[0].click();
+  buttons()[1].click();
+  let stopped = 0;
+  row(1).fire('click', { stopPropagation() { stopped += 1; } });
+  assert.deepEqual([heard, stopped], [['choose p_1 1536,1536'], 1], 'the one on is no news; the prop is not selected');
+  picked.p_1 = '1536,1536';
+  list.render(ctxOf(), stage, 'p_1');
+  assert.deepEqual(buttons().map((b) => b.classList.contains('on')), [false, true]);
+  list.render(ctxOf(), MESH, 'p_1');
+  assert.equal(row(1).hidden, true, 'a stage without them');
 });
 
 test('a skipped stage is passed over: the stage after, the stage before, what holds the props back, and the call to action', async () => {
