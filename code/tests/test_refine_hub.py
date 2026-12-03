@@ -435,6 +435,10 @@ def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_
     assert own_model.CAMERA["camera_angle_x"] == pytest.approx(0.3490658503988659)
     # the fingerprint knows a drawn picture from a refinement of a model made here
     plain = asked.model_copy(update={"refine_imported": False})
+    # a textured one is drawn from the four sides where the multi-view models are here; a shape alone, from the front
+    assert [server.drawn_all_round(asked, several) for several in (True, False)] == [True, False]
+    assert server.drawn_all_round(asked.model_copy(update={"textured": False}), True) is False
+    assert server.drawn_all_round(plain, True) is False
     samplers = {"ss": {}, "shape": {}, "tex": {}}
     assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(plain, 1, False, samplers, 1)
     assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(with_front, 1, False, samplers, 1)
@@ -483,6 +487,74 @@ def test_the_drawn_picture_shows_the_model_where_the_engine_projects_it_in_its_o
     alpha = np.asarray(rgba)[:, :, 3]
     covered = np.argwhere(alpha[128] > 127)
     assert abs(covered.max() + 1 - edge) <= 1.0 and abs(256 - edge - covered.min()) <= 1.0
+
+
+def test_the_launcher_prepares_the_artists_own_model_from_the_front_or_all_round(tmp_path: Path,
+                                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    """BatchHooks.own_picture: for a multi-view prop the four sides drawn as RGBA views, front first, each named by
+    its direction; else the front as RGB on black; the shape's picture the front drawing where none was given; the
+    model fitted into the cube."""
+    trimesh = pytest.importorskip("trimesh")
+    torch = pytest.importorskip("torch")
+    import dataclasses
+
+    server = launcher()
+
+    @dataclasses.dataclass
+    class Prepared:                     # (pixal3d.staged.types.Prepared's fields)
+        images: list
+        meta: dict
+        cutout: Any = None
+        mesh: Any = None
+
+    monkeypatch.setattr(server, "staged_module", lambda: types.SimpleNamespace(Prepared=Prepared, PropFailed=RuntimeError))
+    model = tmp_path / "own.glb"
+    box = trimesh.creation.box(extents=[2.0, 4.0, 1.0])
+    box.apply_translation([5.0, 0.0, 0.0])
+    box.export(model)
+    payload = server.GenerateRequest(image_path=str(model), out_path=str(tmp_path / "out.glb"), geometry="hi3d",
+                                     resolution=1536, refine_from=str(model), refine_passes=[1536], refine_imported=True)
+    hooks = server.BatchHooks.__new__(server.BatchHooks)
+    hooks.ahead = server.OpenAhead()
+    hooks.still_there = lambda req: None
+    draw, device = server.own_model.draw, "cuda" if torch.cuda.is_available() else "cpu"
+    monkeypatch.setattr(server.own_model, "draw", lambda drawn, **kwargs: draw(drawn, device=device, size=64, **kwargs))
+    all_round = hooks.own_picture(types.SimpleNamespace(id="p_1", multi=True, payload=payload), matte=None)
+    assert all_round.meta == {"azimuths": [0, 90, 180, 270]} and [im.mode for im in all_round.images] == ["RGBA"] * 4
+    assert all_round.cutout.mode == "RGBA" and float(abs(all_round.mesh[0]).max()) == pytest.approx(0.45, abs=1e-6)
+    front = hooks.own_picture(types.SimpleNamespace(id="p_1", multi=False, payload=payload), matte=None)
+    assert front.meta == {} and [im.mode for im in front.images] == ["RGB"]
+
+
+def test_the_four_sides_are_drawn_through_the_multi_view_cameras(tmp_path: Path) -> None:
+    """own_model.draw(azimuth=...) against the rig as the engine projects a view (pixal3d_mv.camera_to_world, the grid's
+    world frame (x, -z, y)): an L-shaped model's points land on each side's drawing, and not on it mirrored."""
+    trimesh = pytest.importorskip("trimesh")
+    pytest.importorskip("torch")
+    import math
+
+    import numpy as np
+
+    import own_model
+    import pixal3d_mv
+
+    parts = [trimesh.creation.box(extents=[1.0, 1.0, 1.0]), trimesh.creation.box(extents=[0.2, 0.6, 0.2])]
+    parts[1].apply_translation([0.3, 0.75, 0.3])           # a post on top, right and front: no side is its mirror
+    path = tmp_path / "l.glb"
+    trimesh.util.concatenate(parts).export(path)
+    model = own_model.read(str(path))
+    device = "cuda" if __import__("torch").cuda.is_available() else "cpu"
+    f = 128 / math.tan(pixal3d_mv.MV_CAMERA_ANGLE_X / 2)
+    corners = model.points[model.faces].astype(np.float64)        # points inside every face, off the outlines
+    p = np.concatenate([corners.mean(axis=1), (corners * [[0.6], [0.2], [0.2]]).sum(axis=1)])
+    world = np.stack([p[:, 0], -p[:, 2], p[:, 1], np.ones(len(p))], axis=1)
+    for azimuth in pixal3d_mv.VIEW_ORDER:
+        alpha = np.asarray(own_model.draw(model, device=device, size=256, azimuth=azimuth)[1])[:, :, 3] > 127
+        cam = (np.linalg.inv(np.array(pixal3d_mv.camera_to_world(azimuth))) @ world.T).T
+        x = np.clip((f * cam[:, 0] / -cam[:, 2] + 128).astype(int), 0, 255)
+        y = np.clip((-f * cam[:, 1] / -cam[:, 2] + 128).astype(int), 0, 255)
+        on, mirrored = alpha[y, x].mean(), alpha[:, ::-1][y, x].mean()
+        assert on > 0.97 and mirrored < on - 0.05, (azimuth, on, mirrored)
 
 
 def test_the_launcher_reads_a_model_made_here_and_refuses_another(tmp_path: Path) -> None:

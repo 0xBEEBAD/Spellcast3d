@@ -1,9 +1,10 @@
 """The artist's own 3D model, refined by Hi3D (pixal3d_server.BatchHooks, a request's refine_imported). No picture made
-it, so the launcher draws one: the model is fitted into the engine's cube - centred, its largest side FIT - and drawn
-from the front through the multi-view rig's camera (CAMERA; the engine's frame is the GLB's, front towards +Z), in its
-own colours - base colour maps and factors - under a soft light, on black. The pictures' pixel-aligned conditioning
-then sees the model exactly where it lies. The refined model goes back to the place and size the artist's model had
-(back_in_place).
+it, so the launcher draws it for its texture: fitted into the engine's cube - centred, its largest side FIT - and seen
+through the multi-view rig's cameras (CAMERA; the engine's frame is the GLB's, front towards +Z; azimuth 90 from +X, as
+pixal3d_mv.camera_to_world), in its own colours - base colour maps and factors - under a soft light, on black. The
+pictures' pixel-aligned conditioning then sees the model exactly where it lies, from the front alone or from all four
+sides (pixal3d_mv.VIEW_ORDER) for the multi-view models. The refined model goes back to the place and size the
+artist's model had (back_in_place).
 
 numpy / torch / trimesh / Pillow at call time only.
 """
@@ -138,9 +139,11 @@ def back_in_place(rotation: Any, centre: Any, scale: float) -> tuple[tuple[float
     return tuple(tuple(float(x) for x in row) for row in back @ np.asarray(rotation, dtype=np.float64))
 
 
-def draw(model: OwnModel, device: str = "cuda", size: int = SIZE, ambient: float = AMBIENT) -> tuple[Any, Any]:
-    """The model from the front through CAMERA, `ambient` of its light everywhere: (an RGB picture on black, as a
-    cut-out picture is laid on it; the same as RGBA, its alpha the model's coverage), `size` a side."""
+def draw(model: OwnModel, device: str = "cuda", size: int = SIZE, ambient: float = AMBIENT,
+         azimuth: int = 0) -> tuple[Any, Any]:
+    """The model through CAMERA turned to `azimuth` (0 the front), `ambient` of its light everywhere, the rest from
+    LIGHT turned with the camera: (an RGB picture on black, as a cut-out picture is laid on it; the same as RGBA, its
+    alpha the model's coverage), `size` a side."""
     import numpy as np
     import torch
     from PIL import Image
@@ -148,7 +151,9 @@ def draw(model: OwnModel, device: str = "cuda", size: int = SIZE, ambient: float
     dev = torch.device(device)
     verts = torch.as_tensor(model.points, device=dev)
     tris = torch.as_tensor(model.faces, dtype=torch.long, device=dev)
-    eye = np.array([0.0, 0.0, CAMERA["distance"]])
+    a = math.radians(azimuth)
+    turn = np.array([[math.cos(a), 0.0, math.sin(a)], [0.0, 1.0, 0.0], [-math.sin(a), 0.0, math.cos(a)]])
+    eye = turn @ np.array([0.0, 0.0, CAMERA["distance"]])          # 90: from +X
     mvp = perspective(math.degrees(CAMERA["camera_angle_x"]), 1.0, 0.05, 100.0) \
         @ look_at(eye, np.zeros(3), np.array([0.0, 1.0, 0.0]))
     clip = torch.cat([verts, torch.ones_like(verts[:, :1])], dim=1) @ torch.as_tensor(mvp, dtype=torch.float32,
@@ -165,7 +170,8 @@ def draw(model: OwnModel, device: str = "cuda", size: int = SIZE, ambient: float
             (torch.as_tensor(model.normals, device=dev)[corners] * weights[..., None]).sum(1), dim=-1)
         towards_eye = torch.as_tensor(eye, dtype=torch.float32, device=dev) - at
         normal = torch.where((normal * towards_eye).sum(-1, keepdim=True) < 0, -normal, normal)   # both sides lit
-        light = torch.nn.functional.normalize(torch.tensor(LIGHT, dtype=torch.float32, device=dev), dim=0)
+        light = torch.nn.functional.normalize(torch.as_tensor(turn @ np.array(LIGHT), dtype=torch.float32, device=dev),
+                                              dim=0)
         lit = ambient + (1.0 - ambient) * (normal * light).sum(-1, keepdim=True).clamp(0.0, 1.0)
         colour[covered] = _base_colour(model, corners, faces, weights, dev) * lit
     coverage = torch.nn.functional.avg_pool2d(covered.float()[None, None], SUPERSAMPLE)[0, 0]

@@ -1511,12 +1511,12 @@ def glb_steps(px: ModuleType, mesh: Any, attr_layout: Any, resolution: int, req:
     the artist is warned as for a streaked one. A prop the artist deleted meanwhile fails (kind "input") before
     its file is written, and its folder is not made again. `work_folder`: the prop's folder in a batch's work folder,
     where its texture volume waits for the bake (pixal3d_glb.TextureVoxels); None keeps it in RAM."""
-    views = req.views or []
+    views = len(req.views or []) or (len(pixal3d_mv.VIEW_ORDER) if multi else 0)     # (an own model's drawn sides)
     turn = own_model.back_in_place(GLB_ROTATION, *own_model.place(req.refine_from)) \
         if getattr(req, "refine_imported", False) else GLB_ROTATION
     return pixal3d_glb.finish_steps(px, mesh, attr_layout, resolution, req.decimation_target, req.texture_size,
                                     req.out_path, multi, ss_retries, blocked, turn, streak_warning,
-                                    views=len(views), inline=inline, work_folder=work_folder)
+                                    views=views, inline=inline, work_folder=work_folder)
 
 
 def announce(req: GenerateRequest, seed: int, prop: str = "") -> None:
@@ -1791,24 +1791,30 @@ class BatchHooks:
         return prepared
 
     def own_picture(self, req: Any, matte: Callable[[Any], Any]) -> Any:
-        """The artist's own model fitted into the cube, and its pictures drawn from the front (own_model): the texture's
-        - lit softly, RGB on black as a cut-out picture - and, where no front picture was given (shape_cutout), the
-        RGBA Hi3D reads the shape from and frames the prop by."""
+        """The artist's own model fitted into the cube, and its pictures drawn (own_model): the texture's, lit softly -
+        from the front, RGB on black as a cut-out picture, or for a multi-view prop (drawn_all_round) from the four
+        sides as framed RGBA views, the front first - and, where no front picture was given (shape_cutout), the RGBA
+        Hi3D reads the shape from and frames the prop by."""
         self.ahead.take(req.id)                 # (nothing to open for it: the next props' pictures start opening)
         self.still_there(req)
         types = staged_module()
+        sides = list(pixal3d_mv.VIEW_ORDER) if req.multi else [0]
         try:
             model = own_model.read(req.payload.refine_from)
-            image, _ = own_model.draw(model, ambient=own_model.TEXTURE_AMBIENT)
+            drawn = [own_model.draw(model, ambient=own_model.TEXTURE_AMBIENT, azimuth=side) for side in sides]
             given = bool(getattr(req.payload, "shape_picture", None))
             cutout = None if given else own_model.draw(model)[1]
         except Exception as exc:
             raise types.PropFailed(f"Your 3D model could not be read ({exc}).", "input") from None
         print(f"[spellcast] Own model: {len(model.faces)} faces, scaled by {model.scale:.4f} into the cube and drawn "
-              f"from the front for its texture{'' if given else ' and its shape'}.", flush=True)
+              f"from {'the four sides' if req.multi else 'the front'} for its texture"
+              f"{'' if given else ' and from the front for its shape'}.", flush=True)
         if given:
             cutout = self.shape_cutout(req, matte)
-        return types.Prepared(images=[image], meta={}, cutout=cutout, mesh=(model.points, model.faces))
+        mesh = (model.points, model.faces)
+        if req.multi:
+            return types.Prepared(images=[rgba for _, rgba in drawn], meta={"azimuths": sides}, cutout=cutout, mesh=mesh)
+        return types.Prepared(images=[drawn[0][0]], meta={}, cutout=cutout, mesh=mesh)
 
     def shape_cutout(self, req: Any, matte: Callable[[Any], Any]) -> Any:
         """The front picture the artist gave (payload.shape_picture) cut out as any prop's picture is (preprocess):
@@ -2030,10 +2036,12 @@ class BatchRunner:
         plans: dict[str, tuple[BatchItem, int, bool]] = {}
         for payload in body.items:
             views = payload.views or []
-            multi = len(views) >= 2
+            all_round = drawn_all_round(payload, several)
+            multi = len(views) >= 2 or all_round
             error = self._item_problem(payload, multi, several)
             items.append(pixal3d_batch.Item(payload.id, payload.out_path, payload.seed, multi,
-                                            len(views) if multi else 1, payload.resolution, error,
+                                            len(views) or (len(pixal3d_mv.VIEW_ORDER) if all_round else 1),
+                                            payload.resolution, error,
                                             geometry=payload.geometry, textured=without_texture(payload) is None,
                                             refine=len(refining(payload).get("refine_passes", ()))))
             if error is None:
@@ -2269,6 +2277,12 @@ def mesh_to_refine(path: str) -> tuple[Any, Any]:
     if furthest > 0.55:
         raise ValueError(f"it is not a model made here: it reaches {furthest:.2f} from its middle, past the 0.5 of one")
     return points, faces
+
+
+def drawn_all_round(payload: Any, several: bool) -> bool:
+    """The artist's own model, refined with its texture, is drawn from the four sides for the multi-view models -
+    its own texture all round, not the front's alone - where they are on this PC (`several`); else from the front."""
+    return bool(getattr(payload, "refine_imported", False)) and getattr(payload, "textured", True) is not False and several
 
 
 def without_texture(payload: Any) -> dict[str, bool] | None:
