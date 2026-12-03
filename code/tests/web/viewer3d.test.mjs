@@ -24,6 +24,7 @@ registerHooks({
 const THREE = await import('three');
 const { LENS_REACH, LensCamera, OrbitLights, orbitPaths, orbitPlace, surfaceCloud } = await import(new URL('js/viewer3d.js', STATIC));
 const { depthRow, lineOfSight } = await import(new URL('js/paint3d.js', STATIC));
+const { setMotionPref } = await import(new URL('js/shell/anim.js', STATIC));
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -385,10 +386,19 @@ test('the surface of a model as a cloud of points: every part of it near one of 
   // A fine mesh: far fewer points than it has corners.
   const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64));
   assert.ok(surfaceCloud(ball, 16).points.length / 3 < ball.geometry.getAttribute('position').count / 4);
-  assert.deepEqual(surfaceCloud(new THREE.Group()), { points: new Float32Array(0), pad: 0 });
+  // Each also as the middle of the surface's own points in its cell: on the box, within its cell.
+  const { on, step } = surfaceCloud(model, 16);
+  assert.equal(on.length, points.length);
+  for (let i = 0; i < on.length; i += 3) {
+    const q = new THREE.Vector3(on[i], on[i + 1], on[i + 2]);
+    assert.ok(q.distanceTo(cloud[i / 3]) <= step * Math.sqrt(3) / 2 + 1e-6, 'outside its cell');
+    q.applyMatrix4(toBox);
+    assert.ok(Math.abs(q.x) <= sides.x + 1e-6 && Math.abs(q.y) <= sides.y + 1e-6 && Math.abs(q.z) <= sides.z + 1e-6, 'outside the box');
+  }
+  assert.deepEqual(surfaceCloud(new THREE.Group()), { points: new Float32Array(0), pad: 0, on: new Float32Array(0), step: 0 });
 });
 
-test('how deep the model reaches behind the point orbited: what the picture holds of it, a part beside the picture less and less', () => {
+test('how deep the model reaches behind the depth the lens turns about: what the picture holds of it, a part beside the picture less and less', () => {
   const camera = new LensCamera(32, 1, 0.1, 100);
   camera.position.set(0, 0, 4);
   const model = new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2)));
@@ -398,24 +408,127 @@ test('how deep the model reaches behind the point orbited: what the picture hold
     model.position.set(x, y, z);
     v.current.updateMatrixWorld(true);
     camera.updateMatrixWorld();
-    return v.deepBehind(halfHeight);
+    return v.deepBehind(halfHeight, 4);
   };
   const { pad } = surfaceCloud(model);
-  const behind = deepAt(0, 0, -1);                   // its far side 1.1 behind the point the camera turns about
+  const behind = deepAt(0, 0, -1);                   // its far side 1.1 behind the depth 4 ahead of the camera
   assert.ok(behind >= 1.1 && behind <= 1.1 + 2 * pad, `${behind}`);
-  assert.equal(deepAt(0, 0, 1), 0, 'in front of that point: nothing lies behind it');
+  assert.equal(deepAt(0, 0, 1), 0, 'in front of that depth: nothing lies behind it');
   assert.ok(near(deepAt(0.5, -0.5, -1), behind, 1e-6), 'anywhere in the picture: the same');
+  assert.ok(near(v.deepBehind(halfHeight, 3), behind + 1, 1e-6), 'behind a nearer depth: that much deeper');
   // Beside the picture: less and less, and nothing from a quarter of the picture's half size out.
   const edge = deepAt(halfHeight * 1.125 + 0.1 + pad, 0, -1);
   assert.ok(edge > behind * 0.4 && edge < behind * 0.6, `${edge}`);
   assert.equal(deepAt(halfHeight * 1.25 + 0.1 + pad + 0.01, 0, -1), 0);
   assert.equal(deepAt(0, -(halfHeight * 1.25 + 0.1 + pad + 0.01), -1), 0);
   // The camera holds its lens back by it.
-  camera.deepest = (h) => v.deepBehind(h);
+  camera.deepest = (h, distance) => v.deepBehind(h, distance);
   camera.perspective = -7;
   deepAt(0, 0, -1);
   assert.ok(near(camera.lens().far, 4 + behind, 1e-6));
-  assert.equal(Object.getPrototypeOf(viewer).deepBehind.call({ current: null }, halfHeight), 0, 'no model: nothing');
+  assert.equal(Object.getPrototypeOf(viewer).deepBehind.call({ current: null }, halfHeight, 4), 0, 'no model: nothing');
+});
+
+/** A body a unit a side round the origin with a nose on its front (+z) side, in a viewer of its own with `camera`. */
+function nosed(camera) {
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1));
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.3));
+  nose.position.z = 0.65;                            // its tip at z 0.8, the body's front at 0.5
+  const model = new THREE.Group().add(body, nose);
+  const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), {
+    camera, current: new THREE.Group().add(model), dirty: false, focusedAt: null, focusing: false,
+  });
+  v.current.updateMatrixWorld(true);
+  return { v, model };
+}
+
+test('where the artist looks: the surface in the middle of the picture, a nearer part beside it not taken for it', () => {
+  const camera = new LensCamera(32, 1, 0.1, 100);
+  const { v, model } = nosed(camera);
+  const aheadFrom = (x, y, z, turned = 0) => {
+    camera.position.set(x, y, z);
+    camera.rotation.y = turned;
+    camera.updateMatrixWorld();
+    return v.focusAhead();
+  };
+  const about = (a, b) => near(a, b, 0.02);          // (the surface is known a hundredth of the model apart)
+  assert.ok(about(aheadFrom(0, 0, 4), 3.2), `the nose's tip: ${aheadFrom(0, 0, 4)}`);
+  assert.ok(about(aheadFrom(0.3, 0, 4), 3.5), `the body beside the nose, though the nose is nearer: ${aheadFrom(0.3, 0, 4)}`);
+  assert.ok(about(aheadFrom(-0.3, 0.3, 4), 3.5));
+  assert.ok(about(aheadFrom(4, 0, 0, Math.PI / 2), 3.5), 'from the side: that side');
+  // Nothing in the middle of the picture: the part nearest to it, the body's corner edge and what lies just round it.
+  assert.ok(near(aheadFrom(2, 0, 4), 3.5, 0.05), `${aheadFrom(2, 0, 4)}`);
+  assert.equal(aheadFrom(0, 0, 4, Math.PI), 0, 'the model behind the camera: nothing is looked at');
+  // Where the model stands and how large it is does not count.
+  model.scale.setScalar(3);
+  model.position.set(5, 0, 0);
+  v.current.updateMatrixWorld(true);
+  assert.ok(near(aheadFrom(5, 0, 12), 9.6, 0.06));
+  assert.equal(Object.getPrototypeOf(viewer).focusAhead.call({ current: null }), 0, 'no model: nothing');
+});
+
+test('a bent lens turns about the surface looked at, which keeps its size: there at once for a model just shown, gliding as the view passes to another part', (t) => {
+  globalThis.document ??= { documentElement: { dataset: {} } };
+  t.after(() => setMotionPref('full'));
+  setMotionPref('full');
+  const camera = new LensCamera(32, 1, 0.1, 100);
+  camera.position.set(0, 0, 4);                      // orbits the origin, the body's middle
+  const { v } = nosed(camera);
+  const shows = (x, y, z) => new THREE.Vector3(x, y, z).project(camera).x;
+  camera.updateMatrixWorld();
+  const tip = shows(0.1, 0, 0.8);
+  const back = shows(0.5, 0, -0.5);
+  // As a camera sees: no focus to keep.
+  v.refocus(0);
+  assert.deepEqual([camera.lead, v.dirty, v.focusedAt], [0, false, null]);
+  // Bent: the lens turns about the nose's tip, 0.8 before the point orbited, at once.
+  camera.perspective = -1;
+  v.refocus(1000);
+  assert.ok(near(camera.lead, 0.8, 0.02) && near(camera.focusAt(), 3.2, 0.02) && v.dirty && !v.focusing, `${camera.lead}`);
+  assert.ok(near(shows(0.1, 0, 0.8), tip, tip * 0.02), 'the tip looked at shows as large as through the camera');
+  assert.ok(shows(0.5, 0, -0.5) > back * 1.5, 'what lies behind it larger');
+  // Nothing moves: nothing is asked of the frames.
+  v.dirty = false;
+  v.refocus(5000);
+  assert.deepEqual([v.dirty, v.focusing], [false, false]);
+  // The view passes to the body beside the nose, 0.5 before the point orbited: the focus goes there in time ...
+  camera.position.x = 0.3;
+  camera.about.x = 0.3;
+  v.dirty = true;
+  v.refocus(5150);
+  const part = (0.8 - camera.lead) / 0.3;
+  assert.ok(near(part, 1 - Math.exp(-1), 0.08) && v.focusing, `${part} of the way after its time`);
+  v.dirty = false;
+  v.refocus(5300);
+  assert.ok(camera.lead < 0.8 - 0.3 * 0.8 && v.dirty && v.focusing, 'it goes on with nothing else moving, and asks for the frame');
+  v.refocus(9000);
+  assert.ok(near(camera.lead, 0.5, 0.02) && !v.focusing);
+  // ... moving in and out changes nothing of it ...
+  const lead = camera.lead;
+  camera.position.z = 2;
+  v.dirty = true;
+  v.refocus(9016);
+  assert.ok(near(camera.lead, lead, 1e-3) && near(camera.focusAt(), 1.5, 0.02));
+  camera.position.z = 0.55;                          // (at the surface: the lens never turns about the camera's own plane)
+  camera.lead = 0.5;
+  assert.equal(camera.focusAt(), 0.2);
+  // ... and with "Reduced" animations, or another model shown, it is there at once.
+  camera.position.set(0, 0, 4);
+  camera.about.x = 0;
+  setMotionPref('reduced');
+  v.dirty = true;
+  v.refocus(9032);
+  assert.ok(near(camera.lead, 0.8, 0.02) && !v.focusing);
+  setMotionPref('full');
+  camera.position.x = 0.3;
+  camera.about.x = 0.3;
+  v.focusedAt = null;
+  v.refocus(9048);
+  assert.ok(near(camera.lead, 0.5, 0.02) && !v.focusing);
+  // Set back to a camera's own: the next bend starts anew.
+  camera.perspective = 1;
+  v.refocus(9064);
+  assert.equal(v.focusedAt, null);
 });
 
 test('the painter reads the camera through its lens: a pointer\'s line of sight, and how deep a point lies', () => {
