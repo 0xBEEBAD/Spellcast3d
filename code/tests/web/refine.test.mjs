@@ -213,9 +213,13 @@ async function mount(props, hi3d = { available: true, code: true }, examples = [
     REFINE.update(ctx);
     await settle();
   };
-  const [original, refined] = host.byClass('sv-viewer-tools')[0].byClass('seg-btn');
+  // "Original | Refined 1 | …": built anew for each list of refinements, so asked for each time
+  const buttons = () => host.byClass('rf-sides')[0].byClass('seg-btn');
+  const button = (label) => buttons().find((b) => b.textContent === label);
   return {
-    host, ctx, update, original, refined,
+    host, ctx, update, button,
+    pick: (label) => button(label).click(),
+    switchSays: () => buttons().map((b) => `${b.textContent}${b.classList.contains('on') ? '*' : ''}${b.disabled ? ' (off)' : ''}`),
     go: host.byClass('ms-go')[0],
     brushes: () => !host.byClass('pt-layer')[0].hidden,
     side: (words) => host.byClass('sv-foot')[0].all((e) => e.tagName === 'BUTTON' && e.textContent.includes(words))[0],
@@ -337,46 +341,59 @@ test('Hi3D’s AI models still on their way: the panel follows the download, and
   assert.equal(note.hidden, true);
 });
 
-test('"Original | Refined": the refined model shows first, the kept original a click away; the brushes work on the prop’s model alone', async () => {
+test('"Original | Refined 1 | Refined 2 | …": the latest refinement shows first, the original and each earlier one a click away; the brushes work on the prop’s model alone', async () => {
   const v = await mount([prop(1, { refined: 1 })]);
-  const on = () => [v.original, v.refined].map((b) => b.classList.contains('on'));
-  assert.deepEqual([v.original.textContent, v.refined.textContent], ['Original', 'Refined']);
-  assert.deepEqual([on(), v.refined.disabled], [[false, true], false]);
+  assert.deepEqual(v.switchSays(), ['Original', 'Refined 1*']);
   assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'), 'the refined model: the prop’s own');
   assert.equal(v.brushes(), true);
-  v.original.click();
+  v.pick('Original');
   await settle();
   assert.ok(viewer.shown.at(-1).includes(ORIGINAL), 'the model as it was, kept beside the refined one');
-  assert.deepEqual([on(), v.brushes()], [[true, false], false], 'the kept original is never sculpted');
-  v.refined.click();
+  assert.deepEqual([v.switchSays(), v.brushes()], [['Original*', 'Refined 1'], false], 'the kept original is never sculpted');
+  v.pick('Refined 1');
   await settle();
   assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'));
-  assert.deepEqual([on(), v.brushes()], [[false, true], true]);
-  // A model not refined yet is the original, with the brushes; "Refined" cannot be picked.
+  assert.deepEqual([v.switchSays(), v.brushes()], [['Original', 'Refined 1*'], true]);
+  // Refined three times: a button for each, the earlier ones' kept models a click away, never sculpted.
+  const kept = (n) => `mesh/refined-${n}.glb`;
+  const thrice = await mount([prop(1, { mesh: { unrefined: ORIGINAL, refined: { passes: [1536, 1536, 1536], kept: [kept(1), kept(2)] } } })]);
+  assert.deepEqual(thrice.switchSays(), ['Original', 'Refined 1', 'Refined 2', 'Refined 3*']);
+  for (const [label, file, brushes] of [['Refined 2', kept(2), false], ['Refined 1', kept(1), false],
+    ['Original', ORIGINAL, false], ['Refined 3', 'mesh/mesh.glb', true]]) {
+    thrice.pick(label);
+    await settle();
+    assert.ok(viewer.shown.at(-1).includes(file), label);
+    assert.equal(thrice.brushes(), brushes, label);
+  }
+  assert.match(thrice.button('Refined 2').title, /refinement 2 made it/);
+  // A refinement from before they were kept has no button; the others keep their numbers.
+  assert.deepEqual((await mount([prop(1, { refined: 2 })])).switchSays(), ['Original', 'Refined 2*']);
+  // A model not refined yet is the original, with the brushes; "Refined 1" cannot be picked.
   const plain = await mount([prop(1)]);
-  assert.deepEqual([[plain.original, plain.refined].map((b) => b.classList.contains('on')), plain.refined.disabled], [[true, false], true]);
+  assert.deepEqual(plain.switchSays(), ['Original*', 'Refined 1 (off)']);
   assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'));
   assert.equal(plain.brushes(), true);
   assert.equal(plain.chip(), 'Not chosen: stays as it was made');
   assert.equal(plain.side('Reset to the original mesh').hidden, true);
   assert.equal(plain.side('Refine this model').disabled, false);
   // A click on "Original" there changes nothing - and the refinement that follows shows itself, not the kept original.
-  plain.original.click();
+  plain.pick('Original');
   await settle();
   store.project.props[0] = prop(1, { refined: 1 });
   store.bust['mesh:p_1'] = 12345;         // (a finished job's: the file is another one)
   await plain.update();
   assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'));
-  assert.deepEqual([plain.original, plain.refined].map((b) => b.classList.contains('on')), [false, true]);
+  assert.deepEqual(plain.switchSays(), ['Original', 'Refined 1*']);
   assert.equal(plain.brushes(), true);
   // ... as one more refinement does while the artist looks at the original.
-  plain.original.click();
+  plain.pick('Original');
   await settle();
   assert.ok(viewer.shown.at(-1).includes(ORIGINAL));
-  store.project.props[0] = prop(1, { refined: 2 });
+  store.project.props[0] = prop(1, { mesh: { unrefined: ORIGINAL, refined: { passes: [1536, 1536], kept: ['mesh/refined-1.glb'] } } });
   store.bust['mesh:p_1'] = 12346;
   await plain.update();
   assert.ok(viewer.shown.at(-1).includes('mesh/mesh.glb'));
+  assert.deepEqual(plain.switchSays(), ['Original', 'Refined 1', 'Refined 2*'], 'a button more, the new one on');
   // Smooth or Sharpen taken up: the model shows its bare shape (the map view None).
   viewer.setView('all');
   plain.host.byClass('pt-tool').find((b) => b.getAttribute('aria-label') === 'Smooth').click();
@@ -389,7 +406,7 @@ test('"Original | Refined": the refined model shows first, the kept original a c
   assert.equal(said(plain).some((words) => /no texture/.test(words)), false);
   // A model that cannot be refined: nothing to compare, no switch, the reason said once, under its name.
   const none = await mount([prop(1, { images: { chosen: 'images/0002.png', candidates: ['images/0001.png', 'images/0002.png'] } })]);
-  assert.equal(none.original.parentNode.hidden, true);
+  assert.equal(none.host.byClass('rf-sides')[0].hidden, true);
   assert.equal(none.side('Refine this model').disabled, true);
   const reason = 'Made from an older picture: make it again in 3D first';
   assert.equal(none.host.all((e) => !e.hidden && e.children.length === 1 && typeof e.children[0] === 'string'
@@ -448,7 +465,7 @@ test('"Reset to the original mesh": asked first, then the prop has its model as 
   assert.equal(store.project.props[0].mesh.refined, undefined);
   const now = viewer.shown.at(-1);
   assert.ok(now.includes('mesh/mesh.glb') && now !== refinedUrl, 'the same file name holds another model: it is loaded anew');
-  assert.deepEqual([v.refined.disabled, v.original.classList.contains('on'), back.hidden], [true, true, true]);
+  assert.deepEqual([v.switchSays(), back.hidden], [['Original*', 'Refined 1 (off)'], true]);
   assert.equal(v.brushes(), true, 'the brushes are on the model that is back');
   assert.equal(REFINE.status(store.project.props[0]).message, 'Not chosen: stays as it was made');
 });
@@ -490,8 +507,7 @@ test('"Skip | 1024 | 1536" on every tile with a model: the model\'s own grid whe
 
 test('"Original" stays on while the prop is read again; only another refinement shows the refined model', async () => {
   const v = await mount([prop(1, { refined: 1 })]);
-  const on = () => [v.original, v.refined].map((b) => b.classList.contains('on'));
-  v.original.click();
+  v.pick('Original');
   await settle();
   // The project read again (a job done anywhere), the artist's own pick on the tile answered: the same model, new objects.
   store.project = { ...store.project, props: JSON.parse(JSON.stringify(store.project.props)) };
@@ -500,12 +516,12 @@ test('"Original" stays on while the prop is read again; only another refinement 
   REFINE.chooseTile('p_1', '1536');
   await flushSettings();
   await v.update();
-  assert.deepEqual(on(), [true, false]);
+  assert.deepEqual(v.switchSays(), ['Original*', 'Refined 1']);
   assert.ok(viewer.shown.at(-1).includes(ORIGINAL));
   store.project.props[0] = prop(1, { refined: 2 });
   store.bust['mesh:p_1'] = 777;
   await v.update();
-  assert.deepEqual(on(), [false, true], 'refined once more');
+  assert.deepEqual(v.switchSays(), ['Original', 'Refined 2*'], 'refined once more');
 });
 
 test('a prop a 3D job has offers no pick on its tile and takes none; nor does one without a model, or a PC that makes no 3D', async () => {

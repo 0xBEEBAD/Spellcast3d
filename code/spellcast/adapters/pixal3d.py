@@ -45,9 +45,9 @@ import httpx
 
 from .. import gpu, paths
 from ..install import models
-from ..projects import (GEOMETRIES, REFINED_BEFORE, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views,
-                        front_given, mesh_fresh, mesh_geometry, mesh_source, refine_passes, refine_side,
-                        refine_textured, refined_sides, tileable_prop)
+from ..projects import (GEOMETRIES, REFINED_BEFORE, REFINED_KEPT, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError,
+                        effective_views, front_given, mesh_fresh, mesh_geometry, mesh_source, refine_passes,
+                        refine_side, refine_textured, refined_models, refined_sides, tileable_prop)
 from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, BatchItem, LaunchSpec, StageError,
                    ToolAdapter, ToolNeedsRestart)
 
@@ -132,6 +132,12 @@ def back_picture(prop: dict[str, Any], prop_dir: Path) -> tuple[Path, list[int] 
     if view is not None and isinstance(view.get("src"), str) and (prop_dir / view["src"]).is_file():
         return prop_dir / view["src"], view.get("rect")
     return prop_dir / shown["path"], None
+
+
+def _kept_as(mesh: dict[str, Any]) -> str:
+    """The name the prop's refined model is kept under in its mesh folder when it is refined once more: that of the
+    model of its latest refinement (projects.REFINED_KEPT, numbered as refined_models counts them)."""
+    return REFINED_KEPT(len(refined_models(mesh)))
 
 
 def _calibration_due(info: gpu.GpuInfo | None) -> dict[str, str]:
@@ -384,18 +390,20 @@ class Pixal3DAdapter(ToolAdapter):
                  "textured": result.get("textured") is not False}
         if request.body.get("refine_from"):
             # The model stays the one its geometry made - or the artist's own, with its import's record and source -,
-            # refined: in which passes so far, each by the picture of which side, and what the model said of itself
-            # before the first of them (projects.ProjectStore.unrefine gives that back with the model kept beside it).
+            # refined: in which passes so far, each by the picture of which side, the models the refinements before
+            # this one made (kept by _complete), and what the model said of itself before the first of them
+            # (projects.ProjectStore.unrefine gives that back with the model kept beside it).
             was = prop.get("mesh") or {}
             earlier = was.get("refined") if isinstance(was.get("refined"), dict) else {}
             before = earlier.get("before") or {key: was.get(key) for key in REFINED_BEFORE}
             done = earlier.get("passes") if isinstance(earlier.get("passes"), list) else []
             passes = request.body["refine_passes"]
             side = "back" if request.body.get("shape_back") else "front"
+            kept = [*refined_models(was)[:-1], f"mesh/{_kept_as(was)}"] if was.get("unrefined") else []
             patch.update(geometry=was.get("geometry"), source=was.get("source"), imported=was.get("imported"),
                          unrefined=f"mesh/{UNREFINED}",
                          refined={"passes": [*done, *passes], "sides": [*refined_sides(was), *[side] * len(passes)],
-                                  "before": before})
+                                  "kept": kept, "before": before})
         return patch
 
     async def _start(self, ctx: BatchContext, requests: dict[str, _Request]) -> None:
@@ -588,11 +596,13 @@ class Pixal3DAdapter(ToolAdapter):
                     return
                 raise StageError(NO_GLB)
             try:
-                # The model as it was - the file refined - is kept once: a model the record calls refined has its
-                # original beside it (a file of that name without the record's word is an older model's, left by a
-                # save that failed).
-                if request.body.get("refine_from") and not (item.prop.get("mesh") or {}).get("unrefined"):
-                    shutil.copy2(request.body["refine_from"], request.out.with_name(UNREFINED))
+                # The model as it was - the file refined - is kept: the first time as the original (a model the record
+                # calls refined has it beside it; a file of that name without the record's word is an older model's,
+                # left by a save that failed), after that as the model the refinement before made (_kept_as).
+                if request.body.get("refine_from"):
+                    was = item.prop.get("mesh") or {}
+                    keep = request.out.parent / _kept_as(was) if was.get("unrefined") else request.out.with_name(UNREFINED)
+                    shutil.copy2(request.body["refine_from"], keep)
                 os.replace(request.partial, request.out)
             except OSError:
                 raise StageError(f"Could not save mesh/{request.out.name}: it may be open in another program. "

@@ -104,6 +104,22 @@ export function refinedSides(box) {
   const sides = Array.isArray(refined?.sides) ? refined.sides.filter((side) => REFINE_SIDES.includes(side)) : [];
   return [...Array(Math.max(0, passes.length - sides.length)).fill('front'), ...sides];
 }
+const REFINED_KEPT = /^mesh\/refined-\d+\.glb$/;
+/**
+ * The model each of the prop's refinements made, oldest first, the last one being the prop's own (mesh.glb): the files
+ * kept of the earlier ones (mesh.refined.kept), null for one not kept - a refinement from before they were, counted one
+ * a pass. [] for a model never refined (projects.refined_models).
+ */
+export function refinedModels(box) {
+  const mesh = box?.mesh || {};
+  const refined = mesh.refined;
+  if (!refined || typeof refined !== 'object' || Array.isArray(refined) || !Object.keys(refined).length || !mesh.glb) {
+    return [];
+  }
+  let kept = refined.kept;
+  if (!Array.isArray(kept)) kept = Array(Math.max(0, (Array.isArray(refined.passes) ? refined.passes.length : 0) - 1)).fill(null);
+  return [...kept.map((k) => (typeof k === 'string' && REFINED_KEPT.test(k) ? k : null)), mesh.glb];
+}
 /**
  * The side whose picture Hi3D reads the next refinement of the prop's model by: a model last refined by its front is
  * refined by its back the next time, where the prop has a picture of it (`back`), then by its front again

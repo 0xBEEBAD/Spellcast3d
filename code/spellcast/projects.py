@@ -321,8 +321,13 @@ UNSCULPTED = "unsculpted.glb"
 # never takes), so that "Reset shape" works again on the model that is back.
 UNREFINED = "unrefined.glb"
 UNREFINED_UNSCULPTED = "unrefined-unsculpted.glb"
+# The model each refinement made is kept too, once the next one goes over it, so that 3D-Refine can show every one:
+# the n-th as REFINED_KEPT(n) (refined_models). They go with the original (unrefine) and with a model made anew.
+REFINED_KEPT = "refined-{}.glb".format
+_REFINED_KEPT = re.compile(r"mesh/refined-\d+\.glb")
 # mesh.refined: {"passes": the grids of its passes so far, "sides": the side each read its shape by (refined_sides),
-# "before": what is kept of the record of the model as it was}.
+# "kept": the models of the refinements before the last one, oldest first (refined_models), "before": what is kept of
+# the record of the model as it was}.
 REFINED_BEFORE = ("stats", "geometry", "textured", "source", "unsculpted")
 # The passes a refinement request may name, each by the grid it ends at: one, or two with the second at 1536 (Hi3D's
 # finest pass, after its 1024 pass or twice). The launcher (pixal3d_server.py REFINE_PASSES), the engine and the page
@@ -636,6 +641,21 @@ def refined_sides(mesh: Mapping[str, Any]) -> list[str]:
     return [*["front"] * (len(passes) - len(sides)), *sides]
 
 
+def refined_models(mesh: Mapping[str, Any]) -> list[str | None]:
+    """The model each of the prop's refinements made, oldest first, the last one being the prop's own (mesh.glb): the
+    files kept of the earlier ones (mesh.refined.kept), None for one not kept - a refinement from before they were,
+    counted one a pass (as every refinement runs since the passes are picked on the tiles). [] for a model never
+    refined. rules.js refinedModels gives the same."""
+    refined = mesh.get("refined")
+    if not refined or not isinstance(refined, dict) or not mesh.get("glb"):
+        return []
+    kept = refined.get("kept")
+    if not isinstance(kept, list):
+        passes = refined.get("passes") if isinstance(refined.get("passes"), list) else []
+        kept = [None] * max(0, len(passes) - 1)
+    return [*[k if isinstance(k, str) and _REFINED_KEPT.fullmatch(k) else None for k in kept], mesh["glb"]]
+
+
 def refine_side(mesh: Mapping[str, Any], back: bool) -> str:
     """The side whose picture Hi3D reads the next refinement of the prop's 3D model by, "front" or "back". Hi3D reads
     one picture, so a model last refined by its front is refined by its back the next time - where the prop has a
@@ -932,6 +952,15 @@ def _unlink_quietly(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def _drop_refinements(folder: Path) -> None:
+    """The files refinements keep in the prop's mesh folder `folder` go: the original (UNREFINED, UNREFINED_UNSCULPTED)
+    and the model each refinement made (REFINED_KEPT) - once the model is made anew, or is the original again."""
+    for name in (UNREFINED, UNREFINED_UNSCULPTED):
+        _unlink_quietly(folder / name)
+    for kept in folder.glob(REFINED_KEPT("*")):
+        _unlink_quietly(kept)
 
 
 def _move_quietly(path: Path, to: Path) -> bool:
@@ -2111,8 +2140,7 @@ class ProjectStore:
                 if not patch.get("refined"):            # a model made anew: nothing of an earlier refinement is its
                     block.pop("refined", None)
                     block.pop("unrefined", None)
-                    _unlink_quietly(kept / UNREFINED)
-                    _unlink_quietly(kept / UNREFINED_UNSCULPTED)
+                    _drop_refinements(kept)
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D
@@ -2476,7 +2504,7 @@ class ProjectStore:
                 block["unsculpted"] = f"{PurePosixPath(glb).parent}/{UNSCULPTED}"
             _shape_changed(prop, sculpted=sculpted)
             out = copy.deepcopy(prop)
-        _unlink_quietly(original)
+        _drop_refinements(original.parent)
         return out
 
     @staticmethod

@@ -18,8 +18,9 @@ from spellcast import paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.adapters.pixal3d import REFINE_NO_FRONT, REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
-from spellcast.projects import (MADE_AGAIN, REFINE_PASSES, UNREFINED, UNREFINED_UNSCULPTED, UNSCULPTED, ProjectError,
-                                ProjectStore, mesh_grid, mesh_source, refine_choices, refine_passes)
+from spellcast.projects import (MADE_AGAIN, REFINE_PASSES, REFINED_KEPT, UNREFINED, UNREFINED_UNSCULPTED, UNSCULPTED,
+                                ProjectError, ProjectStore, mesh_grid, mesh_source, refine_choices, refine_passes,
+                                refined_models)
 from spellcast.server import MODEL_STAGES
 from test_core import PNG
 from test_sculpt_hub import MODEL, TRIANGLE, UP, glb_bytes, hub  # noqa: F401  (the fixture)
@@ -195,20 +196,40 @@ def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(
     assert mesh["glb"] == MODEL and (folder / MODEL).read_bytes() == REFINED + b"\x01"
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE and mesh["unrefined"] == f"mesh/{UNREFINED}"
     assert mesh["geometry"] == "pixal3d", "the model stays the one its geometry made"
-    assert mesh["refined"] == {"passes": [1536], "sides": ["front"], "before": {
+    assert mesh["refined"] == {"passes": [1536], "sides": ["front"], "kept": [], "before": {
         "stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"}, "geometry": "pixal3d", "textured": True,
         "source": store.get_prop("P", pid)["images"]["chosen"], "unsculpted": None}}
     assert (mesh["stats"]["seconds"], mesh["stats"]["resolution"]) == (500.0, 1536)
     assert store.get_prop("P", pid)["retopo"]["stale"] is True, "what was made from the model is of an older one"
-    # refined once more: its pass follows the first one, the original stays the model before the first time
+    assert refined_models(mesh) == [MODEL]
+    # refined once more: its pass follows the first one, the original stays the model before the first time, and
+    # the model the first refinement made is kept as that refinement's
+    first = (folder / MODEL).read_bytes()
     mesh = refined_once(store, pid, folder, passes=[1536])["mesh"]
     assert mesh["refined"]["passes"] == [1536, 1536] and mesh["refined"]["before"]["stats"]["seconds"] == 200.0
     assert (folder / "mesh" / UNREFINED).read_bytes() == MADE
+    assert mesh["refined"]["kept"] == [f"mesh/{REFINED_KEPT(1)}"] and (folder / "mesh" / REFINED_KEPT(1)).read_bytes() == first
+    (folder / MODEL).write_bytes(REFINED + b"the second")
+    mesh = refined_once(store, pid, folder, passes=[1536])["mesh"]
+    assert refined_models(mesh) == [f"mesh/{REFINED_KEPT(1)}", f"mesh/{REFINED_KEPT(2)}", MODEL]
+    assert (folder / "mesh" / REFINED_KEPT(2)).read_bytes() == REFINED + b"the second"
     # a model made anew: nothing of the refinement is its
     (folder / MODEL).write_bytes(MADE)
     fresh = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "geometry": "pixal3d", "stats": {"seed": 1}})["mesh"]
-    assert fresh.get("refined") is None and fresh.get("unrefined") is None
-    assert not (folder / "mesh" / UNREFINED).exists()
+    assert fresh.get("refined") is None and fresh.get("unrefined") is None and refined_models(fresh) == []
+    assert sorted(f.name for f in (folder / "mesh").iterdir()) == [Path(MODEL).name]
+
+
+def test_the_models_of_the_refinements_are_those_kept_and_the_props_own(tmp_path: Path) -> None:
+    """projects.refined_models: one a refinement, the last the prop's own model; a refinement from before they were
+    kept counts one a pass and has none; a record that names another file names none."""
+    mesh = lambda **refined: {"glb": MODEL, "refined": refined}     # noqa: E731
+    assert refined_models({"glb": MODEL}) == [] and refined_models({"glb": None, "refined": {"passes": [1536]}}) == []
+    assert refined_models(mesh(passes=[1536])) == [MODEL]
+    assert refined_models(mesh(passes=[1536, 1536, 1024])) == [None, None, MODEL], "before they were kept"
+    assert refined_models(mesh(passes=[1536] * 3, kept=[None, "mesh/refined-2.glb"])) == [None, "mesh/refined-2.glb", MODEL]
+    for wrong in ("mesh/mesh.glb", "../refined-1.glb", "mesh/refined-1.glb/x", "images/refined-1.glb", 7):
+        assert refined_models(mesh(passes=[1536] * 2, kept=[wrong])) == [None, MODEL], wrong
 
 
 def test_back_to_the_original(tmp_path: Path) -> None:
@@ -221,8 +242,10 @@ def test_back_to_the_original(tmp_path: Path) -> None:
     with pytest.raises(ProjectError) as said:
         store.unrefine("P", pid, "mesh/another.glb")
     assert str(said.value) == MADE_AGAIN and said.value.status_code == 409
+    refined_once(store, pid, folder)
+    assert (folder / "mesh" / REFINED_KEPT(1)).is_file()
     back = store.unrefine("P", pid, MODEL)["mesh"]
-    assert (folder / MODEL).read_bytes() == MADE and not (folder / "mesh" / UNREFINED).exists()
+    assert (folder / MODEL).read_bytes() == MADE and sorted(f.name for f in (folder / "mesh").iterdir()) == [Path(MODEL).name]
     assert back.get("refined") is None and back.get("unrefined") is None
     assert (back["stats"]["seconds"], back["geometry"], back["textured"], back["source"]) == (
         200.0, "pixal3d", True, store.get_prop("P", pid)["images"]["chosen"])
@@ -454,8 +477,10 @@ def test_a_sculpted_model_refined_and_reset_is_sculpted_again_with_its_shape_as_
     # the refined model sculpted and refined once more: its own shape as made goes, the original's stays
     store.sculpt("P", pid, MODEL, shape, shape)
     assert (folder / "mesh" / UNSCULPTED).read_bytes() == REFINED + b"\x01"
+    sculpted_refined = (folder / MODEL).read_bytes()
     refined_once(store, pid, folder)
-    assert names() == [Path(MODEL).name, UNREFINED_UNSCULPTED, UNREFINED]
+    assert names() == [Path(MODEL).name, REFINED_KEPT(1), UNREFINED_UNSCULPTED, UNREFINED]
+    assert (folder / "mesh" / REFINED_KEPT(1)).read_bytes() == sculpted_refined, "the first refinement as the brushes left it"
     back = store.unrefine("P", pid, MODEL)["mesh"]
     assert (folder / MODEL).read_bytes() == sculpted and isinstance(back["sculpted"], int)
     assert back["unsculpted"] == f"mesh/{UNSCULPTED}" and names() == [Path(MODEL).name, UNSCULPTED]

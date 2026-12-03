@@ -478,6 +478,25 @@ def test_whether_a_refinement_makes_the_texture_again_is_the_hubs() -> None:
     assert [refine_textured(mesh) for mesh in meshes[3::4]] == [False, False, True, True], "imported, not refined"
 
 
+def test_the_models_of_the_refinements_are_the_hubs() -> None:
+    """rules.js refinedModels == projects.refined_models: a model never refined, refined before the refinements' models
+    were kept, with them kept (some missing), with a record that names other files, is no list, or has no model."""
+    from spellcast.projects import refined_models
+
+    records = [None, {}, "refined", {"passes": [1536]}, {"passes": [1536, 1536, 1024]}, {"passes": "1536"},
+               {"passes": [1536] * 3, "kept": ["mesh/refined-1.glb", "mesh/refined-2.glb"]},
+               {"passes": [1536] * 3, "kept": [None, "mesh/refined-2.glb"]}, {"passes": [1536], "kept": []},
+               {"passes": [1536] * 2, "kept": ["mesh/mesh.glb"]}, {"passes": [1536] * 2, "kept": ["../refined-1.glb"]},
+               {"passes": [1536] * 2, "kept": [7]}, {"passes": [1536] * 2, "kept": "mesh/refined-1.glb"}]
+    meshes = [{"glb": glb, "refined": record} for record in records for glb in ("mesh/mesh.glb", None)]
+    script = (f"import {{ refinedModels }} from {json.dumps(RULES.as_uri())};\n"
+              f"console.log(JSON.stringify({json.dumps(meshes)}.map((mesh) => refinedModels({{ mesh }}))));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == [refined_models(mesh) for mesh in meshes]
+    assert [len(refined_models(mesh)) for mesh in meshes[::2]] == [0, 0, 0, 1, 3, 1, 3, 3, 1, 2, 2, 2, 2]
+
+
 def test_the_side_a_refinement_reads_is_the_hubs() -> None:
     """rules.js REFINE_SIDES / refinedSides / refineSide == projects.REFINE_SIDES / refined_sides / refine_side: a model
     never refined, refined before the sides were noted, by either side last, with a record that is no list or names

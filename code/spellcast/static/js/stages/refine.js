@@ -13,9 +13,10 @@
 // where its model may take it, rules.js refineChoices), and "3D-Refine more" in the viewport's lower-left corner refines
 // the chosen props' models as they are now - a refined one once more - with "Textures now: NO" to its right, their shapes
 // alone (plain grey maps: quicker, for props Omni-Texture paints anyway). The workbench shows the prop's model:
-// "Original | Refined" in the viewport's upper-right corner goes between the model as it was first (kept beside the
-// refined one) and the refined one; the Smooth and Sharpen brushes of the 3D stage (sculptbar.js) work on the prop's
-// model - never on the kept original. "Reset to the original mesh" gives the prop the model as it was.
+// "Original | Refined 1 | Refined 2 | …" in the viewport's upper-right corner goes between the model as it was first
+// and the model each refinement made (all kept beside the prop's own: rules.js refinedModels); the Smooth and Sharpen
+// brushes of the 3D stage (sculptbar.js) work on the prop's model, the latest refinement's - never on a kept one.
+// "Reset to the original mesh" gives the prop the model as it was.
 
 import { api, propApi } from '../api.js';
 import { h, plural } from '../dom.js';
@@ -32,8 +33,8 @@ import {
 import { hi3dDownloadNote, hi3dHere, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
 import {
-  REFINE_SIDES, frontGiven, meshFresh, meshGrid, refineChoices, refinePasses, refineSide, refineTextured, refinedSides,
-  tileable,
+  REFINE_SIDES, frontGiven, meshFresh, meshGrid, refineChoices, refinePasses, refineSide, refineTextured, refinedModels,
+  refinedSides, tileable,
 } from './rules.js';
 import { createExamplesBox } from './omniexamples.js';
 import { createSculptBar } from './sculptbar.js';
@@ -55,8 +56,8 @@ const NO_TEXTURE = 'This model has no texture, and a refinement gives it none: i
 // The Front and Back slots (omniexamples.js, the pictures Omni-Texture's slots hold too).
 const PICTURES = {
   title: 'Hi3D refines the shape by these pictures:',
-  hint: 'The first refinement reads the Front picture, the next one the Back (where there is one), then the Front '
-    + 'again. Click or drag-drop an image to give your own; Omni-Texture’s Front and Back are the same ones.',
+  hint: 'The first refinement uses Front. The second uses Back (if provided), then the Front again. Click or drag-drop '
+    + 'an image to give your own; Omni-Texture’s Front and Back will use the same ones.',
   note: 'Add the Front picture: your own model is refined by it.',
   nextHint: 'The next refinement of this model reads its shape by this picture.',
 };
@@ -185,15 +186,26 @@ function goButtons() {
 function buildProp(prop) {
   const id = prop.id;
   const cur = () => getProp(id) || prop;
-  // The refined model shows first; the model as it was a click away (kept while this prop is on screen).
-  let side = 'refined';
-  const sides = segmented([
-    { value: 'original', label: 'Original', title: 'The 3D model as it was before Hi3D refined it' },
-    { value: 'refined', label: 'Refined', title: '' },      // (says why it cannot be picked: renderMedia)
-  ], side, (v) => {
-    side = v;
-    renderMedia(cur());
-  });
+  // "Original | Refined 1 | Refined 2 | …": built anew for each list of refinements (refinedModels: one not kept has
+  // no button), the latest - the prop's own model - picked then; the pick stays while the prop is refined no further.
+  const sides = h('div', { class: 'rf-sides' });
+  let listed = null;          // the refinements' models the switch was built for, as one text
+  let side = 0;               // the refinement shown, by its number; 0: the original
+  function buildSides(models) {
+    const latest = models.length;
+    const refinements = models.map((file, i) => ({ value: i + 1, file })).filter((o) => o.file).map(({ value }) => ({
+      value, label: `Refined ${value}`,
+      title: value === latest ? 'The model as Hi3D refined it last: the prop’s 3D model now'
+        : `The model as refinement ${value} made it, before it was refined again`,
+    }));
+    const seg = segmented([{ value: 0, label: 'Original', title: 'The 3D model as it was before Hi3D refined it' },
+      ...(latest ? refinements : [{ value: 1, label: 'Refined 1', title: `Not refined yet. ${PICK}` }])], latest, (v) => {
+      side = v;
+      renderMedia(cur());
+    });
+    if (!latest) seg.buttons[1].disabled = true;
+    sides.replaceChildren(seg);
+  }
   const pane = modelPane({ tools: [sides], onView: (mode) => { lastView = mode; } });
   pane.maps.offerWireframe(wireframeOn('refine', false), (on) => rememberWireframe('refine', on));
   const busy = busyLayer('mesh');
@@ -207,28 +219,24 @@ function buildProp(prop) {
 
   let shown = null;
   let framed = false;         // after the first model, the switch keeps the camera: the artist compares up close
-  let passesShown = null;     // the refinement the switch last stood for: its passes, in words
   function renderMedia(p) {
     const made = p.mesh || {};
-    const refined = !!made.refined && !!made.unrefined;
-    const passes = refined ? passesWords(made.refined.passes) : '';
-    if (passes !== passesShown) {       // refined (once more), or back to its original: the prop's model shows
-      passesShown = passes;
-      side = 'refined';
+    const models = made.unrefined ? refinedModels(p) : [];
+    const refined = models.length > 0;
+    if (JSON.stringify(models) !== listed) {     // refined (once more), or back to its original: the prop's model shows
+      listed = JSON.stringify(models);
+      side = models.length;
+      buildSides(models);
     }
-    const original = refined && side === 'original';
-    const [, mine] = sides.buttons;
     sides.hidden = !made.glb || (!refined && !!cannotRefine(p));      // (nothing to compare)
-    sides.set(refined ? side : 'original');
-    mine.disabled = !refined;
-    mine.title = refined ? 'The model as Hi3D refined it: the prop’s 3D model now' : `Not refined yet. ${PICK}`;
+    const file = !refined ? made.glb : side ? models[side - 1] : made.unrefined;
+    const own = file === made.glb;
     const chosen = refineChosen(p);
     pane.badges(
       cannotRefine(p) || unsupported() || jobFor('mesh', p.id) ? null
         : !chosen ? h('span', { class: 'chip', title: PICK }, icon('info'),
           refined ? 'Not chosen: stays as it is' : 'Not chosen: stays as it was made')
           : h('span', { class: 'chip ot-chosen' }, icon('sparkles'), `Chosen: waits for “${GO}”`));
-    const file = original ? made.unrefined : made.glb;
     const held = !!file && !!stageJob('mesh');
     const key = held ? 'held' : file ? boxFile(p, file, 'mesh') : 'none';
     if (key === shown) return;
@@ -246,8 +254,8 @@ function buildProp(prop) {
     pane.show(key, 'glb', { keepView: framed, view: lastView, ...afterMove(ctx, thumbUrl(p, 'mesh')) }).then((ok) => {
       if (!ok) return;
       framed = true;
-      // The brushes change the prop's model, never the original kept beside a refined one.
-      if (shown !== key || original || !pane.viewer) return;
+      // The brushes change the prop's model, never a model kept beside it (the original, an earlier refinement's).
+      if (shown !== key || !own || !pane.viewer) return;
       sculpt.bind({ viewer: pane.viewer, project: projectId(), propId: id, glb: made.glb, sculpted: !!cur().mesh?.sculpted });
     });
   }
@@ -286,7 +294,8 @@ function buildProp(prop) {
     const now = cur();
     if (changing || !now.mesh?.unrefined || !(await confirmDialog({
       title: 'Reset to the original mesh?', ok: RESET,
-      message: 'The refined model goes, with what the brushes did to it. Refining it again takes several minutes.',
+      message: 'Every refined model goes (Refined 1, 2, …), with what the brushes did to them. Refining it again takes '
+        + 'several minutes.',
     }))) return;
     changing = true;
     try {
