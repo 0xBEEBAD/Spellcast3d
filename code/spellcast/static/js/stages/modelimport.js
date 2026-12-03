@@ -161,6 +161,8 @@ export function detectedMaps({ onBusy } = {}) {
     const rows = [...byKey.values()].map(({ map, materials }) => mapRow(map, multi ? materials : [], imp, syncActions));
     el.replaceChildren(
       h('p', { class: 'hint' }, 'Imported from ', h('b', null, source || 'your files'), '.'),
+      prop.mesh.refined ? h('p', { class: 'hint' }, 'Refined in 3D-Refine since. These are the maps of your model as '
+        + 'imported: Apply converts it again, in the refined model’s place.') : '',
       rows.length
         ? field('Detected maps', h('div', { class: 'sv-maplist' }, rows),
           'What each texture was taken for. Correct a wrong guess, then press Apply: the model is converted again.')
@@ -244,7 +246,7 @@ export function detectedMaps({ onBusy } = {}) {
   }
 
   el.update = (prop) => {
-    const key = JSON.stringify([prop.id, prop.mesh?.glb, prop.mesh?.imported]);
+    const key = JSON.stringify([prop.id, prop.mesh?.glb, prop.mesh?.imported, !!prop.mesh?.refined]);
     if (key === shown) return;
     shown = key;
     render(prop);

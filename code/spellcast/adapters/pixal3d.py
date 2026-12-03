@@ -46,7 +46,7 @@ import httpx
 from .. import gpu, paths
 from ..install import models
 from ..projects import (GEOMETRIES, REFINED_BEFORE, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views,
-                        mesh_fresh, mesh_geometry, mesh_source, refine_passes, tileable_prop)
+                        mesh_fresh, mesh_geometry, mesh_source, refine_passes, refine_textured, tileable_prop)
 from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, BatchItem, LaunchSpec, StageError,
                    ToolAdapter, ToolNeedsRestart)
 
@@ -92,14 +92,13 @@ OUT_OF_VIDEO_MEMORY = "This prop needs more video memory than the card has free.
 CLOSE_GPU_PROGRAMS = "Close other programs that use the graphics card"
 # A 3D job's parameter "refine" (true): Hi3D goes over each prop's 3D model in the prop's own passes
 # (projects.refine_passes: at the grid the model was made at unless the artist picked others), and the model is then of
-# the last pass's grid. Only a model made here lies where its picture's conditioning expects it.
+# the last pass's grid. A model made here lies where its picture's conditioning expects it; the artist's own model goes
+# by a picture Pixal3D draws of it (refine_imported).
 REFINE_NO_MODEL = "This prop has no 3D model to refine yet: make it in 3D first."
 REFINE_OLDER_PICTURE = ("This prop's 3D model was made from another picture than the prop has now. Make it again in 3D "
                         "first, then refine it.")
 REFINE_NEEDS_HI3D = ("Hi3D’s AI models are not on this PC yet, so this 3D model could not be refined. Refine it once "
                      "their download is through (3D-Refine shows how far it is).")
-REFINE_IMPORTED = ("This 3D model is your own imported one. A model is refined by the picture it was made from, which "
-                   "an imported model has not.")
 NO_GLB = ("Pixal3D reported success but no GLB file appeared. Check the Pixal3D log (Settings > Debugging) and "
           "try again.")
 
@@ -237,12 +236,14 @@ class Pixal3DAdapter(ToolAdapter):
         makes it within the card's memory); without the multi-view models (several_ok false), from the front view
         alone. The artist hears of both. A seed below
         0 asks for a random one, which is drawn here and written into `params` (the job's BatchItem.params, the
-        same dict for its second attempt). Raises StageError for what the artist has to fix first."""
+        same dict for its second attempt). The artist's own model, refined, goes by a picture drawn from it, never by
+        the prop's (_refining). Raises StageError for what the artist has to fix first."""
         if tileable_prop(prop):
             raise StageError(TILEABLE)
         images = prop.get("images") or {}
-        views = sorted((v for v in effective_views(images) if v.get("view") in VIEW_AZIMUTH),
-                       key=lambda v: VIEW_ORDER.index(v["view"]))     # the front first
+        own = bool(params.get("refine")) and bool((prop.get("mesh") or {}).get("imported"))
+        views = [] if own else sorted((v for v in effective_views(images) if v.get("view") in VIEW_AZIMUTH),
+                                      key=lambda v: VIEW_ORDER.index(v["view"]))     # the front first
         warning: str | None = None
         if len(views) >= 2:
             if views[0]["view"] != "front":
@@ -255,6 +256,8 @@ class Pixal3DAdapter(ToolAdapter):
                  "rect": v.get("rect"), "azimuth": VIEW_AZIMUTH[v["view"]]} for v in views]
         if sent:
             image = sent[0]["image_path"]
+        elif own:
+            image = None
         else:
             chosen = images.get("chosen")
             if not chosen:
@@ -299,22 +302,22 @@ class Pixal3DAdapter(ToolAdapter):
     @staticmethod
     def _refining(prop: dict[str, Any], params: dict[str, Any], prop_dir: Path) -> dict[str, Any]:
         """What a request that refines the prop's 3D model says over one that makes it (the parameter "refine": Hi3D's
-        last passes, that many): the model's file, Hi3D at its finest grid, a texture where the model has one and the
-        job did not ask for the shape alone, and the model's own seed where it is known, so that its texture is drawn
-        as before. StageError where there is no model made here."""
+        passes, the prop's own): the model's file, Hi3D at the last pass's grid, a texture where the model has one
+        (refine_textured) and the job did not ask for the shape alone, and the model's own seed where it is known, so
+        that its texture is drawn as before. The artist's own model is its picture's source too: Pixal3D draws it
+        (refine_imported). StageError where there is no model."""
         made = prop.get("mesh") or {}
-        if made.get("imported"):
-            raise StageError(REFINE_IMPORTED)
         model = prop_dir / str(made.get("glb") or "missing")
         if not made.get("glb") or not model.is_file():
             raise StageError(REFINE_NO_MODEL)
         if not mesh_fresh(prop):        # (Hi3D would carve one picture's shape by another)
             raise StageError(REFINE_OLDER_PICTURE)
         seed = (made.get("stats") or {}).get("seed")
-        textured = made.get("textured") is not False and params.get("textured") is not False
         passes = refine_passes(made)
-        return {"geometry": "hi3d", "resolution": passes[-1], "textured": textured,
-                "refine_from": str(model.resolve()), "refine_passes": list(passes),
+        own = {"image_path": str(model.resolve()), "refine_imported": True} if made.get("imported") else {}
+        return {"geometry": "hi3d", "resolution": passes[-1],
+                "textured": refine_textured(made) and params.get("textured") is not False,
+                "refine_from": str(model.resolve()), "refine_passes": list(passes), **own,
                 **({"seed": seed} if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0 else {})}
 
     def _result(self, prop: dict[str, Any], request: _Request, result: dict[str, Any]) -> dict[str, Any]:
@@ -339,14 +342,15 @@ class Pixal3DAdapter(ToolAdapter):
                  # (as Pixal3D says it made it: one that knows no such choice made the texture)
                  "textured": result.get("textured") is not False}
         if request.body.get("refine_from"):
-            # The model stays the one its geometry made, refined: in which passes so far, and what the model said of
-            # itself before the first of them (projects.ProjectStore.unrefine gives that back with the model kept
-            # beside it).
+            # The model stays the one its geometry made - or the artist's own, with its import's record and source -,
+            # refined: in which passes so far, and what the model said of itself before the first of them
+            # (projects.ProjectStore.unrefine gives that back with the model kept beside it).
             was = prop.get("mesh") or {}
             earlier = was.get("refined") if isinstance(was.get("refined"), dict) else {}
             before = earlier.get("before") or {key: was.get(key) for key in REFINED_BEFORE}
             done = earlier.get("passes") if isinstance(earlier.get("passes"), list) else []
-            patch.update(geometry=was.get("geometry"), unrefined=f"mesh/{UNREFINED}",
+            patch.update(geometry=was.get("geometry"), source=was.get("source"), imported=was.get("imported"),
+                         unrefined=f"mesh/{UNREFINED}",
                          refined={"passes": [*done, *request.body["refine_passes"]], "before": before})
         return patch
 
@@ -540,10 +544,11 @@ class Pixal3DAdapter(ToolAdapter):
                     return
                 raise StageError(NO_GLB)
             try:
-                # The model as it was is kept once: a model the record calls refined has its original beside it
-                # (a file of that name without the record's word is an older model's, left by a save that failed).
+                # The model as it was - the file refined - is kept once: a model the record calls refined has its
+                # original beside it (a file of that name without the record's word is an older model's, left by a
+                # save that failed).
                 if request.body.get("refine_from") and not (item.prop.get("mesh") or {}).get("unrefined"):
-                    shutil.copy2(request.out, request.out.with_name(UNREFINED))
+                    shutil.copy2(request.body["refine_from"], request.out.with_name(UNREFINED))
                 os.replace(request.partial, request.out)
             except OSError:
                 raise StageError(f"Could not save mesh/{request.out.name}: it may be open in another program. "

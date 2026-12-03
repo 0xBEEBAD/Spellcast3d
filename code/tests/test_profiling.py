@@ -878,7 +878,7 @@ def test_membench_batch_body_passes_the_launchers_validation(tmp_path: Path, mon
     # never asks for a prop without its texture
     assert all(set(item) | {"geometry", "textured"} == hub_keys for item in body["items"])
     # (and never refines a model that exists: only a 3D job with the parameter "refine" does, _refining)
-    assert set(server.BatchItem.model_fields) == hub_keys | {"refine_from", "refine_passes"}
+    assert set(server.BatchItem.model_fields) == hub_keys | {"refine_from", "refine_passes", "refine_imported"}
     assert set(body) == set(server.BatchRequest.model_fields)
     mv = body["items"][0]
     assert [v["azimuth"] for v in mv["views"]] == [0, 90, 180, 270] and mv["image_path"] == mv["views"][0]["image_path"]

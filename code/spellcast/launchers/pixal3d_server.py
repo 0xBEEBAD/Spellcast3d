@@ -61,7 +61,8 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
 
-import pixal3d_batch                                        # launchers/ (this script's folder)
+import own_model                                            # launchers/ (this script's folder)
+import pixal3d_batch
 import pixal3d_glb
 import pixal3d_guard
 import pixal3d_mv
@@ -202,6 +203,9 @@ class GenerateRequest(BaseModel):
     # points are the engine's own (mesh_to_refine) -, and the passes Hi3D runs on it (REFINE_PASSES)
     refine_from: str | None = None
     refine_passes: list[int] = []
+    # The model refined is the artist's own: no picture made it, so its picture is drawn from it (own_model) - its
+    # image_path is then that model's file -, and it is fitted into the engine's cube and put back after
+    refine_imported: bool = False
 
 
 class BatchItem(GenerateRequest):
@@ -1265,6 +1269,8 @@ def validate(req: GenerateRequest, projects_root: Path | None = None, work_dir: 
                     f"(got {req.geometry}, {req.refine_passes} for {req.resolution}).")
         if not Path(req.refine_from).is_file():
             return f"The 3D model to refine was not found: {req.refine_from}. Make it again and retry."
+    if req.refine_imported and (req.refine_from is None or views):
+        return "Only a model that is refined is drawn for its picture, and from the front alone."
     if req.decimation_target < 1000:
         return f"Detail must be at least 1000 faces (got {req.decimation_target})."
     if not 256 <= req.texture_size <= 8192:
@@ -1390,7 +1396,10 @@ def open_view(view: ViewSpec) -> Any:
 
 def picture_openers(req: GenerateRequest, multi: bool) -> list[Callable[[], Any]]:
     """What BatchHooks.prepare opens for a prop, picture by picture in the order it cuts them out: the views of a
-    prop made from several, the front one first (prepare_views), or its one picture or slice (open_picture)."""
+    prop made from several, the front one first (prepare_views), or its one picture or slice (open_picture); nothing
+    for the artist's own model, whose picture is drawn."""
+    if getattr(req, "refine_imported", False):
+        return []
     views = pixal3d_mv.ordered(req.views or [])
     if multi:
         return [functools.partial(open_view, view) for view in views]
@@ -1485,7 +1494,8 @@ def streak_warning(glb: Any) -> str | None:
 def glb_steps(px: ModuleType, mesh: Any, attr_layout: Any, resolution: int, req: GenerateRequest, multi: bool,
               ss_retries: int, blocked: bool, inline: bool = False, work_folder: Path | None = None) -> Any:
     """A decoded mesh - the reference pipeline's or the staged engine's (pixal3d.staged DecodedMesh) -> the
-    steps that clean, unwrap and bake it into the GLB at the request's out_path, turned to face +Z (GLB_ROTATION),
+    steps that clean, unwrap and bake it into the GLB at the request's out_path, turned to face +Z (GLB_ROTATION) -
+    and a refined model of the artist's own put back where theirs was (own_model.back_in_place) -,
     and say what the hub keeps with the mesh: {"mode", "views", "warning", "ss_retries", "resolution"}
     (pixal3d_glb: o_voxel's to_glb with the launcher's arguments, cut where its work changes between the card
     and the CPU). Both paths come here, so the file and the answer are the same whichever made it: a batch hands
@@ -1496,8 +1506,10 @@ def glb_steps(px: ModuleType, mesh: Any, attr_layout: Any, resolution: int, req:
     its file is written, and its folder is not made again. `work_folder`: the prop's folder in a batch's work folder,
     where its texture volume waits for the bake (pixal3d_glb.TextureVoxels); None keeps it in RAM."""
     views = req.views or []
+    turn = own_model.back_in_place(GLB_ROTATION, *own_model.place(req.refine_from)) \
+        if getattr(req, "refine_imported", False) else GLB_ROTATION
     return pixal3d_glb.finish_steps(px, mesh, attr_layout, resolution, req.decimation_target, req.texture_size,
-                                    req.out_path, multi, ss_retries, blocked, GLB_ROTATION, streak_warning,
+                                    req.out_path, multi, ss_retries, blocked, turn, streak_warning,
                                     views=len(views), inline=inline, work_folder=work_folder)
 
 
@@ -1757,7 +1769,10 @@ class BatchHooks:
         return types.Prepared(images=[image], meta={})
 
     def prepare(self, req: Any, matte: Callable[[Any], Any]) -> Any:
-        """The prop's picture(s) as the models take them (pictures), and for a model that is refined its mesh."""
+        """The prop's picture(s) as the models take them (pictures), and for a model that is refined its mesh - for
+        the artist's own model both from its file (own_picture)."""
+        if getattr(req.payload, "refine_imported", False):
+            return self.own_picture(req)
         prepared = self.pictures(req, matte)
         if getattr(req.payload, "refine_from", None):
             try:
@@ -1766,10 +1781,30 @@ class BatchHooks:
                 raise staged_module().PropFailed(f"The 3D model to refine could not be read ({exc}).", "input") from None
         return prepared
 
+    def own_picture(self, req: Any) -> Any:
+        """The artist's own model fitted into the cube, and its pictures drawn from the front (own_model): the RGBA
+        Hi3D reads the shape from and frames the prop by, and - lit more softly - the texture's, RGB on black as a
+        cut-out picture."""
+        self.ahead.take(req.id)                 # (nothing to open for it: the next props' pictures start opening)
+        self.still_there(req)
+        types = staged_module()
+        try:
+            model = own_model.read(req.payload.refine_from)
+            _, rgba = own_model.draw(model)
+            image, _ = own_model.draw(model, ambient=own_model.TEXTURE_AMBIENT)
+        except Exception as exc:
+            raise types.PropFailed(f"Your 3D model could not be read ({exc}).", "input") from None
+        print(f"[spellcast] Own model: {len(model.faces)} faces, scaled by {model.scale:.4f} into the cube and drawn "
+              f"from the front for its picture.", flush=True)
+        return types.Prepared(images=[image], meta={}, cutout=rgba, mesh=(model.points, model.faces))
+
     def camera(self, req: Any, image: Any, moge: Any) -> dict[str, float]:
         """The camera of a prop made from one picture, estimated by `moge` (on the card) from the prepared
-        picture, read back from a file as the reference path reads it."""
+        picture, read back from a file as the reference path reads it; the artist's own model's is the one its
+        picture was drawn through (own_model.CAMERA)."""
         self.still_there(req)
+        if getattr(req.payload, "refine_imported", False):
+            return dict(own_model.CAMERA)
         camera_png = Path(self.px.TMP_DIR) / f"spellcast_{uuid.uuid4().hex}.png"
         try:
             image.save(camera_png)
@@ -2175,11 +2210,12 @@ def fingerprint(payload: BatchItem, seed: int, multi: bool, samplers: dict[str, 
     geometry = {"geometry": payload.geometry} if payload.geometry != "pixal3d" else {}
     refined = {}
     if getattr(payload, "refine_from", None):       # the model refined is part of what the result is made from
+        own = {"imported": True} if getattr(payload, "refine_imported", False) else {}
         try:
             stat = os.stat(payload.refine_from)
-            refined = {"refine": {"size": stat.st_size, "changed": stat.st_mtime_ns, **refining(payload)}}
+            refined = {"refine": {"size": stat.st_size, "changed": stat.st_mtime_ns, **refining(payload), **own}}
         except OSError:
-            refined = {"refine": {"size": None, "changed": None, **refining(payload)}}
+            refined = {"refine": {"size": None, "changed": None, **refining(payload), **own}}
     return pixal3d_batch.request_hash(seed=seed, resolution=payload.resolution, multi=multi, sampler_params=samplers,
                                       max_num_tokens=max_num_tokens, pictures=pictures, **geometry,
                                       **(without_texture(payload) or {}), **refined)

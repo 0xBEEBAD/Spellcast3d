@@ -68,6 +68,17 @@ export function meshGrid(box) {
   return Number.isInteger(made) && made <= 1024 ? 1024 : 1536;
 }
 /**
+ * A refinement makes the prop's 3D model's texture again (where its job does not ask for the shape alone): the model
+ * has a texture of its own - the artist's model, as imported, a base colour map among its maps (projects.refine_textured).
+ */
+export function refineTextured(box) {
+  const mesh = box?.mesh || {};
+  if (mesh.imported && typeof mesh.imported === 'object' && !mesh.refined) {
+    return (mesh.imported.materials || []).some((material) => (material?.maps || []).some((found) => found?.role === 'basecolor'));
+  }
+  return mesh.textured !== false;
+}
+/**
  * The passes a refinement of the prop's model may run, of REFINE_PASSES: any for the artist's own model and for one
  * made at 1024; one made at 1536 is never taken back to 1024 (projects.refine_choices).
  */

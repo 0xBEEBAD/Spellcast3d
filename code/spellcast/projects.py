@@ -586,6 +586,18 @@ def mesh_grid(mesh: Mapping[str, Any]) -> int:
     return 1024 if isinstance(made, int) and made <= 1024 else 1536
 
 
+def refine_textured(mesh: Mapping[str, Any]) -> bool:
+    """A refinement makes the prop's 3D model's texture again (where its job does not ask for the shape alone): the
+    model has a texture of its own - the artist's model, as imported, a base colour map among its maps. rules.js
+    refineTextured gives the same."""
+    imported = mesh.get("imported")
+    if isinstance(imported, dict) and not mesh.get("refined"):
+        return any(isinstance(found, dict) and found.get("role") == "basecolor"
+                   for material in imported.get("materials") or [] if isinstance(material, dict)
+                   for found in material.get("maps") or [])
+    return mesh.get("textured") is not False
+
+
 def refine_choices(mesh: Mapping[str, Any]) -> tuple[tuple[int, ...], ...]:
     """The passes a refinement of the prop's 3D model may run, of REFINE_PASSES: any for the artist's own model and for
     one made at 1024; one made at 1536 is never taken back to 1024. rules.js refineChoices gives the same."""

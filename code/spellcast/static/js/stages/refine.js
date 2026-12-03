@@ -1,8 +1,8 @@
 // "3D-Refine All": a second pass over the 3D models the artist chooses. Hi3D takes a model that exists and carves it
 // finer by the prop's picture - cleaner surfaces, crisper edges -, then the model's texture is made again on the new
 // shape. It is the 3D stage's work with one parameter more (a 3D job with `refine`; adapters/pixal3d.py),
-// so its jobs, their progress and their errors are the 3D stage's. Only a model made here can be refined: an imported
-// one has no picture it was made from.
+// so its jobs, their progress and their errors are the 3D stage's. The artist's own imported model has no picture it
+// was made from: the 3D generator draws one of it from the front to go by.
 // Nothing is refined by arriving here: the artist ticks the box beside a prop's tile (mesh.settings.refine_chosen), and
 // "3D-Refine the chosen" in the viewport's lower-left corner refines the ticked props' models - with "Textures: OFF"
 // to its right, their shapes alone (plain grey maps: quicker, for props Omni-Texture paints anyway). The workbench shows
@@ -27,7 +27,7 @@ import {
 } from './common.js';
 import { hi3dDownloadNote, hi3dHere, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
-import { meshFresh, meshGrid, refineChoices, refinePasses, tileable } from './rules.js';
+import { meshFresh, meshGrid, refineChoices, refinePasses, refineTextured, tileable } from './rules.js';
 import { createSculptBar } from './sculptbar.js';
 
 const ABOUT = 'Hi3D goes over a 3D model once more by its picture: cleaner surfaces, crisper edges and small parts. '
@@ -46,17 +46,19 @@ const PASSES_DO = {
 const PASSES_TITLE = 'The passes Hi3D runs over this 3D model (the texture is made once, after the last)';
 const TICK = 'Tick the box beside a prop on the left to choose it, then press “3D-Refine the chosen”.';
 const NO_TEXTURE = 'This model has no texture, and a refinement gives it none: its shape alone is refined.';
+// Under the about text for the artist's own imported model.
+const OWN = 'Your own model was made from no picture: Hi3D goes by one drawn of it as the viewport first shows it, '
+  + 'from the front. Refined, it keeps its size and place.';
 // Over a prop that has its 3D model while models are being refined: the card is the job's (as in 3D).
 const HELD = 'Its 3D model shows once all are made';
 
 /**
- * Why this prop's 3D model cannot be refined ('' when it can): none yet, a tileable texture, an imported model, or
- * one made from another picture than the prop has now (Hi3D carves a model by its picture: 3D makes it again first).
+ * Why this prop's 3D model cannot be refined ('' when it can): none yet, a tileable texture, or one made from another
+ * picture than the prop has now (Hi3D carves a model by its picture: 3D makes it again first).
  */
 export function cannotRefine(prop) {
   if (tileable(prop)) return 'A tileable texture: it has no 3D model';
   if (!prop.mesh?.glb) return 'No 3D model yet: it is made in 3D first';
-  if (prop.mesh.imported) return 'Your own 3D model: one is refined by the picture it was made from';
   if (!meshFresh(prop, liveDeps())) return 'Made from an older picture: make it again in 3D first';
   return '';
 }
@@ -199,7 +201,7 @@ function buildProp(prop) {
     }
     const original = refined && side === 'original';
     const [, mine] = sides.buttons;
-    sides.hidden = !made.glb || (!refined && !!cannotRefine(p));      // (an imported model: nothing to compare)
+    sides.hidden = !made.glb || (!refined && !!cannotRefine(p));      // (nothing to compare)
     sides.set(refined ? side : 'original');
     mine.disabled = !refined;
     mine.title = refined ? 'The model as Hi3D refined it: the prop’s 3D model now' : `Not refined yet. ${TICK}`;
@@ -246,10 +248,12 @@ function buildProp(prop) {
     onclick: () => attempt(backToOriginal),
   }, icon('reset'), 'Back to the original');
   const bare = h('p', { class: 'hint', hidden: true }, NO_TEXTURE);
+  const own = h('p', { class: 'hint', hidden: true }, OWN);
   const hi3d = hi3dDownloadNote(() => render());
   const el = h('div', { class: 'sv sv-refine' }, h('div', { class: 'sv-media' }, pane.el),
     h('div', { class: 'sv-side' },
-      h('div', { class: 'sv-side-scroll' }, heading, h('p', { class: 'hint' }, ABOUT), poweredByHi3d(), bare, hi3d, facts),
+      h('div', { class: 'sv-side-scroll' }, heading, h('p', { class: 'hint' }, ABOUT), own, poweredByHi3d(), bare, hi3d,
+        facts),
       h('div', { class: 'sv-foot' }, error, gate, back, one)));
 
   /** The prop's model is again the one kept from before its refinement; the viewport loads that file anew. */
@@ -286,7 +290,8 @@ function buildProp(prop) {
       gate.sync();
       busy.sync(p, made.glb ? HELD : '');
       go.sync();
-      bare.hidden = !!cannot || made.textured !== false;
+      bare.hidden = !!cannot || refineTextured(p);
+      own.hidden = !made.imported;
       hi3d.sync(unsupported() ? null : hi3dNote(store.status, 'Models cannot be refined without it.'));
       one.hidden = unsupported();
       one.disabled = !!cannot || working || !gateOpen(toolGate('mesh'));

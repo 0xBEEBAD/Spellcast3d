@@ -767,7 +767,7 @@ def test_the_shim_computes_in_its_own_dtype_under_autocast(monkeypatch: pytest.M
 def test_the_rasterizer_draws_the_nearest_triangle() -> None:
     import torch
 
-    import lato2_render as render
+    import zbuffer as render
 
     # two triangles covering the left and right halves at different depths, plus one hidden behind the left
     clip = torch.tensor([[-1, -1, 0.5, 1], [1, -1, 0.5, 1], [-1, 1, 0.5, 1],       # 0: lower-left half, z 0.5

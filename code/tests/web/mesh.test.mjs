@@ -290,6 +290,20 @@ test('the credit stays while the model shown was made with Hi3D, whatever the pr
   MESH.unmount();
 });
 
+test('the artist\'s own model, refined in 3D-Refine: its import\'s maps are said to be those of the model as imported', () => {
+  const own = prop('pixal3d', 'pixal3d');
+  own.mesh = { ...own.mesh, source: 'mesh/import_001/dragon.obj', imported: { materials: [{ name: 'default', maps: [] }] } };
+  const said = (view) => view.host.byClass('hint').map((e) => e.textContent).filter((words) => words.startsWith('Refined in 3D-Refine'));
+  let view = mount(own);
+  assert.deepEqual(said(view), []);
+  MESH.unmount();
+  own.mesh.refined = { passes: [1536] };
+  view = mount(own);
+  assert.equal(said(view).length, 1);
+  assert.match(said(view)[0], /Apply converts it again, in the refined model’s place/);
+  MESH.unmount();
+});
+
 test('Hi3D\'s AI models missing: the panel says so, its button starts their download, and the note follows it', async () => {
   const missing = { available: false, code: true, downloading: false, waiting: false, finishing: false, done_bytes: 0,
     total_bytes: HI3D_BYTES, error: null };

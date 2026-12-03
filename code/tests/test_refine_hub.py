@@ -16,7 +16,7 @@ import pytest
 from spellcast import paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
-from spellcast.adapters.pixal3d import REFINE_IMPORTED, REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
+from spellcast.adapters.pixal3d import REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
 from spellcast.projects import (MADE_AGAIN, REFINE_PASSES, UNREFINED, UNSCULPTED, ProjectError, ProjectStore, mesh_grid,
                                 mesh_source, refine_passes)
 from test_core import PNG
@@ -39,6 +39,25 @@ def a_prop(tmp_path: Path, **mesh: Any) -> tuple[ProjectStore, str, Path]:
                                                "source": mesh_source(store.get_prop("P", pid)["images"]),
                                                "stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"},
                                                **mesh})
+    return store, pid, folder
+
+
+IMPORTED = "mesh/imported_001.glb"
+OWN = glb_bytes(TRIANGLE, UP, extra=b"THE-ARTISTS-OWN")
+
+
+def own_prop(tmp_path: Path, maps: list[dict[str, Any]] | None = None) -> tuple[ProjectStore, str, Path]:
+    """A prop whose 3D model is the artist's own, imported (with a picture of its own sliced into views as well, which
+    a refinement never goes by)."""
+    store, pid, folder = a_prop(tmp_path)
+    picture = store.get_prop("P", pid)["images"]["chosen"]
+    store.set_views("P", pid, [{"view": "front", "src": picture, "rect": None},
+                               {"view": "back", "src": picture, "rect": None}])
+    (folder / IMPORTED).write_bytes(OWN)
+    (folder / MODEL).unlink()
+    store.apply_stage_patch("P", pid, "mesh", {
+        "glb": IMPORTED, "source": "mesh/import_001/dragon.obj", "stats": {"seconds": 0.5, "vertices": 3, "faces": 1},
+        "imported": {"materials": [{"name": "default", "maps": maps or []}], "warnings": []}})
     return store, pid, folder
 
 
@@ -111,10 +130,6 @@ def test_a_refining_request_names_the_model_and_keeps_what_it_was_made_with(tmp_
     body = adapter._request(prop, {"refine": True, "textured": False}, folder).body
     assert body["textured"] is False and body["refine_passes"] == [1536]
     # nothing to refine
-    imported = store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "imported": {"materials": []}})
-    with pytest.raises(StageError) as said:
-        adapter._request(imported, {"refine": True}, folder)
-    assert str(said.value) == REFINE_IMPORTED
     (folder / MODEL).unlink()
     with pytest.raises(StageError) as said:
         adapter._request(store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL}), {"refine": True}, folder)
@@ -204,6 +219,40 @@ def test_back_to_the_original(tmp_path: Path) -> None:
     assert back.get("refined") is None and back.get("unrefined") is None
     assert (back["stats"]["seconds"], back["geometry"], back["textured"], back["source"]) == (
         200.0, "pixal3d", True, store.get_prop("P", pid)["images"]["chosen"])
+
+
+def test_the_artists_own_model_is_refined_by_a_picture_drawn_of_it(tmp_path: Path) -> None:
+    """An imported model has no picture it was made from: Pixal3D draws one of the model (refine_imported, the model's
+    file as the picture's source), never the prop's own pictures. Its passes may be any, 1536 at first; a texture is
+    made again where its import found a base colour map. Refined, it stays the artist's model - the import's record and
+    source kept, the file refined kept as the original - and goes back to it."""
+    store, pid, folder = own_prop(tmp_path)
+    adapter = Pixal3DAdapter()
+    body = adapter._request(store.get_prop("P", pid), {"seed": 5, "refine": True}, folder).body
+    model = str((folder / IMPORTED).resolve())
+    assert (body["image_path"], body["refine_from"], body["refine_imported"]) == (model, model, True)
+    assert (body["views"], body["views_dir"], body["refine_passes"], body["resolution"]) == (None, None, [1536], 1536)
+    assert (body["textured"], body["seed"]) == (False, 5), "no map of its own: its shape alone, the job's seed"
+    asked = launcher().BatchItem.model_validate({"id": pid, **body})       # what the 3D generator's route parses
+    assert launcher().validate(asked) is None and asked.refine_imported is True
+    store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": [1024]}}})
+    assert adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body["refine_passes"] == [1024]
+    assert "refine_imported" not in adapter._request(store.get_prop("P", pid), {"seed": 5}, folder).body
+    textured, tpid, tfolder = own_prop(tmp_path / "t", maps=[{"key": "m0", "role": "basecolor"}])
+    assert adapter._request(textured.get_prop("P", tpid), {"refine": True}, tfolder).body["textured"] is True
+    assert adapter._request(textured.get_prop("P", tpid), {"refine": True, "textured": False}, tfolder).body["textured"] is False
+    # refined: the artist's model still, its original the file that was refined
+    store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": None}}})
+    was = store.get_prop("P", pid)["mesh"]
+    mesh = refined_once(store, pid, folder, textured=False)["mesh"]
+    assert mesh["glb"] == MODEL and (folder / MODEL).read_bytes().startswith(REFINED)
+    assert (folder / "mesh" / UNREFINED).read_bytes() == OWN
+    assert (mesh["imported"], mesh["source"], mesh["refined"]["passes"]) == (was["imported"], was["source"], [1536])
+    again = adapter._request(store.get_prop("P", pid), {"refine": True}, folder).body
+    assert again["refine_imported"] is True and again["refine_from"] == str((folder / MODEL).resolve())
+    back = store.unrefine("P", pid, MODEL)["mesh"]
+    assert (folder / MODEL).read_bytes() == OWN and back["imported"] == was["imported"]
+    assert (back["stats"], back["source"]) == (was["stats"], was["source"])
 
 
 def test_a_model_of_an_older_picture_is_not_refined(tmp_path: Path) -> None:
@@ -318,6 +367,76 @@ def test_the_launcher_and_the_hub_agree_on_a_refining_request() -> None:
     assert server.outside_projects(request, root) is False
     assert server.outside_projects(request.model_copy(update={"refine_from": str(root / "P" / "mesh.glb")}), root) is False
     assert server.outside_projects(request.model_copy(update={"refine_from": "C:/elsewhere/mesh.glb"}), root) is True
+
+
+def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_in_its_place(tmp_path: Path) -> None:
+    """refine_imported: only with a model to refine and no views; nothing is opened ahead for it (its picture is
+    drawn); the camera is the rig's; the GLB's turn ends with the way out of the cube back to the model's own place."""
+    server = launcher()
+    import own_model
+
+    root = Path("C:/projects").resolve()
+    model = tmp_path / "own.glb"
+    model.write_bytes(OWN)
+    asked = server.GenerateRequest(image_path=str(model), out_path=str(tmp_path / "out.glb"), geometry="hi3d",
+                                   resolution=1536, refine_from=str(model), refine_passes=[1536], refine_imported=True)
+    assert server.validate(asked) is None
+    for wrong in ({"refine_from": None, "refine_passes": []}, {"views": [server.ViewSpec(image_path=str(model))]}):
+        assert "drawn for its picture" in server.validate(asked.model_copy(update=wrong))
+    assert server.picture_openers(asked, False) == []
+    hooks = server.BatchHooks.__new__(server.BatchHooks)
+    hooks.still_there = lambda req: None
+    assert hooks.camera(types.SimpleNamespace(payload=asked), None, None) == own_model.CAMERA
+    assert own_model.CAMERA["camera_angle_x"] == pytest.approx(0.3490658503988659)
+    # the fingerprint knows a drawn picture from a refinement of a model made here
+    plain = asked.model_copy(update={"refine_imported": False})
+    samplers = {"ss": {}, "shape": {}, "tex": {}}
+    assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(plain, 1, False, samplers, 1)
+    assert server.outside_projects(asked.model_copy(update={"image_path": "C:/elsewhere/own.glb"}), root) is True
+    # fitted into the cube, and from there back to its own place and size
+    np = pytest.importorskip("numpy")
+    centre, scale = own_model._frame(np.array([[1.0, 2.0, 3.0], [5.0, 2.5, 4.0], [3.0, 4.0, 3.5]]))
+    assert list(centre) == [3.0, 3.0, 3.5] and scale == pytest.approx(0.9 / 4.0)
+    turn = np.array(own_model.back_in_place(server.GLB_ROTATION, centre, scale))
+    cube = (np.array([5.0, 2.5, 4.0]) - centre) * scale         # a point of the model, fitted into the cube
+    decoded = np.linalg.inv(np.array(server.GLB_ROTATION, dtype=float)) @ np.append(cube, 1.0)   # as the engine has it
+    assert np.allclose((turn @ decoded)[:3], [5.0, 2.5, 4.0]), "back at its own place and size"
+    with pytest.raises(ValueError, match="no size"):
+        own_model._frame(np.zeros((3, 3)))
+
+
+def test_the_drawn_picture_shows_the_model_where_the_engine_projects_it_in_its_own_colours(tmp_path: Path) -> None:
+    """own_model.read / draw on a square with a map red above and blue below: the map the right way up, the factor
+    over it, the square's corners where the engine's front-view projection puts them, and place() agreeing with read()."""
+    trimesh = pytest.importorskip("trimesh")        # (the 3D tool's own venv has trimesh and torch; the hub's has not)
+    pytest.importorskip("torch")
+    import math
+
+    import numpy as np
+    from PIL import Image
+
+    import own_model
+
+    picture = Image.new("RGB", (8, 8), (255, 0, 0))
+    picture.paste((0, 0, 255), (0, 4, 8, 8))
+    square = trimesh.Trimesh(vertices=[[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], faces=[[0, 1, 2], [0, 2, 3]],
+                             visual=trimesh.visual.TextureVisuals(uv=[[0, 0], [1, 0], [1, 1], [0, 1]], image=picture),
+                             process=False)
+    square.apply_translation([10.0, 0.0, -4.0])
+    path = tmp_path / "square.glb"
+    square.export(path)
+    model = own_model.read(str(path))
+    assert np.allclose(model.centre, [10.0, 0.0, -4.0]) and model.scale == pytest.approx(0.45)
+    assert own_model.place(str(path))[1] == pytest.approx(model.scale)
+    device = "cuda" if __import__("torch").cuda.is_available() else "cpu"
+    rgb, rgba = own_model.draw(model, device=device, size=256)
+    pixels = np.asarray(rgb).astype(int)
+    assert pixels[60, 128, 0] > 150 > pixels[60, 128, 2] and pixels[196, 128, 2] > 150 > pixels[196, 128, 0], "red above"
+    f = 128 / math.tan(own_model.CAMERA["camera_angle_x"] / 2)
+    edge = f * 0.45 / own_model.CAMERA["distance"] + 128
+    alpha = np.asarray(rgba)[:, :, 3]
+    covered = np.argwhere(alpha[128] > 127)
+    assert abs(covered.max() + 1 - edge) <= 1.0 and abs(256 - edge - covered.min()) <= 1.0
 
 
 def test_the_launcher_reads_a_model_made_here_and_refuses_another(tmp_path: Path) -> None:

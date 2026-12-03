@@ -226,8 +226,8 @@ test('which models can be refined, what a tile says, and the box beside it', asy
   const texture = prop(5, { images: { settings: { tileable: true } } });
   const props = [prop(1), prop(2, { refined: 2, chosen: true }), prop(3, { made: false, chosen: true }), imported, texture];
   await mount(props);
-  assert.deepEqual(props.map(cannotRefine), ['', '', 'No 3D model yet: it is made in 3D first',
-    'Your own 3D model: one is refined by the picture it was made from', 'A tileable texture: it has no 3D model']);
+  assert.deepEqual(props.map(cannotRefine), ['', '', 'No 3D model yet: it is made in 3D first', '',
+    'A tileable texture: it has no 3D model'], 'the artist\'s own model too: a picture is drawn of it');
   // A model of another picture than the prop has now is made again first: no box, no refinement.
   const older = prop(1, { chosen: true, images: { chosen: 'images/0002.png', candidates: ['images/0001.png', 'images/0002.png'] } });
   assert.equal(cannotRefine(older), 'Made from an older picture: make it again in 3D first');
@@ -235,9 +235,9 @@ test('which models can be refined, what a tile says, and the box beside it', asy
   assert.deepEqual(props.slice(0, 4).map((p) => REFINE.status(p)), [
     { state: 'idle', message: 'Not chosen: stays as it was made' }, { state: 'done', message: 'Refined at 1536 → 1536' },
     { state: 'unreachable', message: 'No 3D model yet: it is made in 3D first' },
-    { state: 'unreachable', message: 'Your own 3D model: one is refined by the picture it was made from' }]);
+    { state: 'idle', message: 'Not chosen: stays as it was made' }]);
   // A box only where a model can be refined, ticked for the chosen.
-  assert.deepEqual(props.map((p) => REFINE.tileCheck(p)?.on ?? null), [false, true, null, null, null]);
+  assert.deepEqual(props.map((p) => REFINE.tileCheck(p)?.on ?? null), [false, true, null, false, null]);
   assert.equal(REFINE.tileCheck(props[0]).title, 'Choose it for 3D-Refine');
   assert.equal(REFINE.tileCheck({ ...props[0], draft: true }), null);
   // A click on the box chooses the prop, saved as a setting of its 3D stage (never the job's parameter "refine").
@@ -248,8 +248,10 @@ test('which models can be refined, what a tile says, and the box beside it', asy
   assert.deepEqual([changes(), hub.bodies], [['PATCH /api/projects/Props/props/p_1'], [{ mesh: { settings: { refine_chosen: true } } }]]);
   REFINE.checkTile('p_1');
   assert.equal(REFINE.tileCheck(store.project.props[0]).on, false);
+  REFINE.checkTile('p_3');
+  assert.equal(store.project.props[2].mesh.settings.refine_chosen, true, 'a model that cannot be refined stays as it was');
   REFINE.checkTile('p_4');
-  assert.equal(store.project.props[3].mesh.settings.refine_chosen, false, 'a model that cannot be refined is never chosen');
+  assert.equal(store.project.props[3].mesh.settings.refine_chosen, true, 'the artist\'s own model is chosen');
   assert.deepEqual([REFINE.enter.label, typeof REFINE.enter.run], ['3D-Refine', 'undefined'], 'the way in queues nothing');
 });
 
@@ -378,14 +380,34 @@ test('"Original | Refined": the refined model shows first, the kept original a c
   const said = (view) => view.host.byClass('hint').filter((e) => !e.hidden).map((e) => e.textContent);
   assert.ok(said(bare).includes('This model has no texture, and a refinement gives it none: its shape alone is refined.'));
   assert.equal(said(plain).some((words) => /no texture/.test(words)), false);
-  // An imported model cannot be refined: nothing to compare, no switch.
-  const own = await mount([prop(1, { mesh: { imported: { materials: [] } } })]);
-  assert.equal(own.original.parentNode.hidden, true);
-  assert.equal(own.side('Refine this model').disabled, true);
-  // ... the reason is said once, under its name
-  const reason = 'Your own 3D model: one is refined by the picture it was made from';
-  assert.equal(own.host.all((e) => !e.hidden && e.children.length === 1 && typeof e.children[0] === 'string'
+  // A model that cannot be refined: nothing to compare, no switch, the reason said once, under its name.
+  const none = await mount([prop(1, { images: { chosen: 'images/0002.png', candidates: ['images/0001.png', 'images/0002.png'] } })]);
+  assert.equal(none.original.parentNode.hidden, true);
+  assert.equal(none.side('Refine this model').disabled, true);
+  const reason = 'Made from an older picture: make it again in 3D first';
+  assert.equal(none.host.all((e) => !e.hidden && e.children.length === 1 && typeof e.children[0] === 'string'
     && e.textContent.startsWith(reason)).length, 1);
+});
+
+test('the artist’s own model is refined by a picture drawn of it: any passes, 1.5K at first, its shape alone without a map of its own', async () => {
+  const own = (maps = [], more = {}) => prop(1, { mesh: { source: 'mesh/import_001/dragon.obj', stats: { seconds: 0.5 },
+    imported: { materials: [{ name: 'default', maps }] }, ...more } });
+  const v = await mount([own()]);
+  const said = () => v.host.byClass('hint').filter((e) => !e.hidden).map((e) => e.textContent);
+  assert.equal(v.side('Refine this model').disabled, false);
+  assert.ok(said().some((words) => words.startsWith('Your own model was made from no picture')));
+  assert.ok(said().includes('This model has no texture, and a refinement gives it none: its shape alone is refined.'));
+  const offer = REFINE.tileChoice(store.project.props[0]);
+  assert.deepEqual(offer.options.map((o) => o.label), ['1K', '1.5K', '1K+1.5K', '1.5K+1.5K']);
+  assert.equal(offer.value, '1536');
+  v.side('Refine this model').click();
+  await settle();
+  assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true } },
+    'the hub has the 3D generator draw its picture');
+  store.jobs = [];
+  // with a base colour map, its texture is made again on the new shape
+  const mapped = await mount([own([{ key: 'm0', role: 'basecolor' }])]);
+  assert.equal(mapped.host.byClass('hint').some((e) => !e.hidden && /has no texture/.test(e.textContent)), false);
 });
 
 test('"Back to the original": asked first, then the prop has its model as it was and the viewport loads the file anew', async () => {

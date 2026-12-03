@@ -460,6 +460,24 @@ def test_the_passes_a_refinement_runs_are_the_hubs() -> None:
                     for mesh in meshes]
 
 
+def test_whether_a_refinement_makes_the_texture_again_is_the_hubs() -> None:
+    """rules.js refineTextured == projects.refine_textured: a model made with or without its texture, the artist's own
+    with or without a base colour map, and one of theirs refined already (its own flag then)."""
+    from spellcast.projects import refine_textured
+
+    maps = [[], [{"role": "normal"}], [{"role": "basecolor"}], [{"role": "orm"}, {"role": "basecolor"}]]
+    meshes = [{"glb": "mesh/mesh.glb", "textured": textured} for textured in (True, False, None)]
+    meshes += [{"glb": "mesh/imported_001.glb", "textured": textured, "refined": refined,
+                "imported": {"materials": [{"name": "a", "maps": found}, {"name": "b", "maps": []}]}}
+               for found in maps for textured in (True, False) for refined in (None, {"passes": [1536]})]
+    script = (f"import {{ refineTextured }} from {json.dumps(RULES.as_uri())};\n"
+              f"console.log(JSON.stringify({json.dumps(meshes)}.map((mesh) => refineTextured({{ mesh }}))));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == [refine_textured(mesh) for mesh in meshes]
+    assert [refine_textured(mesh) for mesh in meshes[3::4]] == [False, False, True, True], "imported, not refined"
+
+
 _ST = "omnitexture/ot_002/omnitexture.glb"
 def _painted(mesh: str | None, chosen: bool, glb: str | None = _ST, source: str | None = "mesh/mesh.glb",
              stale: bool = False, own: bool = False, by_hand: bool = False, repaints: int = 0) -> dict[str, Any]:
