@@ -307,10 +307,11 @@ class Pixal3DAdapter(ToolAdapter):
     def _refining(prop: dict[str, Any], params: dict[str, Any], prop_dir: Path) -> dict[str, Any]:
         """What a request that refines the prop's 3D model says over one that makes it (the parameter "refine": Hi3D's
         passes, the prop's own): the model's file, Hi3D at the last pass's grid, a texture where the model has one
-        (refine_textured) and the job did not ask for the shape alone, and the model's own seed where it is known, so
-        that its texture is drawn as before. The Front picture the artist gave is the one Hi3D reads the shape by
+        (refine_textured) and the job did not ask for the shape alone, and the model's own seed where it is known (the
+        same refinement gives the same model again). The Front picture the artist gave is the one Hi3D reads the shape by
         (shape_picture). The artist's own model is its texture picture's source too: Pixal3D draws it
-        (refine_imported). StageError where there is no model, or the artist's own has no Front picture."""
+        (refine_imported) - from the four sides where the prop's settings say so (refine_all_round). StageError where
+        there is no model, or the artist's own has no Front picture."""
         made = prop.get("mesh") or {}
         model = prop_dir / str(made.get("glb") or "missing")
         if not made.get("glb") or not model.is_file():
@@ -323,7 +324,8 @@ class Pixal3DAdapter(ToolAdapter):
             raise StageError(REFINE_NO_FRONT)
         seed = (made.get("stats") or {}).get("seed")
         passes = refine_passes(made)
-        own = {"image_path": str(model.resolve()), "refine_imported": True} if made.get("imported") else {}
+        own = {"image_path": str(model.resolve()), "refine_imported": True,
+               "refine_all_round": params.get("refine_all_round") is True} if made.get("imported") else {}
         shape = {"shape_picture": str(front_file.resolve())} if front_file is not None and front_file.is_file() else {}
         return {"geometry": "hi3d", "resolution": passes[-1],
                 "textured": refine_textured(made) and params.get("textured") is not False,
@@ -341,8 +343,10 @@ class Pixal3DAdapter(ToolAdapter):
         # fraction of the time it really took, so it shows none.
         stats = {"seconds": None if result.get("resumed") else result.get("seconds"),
                  "seed": result.get("seed", request.body["seed"]),
-                 # the grid it was made at (Pixal3D lowers one that does not fit this PC's memory)
-                 "resolution": _count(result.get("resolution"), request.body["resolution"]),
+                 # the grid it was made at: Pixal3D lowers one that does not fit this PC's memory; Hi3D's mesh is
+                 # always the request's (what it reports is its texture's grid, which may be lower)
+                 "resolution": request.body["resolution"] if request.body["geometry"] == "hi3d"
+                 else _count(result.get("resolution"), request.body["resolution"]),
                  "views": _count(result.get("views"), used),
                  "mode": result["mode"] if result.get("mode") in MODES else "multi" if used > 1 else "single",
                  "warning": " ".join(warnings) or None,

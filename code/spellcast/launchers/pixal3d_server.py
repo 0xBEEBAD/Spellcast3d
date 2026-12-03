@@ -206,6 +206,8 @@ class GenerateRequest(BaseModel):
     # The model refined is the artist's own: no picture made it, so its picture is drawn from it (own_model) - its
     # image_path is then that model's file -, and it is fitted into the engine's cube and put back after
     refine_imported: bool = False
+    # ... and drawn from the four sides for its texture (drawn_all_round), where the artist chose that
+    refine_all_round: bool = False
     # A model refined: the front picture the artist gave, which Hi3D reads the shape by (cut out like any picture) in
     # the place of the prop's own; the texture is still painted by the picture that lies over the model
     shape_picture: str | None = None
@@ -1273,7 +1275,9 @@ def validate(req: GenerateRequest, projects_root: Path | None = None, work_dir: 
         if not Path(req.refine_from).is_file():
             return f"The 3D model to refine was not found: {req.refine_from}. Make it again and retry."
     if req.refine_imported and (req.refine_from is None or views):
-        return "Only a model that is refined is drawn for its picture, and from the front alone."
+        return "Only a model that is refined is drawn for its picture, and it comes with no views of its own."
+    if req.refine_all_round and not req.refine_imported:
+        return "Only the artist's own model is drawn from the four sides."
     if req.shape_picture is not None and (req.refine_from is None or not Path(req.shape_picture).is_file()):
         return (f"The front picture a refined shape is read by was not found: {req.shape_picture}. Give it again in "
                 f"3D-Refine and retry.")
@@ -1805,6 +1809,8 @@ class BatchHooks:
             given = bool(getattr(req.payload, "shape_picture", None))
             cutout = None if given else own_model.draw(model)[1]
         except Exception as exc:
+            if type(exc).__name__ == "OutOfMemoryError":    # the card's, not the model's: the engine tries the prop again
+                raise
             raise types.PropFailed(f"Your 3D model could not be read ({exc}).", "input") from None
         print(f"[spellcast] Own model: {len(model.faces)} faces, scaled by {model.scale:.4f} into the cube and drawn "
               f"from {'the four sides' if req.multi else 'the front'} for its texture"
@@ -2281,8 +2287,10 @@ def mesh_to_refine(path: str) -> tuple[Any, Any]:
 
 def drawn_all_round(payload: Any, several: bool) -> bool:
     """The artist's own model, refined with its texture, is drawn from the four sides for the multi-view models -
-    its own texture all round, not the front's alone - where they are on this PC (`several`); else from the front."""
-    return bool(getattr(payload, "refine_imported", False)) and getattr(payload, "textured", True) is not False and several
+    its own texture all round, not the front's alone - where the artist chose that (refine_all_round: those models
+    paint light colours paler than the front alone does) and they are on this PC (`several`); else from the front."""
+    return (bool(getattr(payload, "refine_all_round", False)) and bool(getattr(payload, "refine_imported", False))
+            and getattr(payload, "textured", True) is not False and several)
 
 
 def without_texture(payload: Any) -> dict[str, bool] | None:

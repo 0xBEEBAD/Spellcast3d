@@ -143,8 +143,11 @@ STAGE_DEFAULTS: dict[str, dict[str, dict[str, Any]]] = {
         # prop's settings under its own.)
         # refine_passes: the passes 3D-Refine runs on the prop's model (REFINE_PASSES); None: one at the grid the
         # model was made at (refine_passes()). The prop's alone: never inherited.
+        # refine_all_round: the artist's own model, refined with its texture, is drawn from the four sides for the
+        # multi-view models (its own texture guides every side; they paint light colours paler) - else from the
+        # front alone. The prop's alone: never inherited.
         "settings": {"seed": 0, "resolution": 1536, "decimation_target": 300000, "texture_size": TEXTURE_SIZE,
-                     "geometry": "pixal3d", "refine_chosen": False, "refine_passes": None},
+                     "geometry": "pixal3d", "refine_chosen": False, "refine_passes": None, "refine_all_round": False},
         # imported: {"materials", "warnings", "skipped", "overrides"} when the mesh is the artist's own model.
         # geometry: the one that made the mesh (None: imported, or none yet). textured: False for a model made
         # without its texture (the 3D stage's second button; a job's "textured": false): the shape with its UVs
@@ -313,12 +316,17 @@ BAKED_AGAIN = "This prop was baked again meanwhile, so the painting on the old t
 MAX_SHAPE_VERTICES = 4_000_000
 UNSCULPTED = "unsculpted.glb"
 # A model that Hi3D refined (a 3D job with the parameter "refine") replaces the prop's; the model as it was before the
-# first refinement is kept beside it (mesh.unrefined), for "Back to the original" (ProjectStore.unrefine).
+# first refinement is kept beside it (mesh.unrefined), for "Reset to the original mesh" (ProjectStore.unrefine) - and
+# where the brushes had changed that model, its shape as made too (its UNSCULPTED, under a name the refined model's own
+# never takes), so that "Reset shape" works again on the model that is back.
 UNREFINED = "unrefined.glb"
-REFINED_BEFORE = ("stats", "geometry", "textured", "source")    # what mesh.refined.before keeps of that model's record
-# The passes a refinement may run, each named by the grid it ends at: one, or two with the second at 1536 (Hi3D's
+UNREFINED_UNSCULPTED = "unrefined-unsculpted.glb"
+# What mesh.refined.before keeps of that model's record.
+REFINED_BEFORE = ("stats", "geometry", "textured", "source", "unsculpted")
+# The passes a refinement request may name, each by the grid it ends at: one, or two with the second at 1536 (Hi3D's
 # finest pass, after its 1024 pass or twice). The launcher (pixal3d_server.py REFINE_PASSES), the engine and the page
-# (rules.js) know the same four.
+# (rules.js) know the same four; the stage offers the one-pass ones (refine_choices), and a pick of two is one saved
+# before that, which counts as none (refine_passes).
 REFINE_PASSES: tuple[tuple[int, ...], ...] = ((1024,), (1536,), (1024, 1536), (1536, 1536))
 MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of the old one was not saved."
 MODEL_IN_USE = "The 3D model's file is held by another program just now. The shape is saved once it is free."
@@ -622,6 +630,9 @@ def check_mesh_settings(changes: dict[str, Any]) -> dict[str, Any]:
         raise ProjectError("The shape must be made by Hi3D or Pixal3D. Reload the page and pick it again.")
     if "refine_chosen" in out and not isinstance(out["refine_chosen"], bool):
         raise ProjectError("A prop is either chosen for 3D-Refine or not. Reload the page and click it again.")
+    if "refine_all_round" in out and not isinstance(out["refine_all_round"], bool):
+        raise ProjectError("A model's texture is read from its front or from all four sides. Reload the page and "
+                           "pick it again.")
     picked = out.get("refine_passes")
     if picked is not None and not (isinstance(picked, list) and tuple(picked) in REFINE_PASSES):
         raise ProjectError("Those are no passes 3D-Refine knows. Reload the page and pick them again.")
@@ -764,6 +775,7 @@ def _normalize_mesh(block: dict[str, Any], saved: dict[str, Any], says_geometry:
     (`says_geometry` false: made before there was a choice) was Pixal3D's."""
     block["settings"]["geometry"] = mesh_geometry(saved)
     block["settings"]["refine_chosen"] = saved.get("refine_chosen") is True
+    block["settings"]["refine_all_round"] = saved.get("refine_all_round") is True
     picked = saved.get("refine_passes")
     block["settings"]["refine_passes"] = picked if isinstance(picked, list) and tuple(picked) in REFINE_PASSES else None
     block["textured"] = block.get("textured") is not False
@@ -899,6 +911,15 @@ def _unlink_quietly(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def _move_quietly(path: Path, to: Path) -> bool:
+    """Gives a kept file another name (replacing what had it) -> whether it has it now."""
+    try:
+        os.replace(path, to)
+        return True
+    except OSError:
+        return False
 
 
 def _shape_changed(prop: dict[str, Any], sculpted: bool) -> None:
@@ -1314,6 +1335,7 @@ def _new_prop(prop_id: str, name: str, previous: dict[str, Any] | None, geometry
     prop["images"]["settings"]["tileable"] = False
     prop["mesh"]["settings"]["refine_chosen"] = False
     prop["mesh"]["settings"]["refine_passes"] = None
+    prop["mesh"]["settings"]["refine_all_round"] = False
     prop["omnitexture"]["settings"]["chosen"] = False
     prop["omnitexture"]["settings"].pop("examples", None)       # (the pictures given for the prop before it)
     prop["retopo"]["settings"]["method"] = retopo
@@ -2046,6 +2068,7 @@ class ProjectStore:
                                       else FIRST_RETOPO_METHOD)
             was_stale = block.get("stale") is True
             was_used = omnitexture_used(prop)
+            was_refined = bool(block.get("refined"))
             block.update(patch)
             prop[stage] = block
             if stage == "mesh" and "glb" in patch and "imported" not in patch:
@@ -2055,12 +2078,18 @@ class ProjectStore:
             if stage == "mesh" and "glb" in patch:      # (an import, or a model that does not say: with its texture)
                 block["textured"] = patch.get("textured") is not False
                 block.pop("sculpted", None)
+                kept = self.prop_dir(project, prop_id) / "mesh"
                 if block.pop("unsculpted", None):       # the model before this one, as IT was made
-                    _unlink_quietly(self.prop_dir(project, prop_id) / PurePosixPath(patch["glb"] or "x").parent / UNSCULPTED)
+                    as_made = self.prop_dir(project, prop_id) / PurePosixPath(patch["glb"] or "x").parent / UNSCULPTED
+                    if patch.get("refined") and not was_refined:    # (it stays with the original kept: unrefine)
+                        _move_quietly(as_made, kept / UNREFINED_UNSCULPTED)
+                    else:
+                        _unlink_quietly(as_made)
                 if not patch.get("refined"):            # a model made anew: nothing of an earlier refinement is its
                     block.pop("refined", None)
                     block.pop("unrefined", None)
-                    _unlink_quietly(self.prop_dir(project, prop_id) / "mesh" / UNREFINED)
+                    _unlink_quietly(kept / UNREFINED)
+                    _unlink_quietly(kept / UNREFINED_UNSCULPTED)
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D
@@ -2400,9 +2429,10 @@ class ProjectStore:
 
     def unrefine(self, project: str, prop_id: str, glb: Any) -> dict[str, Any]:
         """The prop's 3D model `glb` is again the one it was before Hi3D refined it (mesh.unrefined) -> the prop,
-        without mesh.refined, its numbers those of the model that is back. What was made from the refined model is
-        of an older one now. 404 / 409 as _sculpted_model; 404 when it was never refined or the kept file is gone;
-        423 when the file cannot be written just now."""
+        without mesh.refined, its numbers those of the model that is back - sculpted as it was then, with its shape
+        as made beside it again (UNREFINED_UNSCULPTED), where the brushes had changed it. What was made from the
+        refined model is of an older one now. 404 / 409 as _sculpted_model; 404 when it was never refined or the kept
+        file is gone; 423 when the file cannot be written just now."""
         model = self._sculpted_model(project, prop_id, glb)
         with self._editing(project) as proj:
             prop = _find_prop(proj, prop_id, copy_=False)
@@ -2416,10 +2446,14 @@ class ProjectStore:
             before = (block.pop("refined", None) or {}).get("before") or {}
             block.pop("unrefined", None)
             block.update({key: before[key] for key in REFINED_BEFORE if key in before})
-            _shape_changed(prop, sculpted=False)
+            as_made = model.with_name(UNSCULPTED)
+            _unlink_quietly(as_made)                        # (the refined model as the brushes found it)
+            sculpted = bool(before.get("unsculpted")) and _move_quietly(model.with_name(UNREFINED_UNSCULPTED), as_made)
+            if sculpted:
+                block["unsculpted"] = f"{PurePosixPath(glb).parent}/{UNSCULPTED}"
+            _shape_changed(prop, sculpted=sculpted)
             out = copy.deepcopy(prop)
         _unlink_quietly(original)
-        _unlink_quietly(model.with_name(UNSCULPTED))        # (the refined model as the brushes found it)
         return out
 
     @staticmethod

@@ -188,14 +188,15 @@ class BackgroundInstall:
         # the card freed for the calibration, procman.free_card_for_calibration).
         self.on_tick: Callable[[], None] | None = None
         self._task: asyncio.Task[None] | None = None
+        self._closed = False           # the hub is going: nothing starts the installer again (who waited for it may try)
         self._spawned_at = 0.0         # time.time(): an older progress file belongs to an earlier run
         self._progress: dict[str, Any] = _NO_PROGRESS
         self._progress_sig: tuple[int, int] | None = None
 
     # ---- lifecycle (on the event loop) --------------------------------------------------------
     def start(self) -> None:
-        """Begin in the background: wait while another installer runs, then run the installer."""
-        if self._phase() in (_WAITING, _RUNNING):
+        """Begin in the background: wait while another installer runs, then run the installer. Never after close()."""
+        if self._closed or self._phase() in (_WAITING, _RUNNING):
             return
         self.proc, self.spawn_error = None, None
         self._progress, self._progress_sig = _NO_PROGRESS, None
@@ -211,7 +212,8 @@ class BackgroundInstall:
         self.start()
 
     async def close(self) -> None:
-        """Stop the installer with the hub (the Job Object would kill it anyway); the next start resumes."""
+        """Stop the installer with the hub (the Job Object would kill it anyway); the hub's next start resumes."""
+        self._closed = True
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)

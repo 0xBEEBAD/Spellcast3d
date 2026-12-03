@@ -297,8 +297,9 @@ test('"3D-Refine more" asks the 3D stage for a job of the chosen props as they a
   const plainly = await mount([prop(1, { chosen: true })]);
   const [textures] = plainly.host.byClass('ms-textures');
   assert.equal(textures.textContent, 'Textures:ONOFF');
+  store.project.ui = { textures: { mesh: false } };
   textures.byClass('seg-btn')[1].click();
-  assert.deepEqual(store.project.ui.textures, { refine: false });
+  assert.deepEqual(store.project.ui.textures, { mesh: false, refine: false }, 'the 3D stage keeps its own');
   plainly.go.click();
   await settle();
   assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true, textured: false } });
@@ -307,7 +308,7 @@ test('"3D-Refine more" asks the 3D stage for a job of the chosen props as they a
   await settle();
   assert.deepEqual(hub.bodies.at(-1), { stage: 'mesh', project: 'Props', prop_ids: ['p_1'], params: { refine: true, textured: false } });
   await new Promise((resolve) => realTimeout(resolve, 450));          // (the project's saved, after its pause)
-  assert.deepEqual(hub.bodies.at(-1), { ui: { textures: { refine: false } } });
+  assert.deepEqual(hub.bodies.at(-1), { ui: { textures: { mesh: false, refine: false } } });
   // Nothing chosen: the button says what to do.
   const none = await mount([prop(1), prop(2)]);
   assert.deepEqual([none.go.textContent, none.go.disabled, none.go.title],
@@ -472,10 +473,116 @@ test('"Skip | 1024 | 1536" on every tile with a model: the model\'s own grid whe
   assert.deepEqual(shown(at(1536, { refine_chosen: true, refine_passes: [1024] })), ['Skip', '1536*']);
   assert.deepEqual(shown(at(1536, { refine_chosen: true, refine_passes: [1536, 1536] })), ['Skip', '1536*'],
     'two passes picked before: one at the model\'s grid');
-  // a model from before its grid was noted: its prop's Quality
+  // a model from before its grid was noted: its prop's Quality - but never for the artist's own, which starts at 1536
   assert.deepEqual(shown(prop(1, { mesh: { settings: { refine_chosen: true, resolution: 1024 } } })), ['Skip', '1024*', '1536']);
+  assert.deepEqual(shown(prop(1, { mesh: { imported: { materials: [] }, settings: { refine_chosen: true, resolution: 1024 } } })),
+    ['Skip', '1024', '1536*']);
   // none where there is no model, and the panel has no passes of its own
   assert.equal(REFINE.tileChoice(prop(3, { made: false })), null);
   const v = await mount([at(1536)]);
   assert.equal(v.host.textContent.includes('Passes'), false);
+  assert.equal(v.side('Refine this model').title, 'Hi3D refines this model at the 1536 grid.', 'the grid of a tile that says Skip');
+});
+
+test('"Original" stays on while the prop is read again; only another refinement shows the refined model', async () => {
+  const v = await mount([prop(1, { refined: 1 })]);
+  const on = () => [v.original, v.refined].map((b) => b.classList.contains('on'));
+  v.original.click();
+  await settle();
+  // The project read again (a job done anywhere), the artist's own pick on the tile answered: the same model, new objects.
+  store.project = { ...store.project, props: JSON.parse(JSON.stringify(store.project.props)) };
+  v.ctx.project = store.project;
+  await v.update();
+  REFINE.chooseTile('p_1', '1536');
+  await flushSettings();
+  await v.update();
+  assert.deepEqual(on(), [true, false]);
+  assert.ok(viewer.shown.at(-1).includes(ORIGINAL));
+  store.project.props[0] = prop(1, { refined: 2 });
+  store.bust['mesh:p_1'] = 777;
+  await v.update();
+  assert.deepEqual(on(), [false, true], 'refined once more');
+});
+
+test('a prop a 3D job has offers no pick on its tile and takes none; nor does one without a model, or a PC that makes no 3D', async () => {
+  const v = await mount([prop(1, { chosen: true, mesh: { settings: { refine_chosen: true, refine_passes: [1536] } } }),
+    prop(2, { made: false })]);
+  assert.equal(REFINE.tileChoice(store.project.props[0]).value, '1536');
+  store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'queued', prop_ids: ['p_1'], progress: {} })];
+  await v.update();
+  assert.equal(REFINE.tileChoice(store.project.props[0]), null, 'the job reads the pick as it starts on the prop');
+  REFINE.chooseTile('p_1', 'skip');
+  REFINE.chooseTile('p_2', '1536');
+  await flushSettings();
+  assert.deepEqual([store.project.props[0].mesh.settings, store.project.props[1].mesh.settings, changes()],
+    [{ refine_chosen: true, refine_passes: [1536] }, { refine_chosen: false }, []]);
+  store.jobs = [];
+  store.status.tools.pixal3d.supported = false;
+  assert.equal(REFINE.tileChoice(store.project.props[0]), null);
+});
+
+test('what the hub would refuse is not offered: the reset and the Front picture while a job has the prop; the corner button says why it waits', async () => {
+  const job = (stage) => [hubJob({ id: 'j_9', stage, status: 'running', prop_ids: ['p_1'], progress: { fraction: 0.2, message: '' }, errors: {} })];
+  const v = await mount([prop(1, { refined: 1 })]);
+  const back = v.side('Reset to the original mesh');
+  const slot = () => v.host.byClass('ot-slot-zone')[0];
+  assert.deepEqual([back.disabled, slot().disabled], [false, false]);
+  store.jobs = job('omnitexture');
+  await v.update();
+  assert.deepEqual([back.hidden, back.disabled, slot().disabled], [false, true, true]);
+  assert.match(back.title, /being worked on/);
+  store.jobs = job('retopo');           // (reads the model: no reset; its Front picture is free)
+  await v.update();
+  assert.deepEqual([back.disabled, slot().disabled], [true, false]);
+  store.jobs = job('mesh');             // (a refinement reads the shape by the Front picture)
+  await v.update();
+  assert.deepEqual([back.hidden, slot().disabled], [true, true]);
+  // The artist's own model, chosen, without a Front picture: the button says what is missing.
+  const own = await mount([prop(1, { chosen: true, mesh: { imported: { materials: [] }, settings: { refine_chosen: true } } })]);
+  assert.deepEqual([own.go.disabled, own.go.title],
+    [true, 'The chosen props cannot be refined yet. Your own model needs a Front picture to be refined by.']);
+});
+
+test('"Texture from: Front | All sides" for the artist\'s own textured model where the multi-view models are here: the front at first', async () => {
+  const own = (maps) => {
+    const p = prop(1, { mesh: { imported: { materials: [{ name: 'default', maps }] } } });
+    p.omnitexture.settings.examples = { front: 'omnitexture/given/front-0a1b2c.png' };
+    return p;
+  };
+  const row = (v) => v.host.all((e) => e.className === 'field' && e.textContent.startsWith('Texture from'))[0];
+  const v = await mount([own([{ key: 'm0', role: 'basecolor' }])]);
+  assert.equal(row(v).hidden, true, 'no multi-view models on this PC: the front alone');
+  store.status.multiview = { available: true };
+  await v.update();
+  const [front, all] = row(v).byClass('seg-btn');
+  const paler = () => row(v).byClass('hint')[0];
+  assert.deepEqual([row(v).hidden, front.classList.contains('on'), all.textContent, paler().hidden], [false, true, 'All sides', true]);
+  assert.match(all.title, /paler/);
+  all.click();
+  await flushSettings();
+  assert.deepEqual(hub.bodies.at(-1), { mesh: { settings: { refine_all_round: true } } });
+  assert.deepEqual([all.classList.contains('on'), paler().hidden], [true, false], 'what it costs is said while it is on');
+  store.jobs = [hubJob({ id: 'j_1', stage: 'mesh', tool: 'pixal3d', status: 'running', prop_ids: ['p_1'], progress: {}, errors: {} })];
+  await v.update();
+  assert.deepEqual([front.disabled, all.disabled], [true, true]);
+  store.jobs = [];
+  // none for a model without a map of its own (its shape alone is refined), nor for one made here
+  const bare = await mount([own([])]);
+  store.status.multiview = { available: true };
+  await bare.update();
+  assert.equal(row(bare).hidden, true);
+  const made = await mount([prop(1)]);
+  store.status.multiview = { available: true };
+  await made.update();
+  assert.equal(row(made).hidden, true);
+});
+
+test('a model made from the front view alone is refined as it is, also once the multi-view models are here (as the hub has it)', async () => {
+  const { meshSource } = await load('stages/rules.js');
+  const images = { chosen: 'images/0001.png', candidates: ['images/0001.png', 'images/0002.png'],
+    views: [{ view: 'front', src: 'images/0001.png' }, { view: 'back', src: 'images/0002.png' }] };
+  const p = prop(1, { images, mesh: { source: meshSource(images), stats: { seconds: 1, seed: 7, mode: 'single', resolution: 1536 } } });
+  await mount([p]);
+  store.status.multiview = { available: true };
+  assert.equal(cannotRefine(store.project.props[0]), '');
 });

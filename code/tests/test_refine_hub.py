@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import struct
 import sys
 import types
 from pathlib import Path
@@ -17,8 +18,9 @@ from spellcast import paths
 from spellcast.adapters import pixal3d
 from spellcast.adapters.base import StageError
 from spellcast.adapters.pixal3d import REFINE_NO_FRONT, REFINE_NO_MODEL, REFINE_OLDER_PICTURE, Pixal3DAdapter
-from spellcast.projects import (MADE_AGAIN, REFINE_PASSES, UNREFINED, UNSCULPTED, ProjectError, ProjectStore, mesh_grid,
-                                mesh_source, refine_passes)
+from spellcast.projects import (MADE_AGAIN, REFINE_PASSES, UNREFINED, UNREFINED_UNSCULPTED, UNSCULPTED, ProjectError,
+                                ProjectStore, mesh_grid, mesh_source, refine_choices, refine_passes)
+from spellcast.server import MODEL_STAGES
 from test_core import PNG
 from test_sculpt_hub import MODEL, TRIANGLE, UP, glb_bytes, hub  # noqa: F401  (the fixture)
 
@@ -195,7 +197,7 @@ def test_the_refined_model_takes_the_models_place_and_the_original_is_kept_once(
     assert mesh["geometry"] == "pixal3d", "the model stays the one its geometry made"
     assert mesh["refined"] == {"passes": [1536], "before": {
         "stats": {"seconds": 200.0, "seed": 77, "views": 1, "mode": "single"}, "geometry": "pixal3d", "textured": True,
-        "source": store.get_prop("P", pid)["images"]["chosen"]}}
+        "source": store.get_prop("P", pid)["images"]["chosen"], "unsculpted": None}}
     assert (mesh["stats"]["seconds"], mesh["stats"]["resolution"]) == (500.0, 1536)
     assert store.get_prop("P", pid)["retopo"]["stale"] is True, "what was made from the model is of an older one"
     # refined once more: its pass follows the first one, the original stays the model before the first time
@@ -252,6 +254,13 @@ def test_the_artists_own_model_is_refined_by_its_front_picture_and_a_drawing_of_
     assert "refine_imported" not in adapter._request(store.get_prop("P", pid), {"seed": 5}, folder).body
     textured, tpid, tfolder = own_prop(tmp_path / "t", maps=[{"key": "m0", "role": "basecolor"}])
     assert adapter._request(textured.get_prop("P", tpid), {"refine": True}, tfolder).body["textured"] is True
+    # drawn from the front alone, or from the four sides where the artist chose that for the prop (never inherited)
+    assert body["refine_all_round"] is False and textured.get_prop("P", tpid)["mesh"]["settings"]["refine_all_round"] is False
+    chosen = textured.patch_prop("P", tpid, {"mesh": {"settings": {"refine_all_round": True}}})
+    assert adapter._request(chosen, {**chosen["mesh"]["settings"], "refine": True}, tfolder).body["refine_all_round"] is True
+    assert textured.add_prop("P", "Next")["mesh"]["settings"]["refine_all_round"] is False
+    with pytest.raises(ProjectError, match="front or from all four sides"):
+        textured.patch_prop("P", tpid, {"mesh": {"settings": {"refine_all_round": "yes"}}})
     assert adapter._request(textured.get_prop("P", tpid), {"refine": True, "textured": False}, tfolder).body["textured"] is False
     # refined: the artist's model still, its original the file that was refined
     store.patch_prop("P", pid, {"mesh": {"settings": {"refine_passes": None}}})
@@ -342,6 +351,67 @@ def test_back_to_the_original_takes_the_refined_models_sculpting_with_it(tmp_pat
     assert sorted(f.name for f in (folder / "mesh").iterdir()) == [Path(MODEL).name]
 
 
+def test_a_sculpted_model_refined_and_reset_is_sculpted_again_with_its_shape_as_made_to_go_back_to(tmp_path: Path) -> None:
+    """The brushes changed the model before it was refined: the kept original is the sculpted model, and its shape as
+    made stays with it, so that "Reset shape" works on the model that "Reset to the original mesh" gives back."""
+    store, pid, folder = a_prop(tmp_path)
+    shape = struct.pack("<9f", 0.1, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.1)
+    store.sculpt("P", pid, MODEL, shape, shape)
+    sculpted = (folder / MODEL).read_bytes()
+    names = lambda: sorted(f.name for f in (folder / "mesh").iterdir())  # noqa: E731
+    refined = refined_once(store, pid, folder)["mesh"]
+    assert refined.get("sculpted") is None and refined.get("unsculpted") is None
+    assert names() == [Path(MODEL).name, UNREFINED_UNSCULPTED, UNREFINED]
+    assert (folder / "mesh" / UNREFINED).read_bytes() == sculpted
+    assert (folder / "mesh" / UNREFINED_UNSCULPTED).read_bytes() == MADE
+    # the refined model sculpted and refined once more: its own shape as made goes, the original's stays
+    store.sculpt("P", pid, MODEL, shape, shape)
+    assert (folder / "mesh" / UNSCULPTED).read_bytes() == REFINED + b"\x01"
+    refined_once(store, pid, folder)
+    assert names() == [Path(MODEL).name, UNREFINED_UNSCULPTED, UNREFINED]
+    back = store.unrefine("P", pid, MODEL)["mesh"]
+    assert (folder / MODEL).read_bytes() == sculpted and isinstance(back["sculpted"], int)
+    assert back["unsculpted"] == f"mesh/{UNSCULPTED}" and names() == [Path(MODEL).name, UNSCULPTED]
+    assert store.unsculpt("P", pid, MODEL)["mesh"].get("sculpted") is None and (folder / MODEL).read_bytes() == MADE
+    # a model made anew takes what was kept of a sculpted original with it
+    store.sculpt("P", pid, MODEL, shape, shape)
+    refined_once(store, pid, folder)
+    store.apply_stage_patch("P", pid, "mesh", {"glb": MODEL, "geometry": "pixal3d", "stats": {"seed": 1}})
+    assert names() == [Path(MODEL).name]
+
+
+def test_a_hi3d_models_grid_is_its_requests_whatever_grid_its_texture_came_out_at(tmp_path: Path) -> None:
+    """Hi3D reports its texture's grid, which this PC's memory may lower down to 1024; its mesh is always made at the
+    request's. A model refined at 1536 stays a 1536 model: its tile offers no 1024, and it is refined at 1536 again."""
+    store, pid, folder = a_prop(tmp_path, stats={"seed": 77, "resolution": 1536, "views": 1, "mode": "single"})
+    adapter, batch = Pixal3DAdapter(), Batch(store)
+    prop = store.get_prop("P", pid)
+    request = adapter._request(prop, {"refine": True}, folder)
+    request.partial.write_bytes(REFINED)
+    item = types.SimpleNamespace(prop=prop, prop_id=pid, prop_dir=folder)
+    asyncio.run(adapter._complete(batch, item, request, {"seconds": 500.0, "seed": 77, "views": 1, "mode": "single",
+                                                         "resolution": 1024}))
+    mesh = store.get_prop("P", pid)["mesh"]
+    assert (mesh["stats"]["resolution"], mesh_grid(mesh), refine_choices(mesh), refine_passes(mesh)) == (
+        1536, 1536, ((1536,),), (1536,))
+    # Pixal3D's own model says the grid it came out at
+    plain = adapter._request(prop, {}, folder)
+    assert adapter._result(prop, plain, {"mode": "single", "resolution": 1024})["stats"]["resolution"] == 1024
+
+
+def test_what_the_artist_is_told_when_a_refinement_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    refining = pixal3d._Request({"geometry": "hi3d", "resolution": 1536, "refine_from": "mesh.glb"}, Path(), Path(), None)
+    making = pixal3d._Request({"geometry": "hi3d", "resolution": 1536}, Path(), Path(), None)
+    # out of video memory: a refinement has no lower quality to offer
+    assert "lower Quality" not in pixal3d._failure({"kind": "oom"}, refining)
+    assert "lower Quality" in pixal3d._failure({"kind": "oom"}, making)
+    # Hi3D's AI models not here (its code is): the refinement's own words
+    monkeypatch.setattr(pixal3d.models, "hi3d_on_disk", lambda: False)
+    monkeypatch.setattr(pixal3d.paths, "hi3d_code_here", lambda: True)
+    missing = {"kind": "missing_file", "detail": "Hi3D's networks are not installed."}
+    assert pixal3d._failure(missing, refining) == pixal3d.REFINE_NEEDS_HI3D != pixal3d._failure(missing, making)
+
+
 def test_the_tick_beside_a_prop_is_a_setting_of_its_own_that_no_job_takes_for_the_passes(tmp_path: Path) -> None:
     """mesh.settings.refine_chosen: false at first, saved by the page, never inherited by the next prop - and not
     "refine", which a 3D job reads from the prop's settings under its own parameters."""
@@ -370,8 +440,18 @@ def test_api_back_to_the_original_not_under_a_job(hub: Any, monkeypatch: pytest.
     store.apply_stage_patch("Demo", pid, "mesh", {"glb": MODEL, "unrefined": f"mesh/{UNREFINED}",
                                                   "refined": {"passes": 1, "before": {"geometry": "pixal3d"}}})
     url = f"/api/projects/Demo/props/{pid}/mesh/unrefine"
-    monkeypatch.setattr(app.state.hub.jobs, "active_props", lambda project, stage: {pid} if stage == "mesh" else set())
-    assert client.post(url, params={"glb": MODEL}).status_code == 423 and (folder / MODEL).read_bytes() == REFINED
+    files = [("files", ("chair.obj", b"v 0 0 0\n", "text/plain"))]
+    for at_work in MODEL_STAGES:        # (a job that replaces the model or reads it)
+        monkeypatch.setattr(app.state.hub.jobs, "active_props",
+                            lambda project, stage, at_work=at_work: {pid} if stage == at_work else set())
+        refused = client.post(url, params={"glb": MODEL})
+        assert refused.status_code == 409 and refused.json()["detail"].endswith("Wait until that is done."), at_work
+        assert (folder / MODEL).read_bytes() == REFINED
+        # ... nor does another model of the artist's take its place meanwhile: the one before would go with its files
+        again = client.post(f"/api/projects/Demo/props/{pid}/mesh/import", files=files)
+        assert again.status_code == 409 and "being worked on" in again.json()["detail"], at_work
+        converted = client.post(f"/api/projects/Demo/props/{pid}/mesh/reimport", json={"overrides": {}})
+        assert converted.status_code == 409 and "being worked on" in converted.json()["detail"], at_work
     monkeypatch.setattr(app.state.hub.jobs, "active_props", lambda project, stage: set())
     done = client.post(url, params={"glb": MODEL})
     assert done.status_code == 200 and done.json()["mesh"].get("refined") is None
@@ -419,6 +499,7 @@ def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_
     asked = server.GenerateRequest(image_path=str(model), out_path=str(tmp_path / "out.glb"), geometry="hi3d",
                                    resolution=1536, refine_from=str(model), refine_passes=[1536], refine_imported=True)
     assert server.validate(asked) is None
+    assert "passes that end at" in server.validate(asked.model_copy(update={"refine_passes": [1024]}))
     for wrong in ({"refine_from": None, "refine_passes": []}, {"views": [server.ViewSpec(image_path=str(model))]}):
         assert "drawn for its picture" in server.validate(asked.model_copy(update=wrong))
     assert server.picture_openers(asked, False) == []
@@ -438,10 +519,14 @@ def test_the_launcher_draws_the_artists_own_model_and_puts_the_refined_one_back_
     assert own_model.CAMERA["camera_angle_x"] == pytest.approx(0.3490658503988659)
     # the fingerprint knows a drawn picture from a refinement of a model made here
     plain = asked.model_copy(update={"refine_imported": False})
-    # a textured one is drawn from the four sides where the multi-view models are here; a shape alone, from the front
-    assert [server.drawn_all_round(asked, several) for several in (True, False)] == [True, False]
-    assert server.drawn_all_round(asked.model_copy(update={"textured": False}), True) is False
-    assert server.drawn_all_round(plain, True) is False
+    # drawn from the front; from the four sides where the artist chose that, it has a texture and the multi-view
+    # models are here
+    assert server.drawn_all_round(asked, True) is False
+    all_round = asked.model_copy(update={"refine_all_round": True})
+    assert server.validate(all_round) is None
+    assert [server.drawn_all_round(all_round, several) for several in (True, False)] == [True, False]
+    assert server.drawn_all_round(all_round.model_copy(update={"textured": False}), True) is False
+    assert "four sides" in server.validate(plain.model_copy(update={"refine_all_round": True}))
     samplers = {"ss": {}, "shape": {}, "tex": {}}
     assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(plain, 1, False, samplers, 1)
     assert server.fingerprint(asked, 1, False, samplers, 1) != server.fingerprint(with_front, 1, False, samplers, 1)
@@ -573,3 +658,114 @@ def test_the_launcher_reads_a_model_made_here_and_refuses_another(tmp_path: Path
     trimesh.Trimesh(vertices=[[3.0, 0, 0], [0, 2.0, 0], [0, 0, 1.0]], faces=[[0, 1, 2]], process=False).export(big)
     with pytest.raises(ValueError, match="not a model made here"):
         server.mesh_to_refine(str(big))
+
+
+def test_the_refined_models_glb_goes_back_to_the_artists_place_and_names_the_sides_drawn(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """glb_steps: the GLB of the artist's own model is turned by own_model.back_in_place (out of the cube again), a
+    model made here by GLB_ROTATION alone; an own model drawn from the four sides is a result of four views."""
+    server = launcher()
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(server.pixal3d_glb, "finish_steps", lambda *args, **more: seen.update(
+        multi=args[7], turn=args[10], views=more["views"]) or "STEPS")
+    monkeypatch.setattr(server.own_model, "place", lambda path: ("CENTRE of " + path, 0.25))
+    monkeypatch.setattr(server.own_model, "back_in_place", lambda rotation, centre, scale: ("BACK", rotation, centre, scale))
+    own = types.SimpleNamespace(decimation_target=1000, texture_size=2048, out_path="out.glb", views=None,
+                                refine_from="own.glb", refine_imported=True)
+    assert server.glb_steps(None, "MESH", {}, 1024, own, True, 0, False) == "STEPS"
+    assert seen == {"multi": True, "turn": ("BACK", server.GLB_ROTATION, "CENTRE of own.glb", 0.25), "views": 4}
+    server.glb_steps(None, "MESH", {}, 1024, own, False, 0, False)
+    assert (seen["multi"], seen["views"]) == (False, 0), "from the front alone"
+    made = types.SimpleNamespace(decimation_target=1000, texture_size=2048, out_path="out.glb", views=["front", "back"],
+                                 refine_from="mesh.glb", refine_imported=False)
+    server.glb_steps(None, "MESH", {}, 1024, made, True, 0, False)
+    assert (seen["turn"], seen["views"]) == (server.GLB_ROTATION, 2)
+
+
+def test_the_front_picture_given_is_what_the_launcher_hands_hi3d_and_a_full_card_is_no_bad_model(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """BatchHooks.prepare / own_picture: the Front picture the artist gave is cut out for Hi3D (shape_cutout) - beside
+    the own picture of a model made here, in the place of the front drawing of the artist's own. A card that runs out
+    of memory while the model is drawn is the card's affair (the engine tries the prop again), anything else the model's."""
+    import dataclasses
+
+    server = launcher()
+
+    @dataclasses.dataclass
+    class Prepared:                     # (pixal3d.staged.types.Prepared's fields)
+        images: list
+        meta: dict
+        cutout: Any = None
+        mesh: Any = None
+
+    class PropFailed(Exception):
+        def __init__(self, detail: str, kind: str) -> None:
+            super().__init__(detail)
+            self.kind = kind
+
+    class OutOfMemoryError(RuntimeError):       # (torch's, by its name)
+        pass
+
+    monkeypatch.setattr(server, "staged_module", lambda: types.SimpleNamespace(Prepared=Prepared, PropFailed=PropFailed))
+    monkeypatch.setattr(server, "mesh_to_refine", lambda path: "ITS MESH")
+    hooks = server.BatchHooks.__new__(server.BatchHooks)
+    hooks.ahead = server.OpenAhead()
+    hooks.still_there = lambda req: None
+    hooks.pictures = lambda req, matte: Prepared(images=["ITS PICTURE"], meta={}, cutout="ITS OWN CUT-OUT")
+    hooks.shape_cutout = lambda req, matte: "THE FRONT GIVEN"
+
+    def asked(multi: bool = False, **payload: Any) -> Any:
+        return types.SimpleNamespace(id="p_1", multi=multi, payload=types.SimpleNamespace(
+            **{"refine_from": "model.glb", "refine_imported": False, "shape_picture": None, **payload}))
+
+    # a model made here
+    plain = hooks.prepare(asked(), None)
+    assert (plain.images, plain.mesh, plain.cutout) == (["ITS PICTURE"], "ITS MESH", "ITS OWN CUT-OUT")
+    assert hooks.prepare(asked(shape_picture="front.png"), None).cutout == "THE FRONT GIVEN"
+    # the artist's own
+    draws: list[dict[str, Any]] = []
+    monkeypatch.setattr(server.own_model, "read", lambda path: types.SimpleNamespace(points="POINTS", faces=[1], scale=0.5))
+    monkeypatch.setattr(server.own_model, "draw", lambda model, **how: draws.append(how) or ("RGB", "RGBA"))
+    own = hooks.prepare(asked(refine_imported=True), None)
+    assert (own.images, own.cutout, own.mesh, len(draws)) == (["RGB"], "RGBA", ("POINTS", [1]), 2)
+    del draws[:]
+    given = hooks.prepare(asked(multi=True, refine_imported=True, shape_picture="front.png"), None)
+    assert (given.images, given.cutout, given.meta) == (["RGBA"] * 4, "THE FRONT GIVEN", {"azimuths": [0, 90, 180, 270]})
+    assert [how["azimuth"] for how in draws] == [0, 90, 180, 270], "no drawing for the shape: the picture was given"
+
+    def full(model: Any, **how: Any) -> Any:
+        raise OutOfMemoryError("CUDA out of memory. Tried to allocate 384.00 MiB")
+
+    monkeypatch.setattr(server.own_model, "draw", full)
+    with pytest.raises(OutOfMemoryError):
+        hooks.prepare(asked(refine_imported=True), None)
+
+    def empty(path: str) -> Any:
+        raise ValueError("it has no faces")
+
+    monkeypatch.setattr(server.own_model, "read", empty)
+    with pytest.raises(PropFailed, match="could not be read") as said:
+        hooks.prepare(asked(refine_imported=True), None)
+    assert said.value.kind == "input"
+
+
+def test_a_map_that_repeats_is_drawn_without_a_line_where_it_wraps(tmp_path: Path) -> None:
+    """own_model.draw samples a base colour map as glTF's repeat has it: a plain white map laid three times across a
+    square is one tone all over - no darker line at a wrap or at the map's edge."""
+    trimesh = pytest.importorskip("trimesh")
+    torch = pytest.importorskip("torch")
+    import numpy as np
+    from PIL import Image
+
+    import own_model
+
+    square = trimesh.Trimesh(
+        vertices=[[-1, -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]], faces=[[0, 1, 2], [0, 2, 3]], process=False,
+        visual=trimesh.visual.TextureVisuals(uv=np.array([[0, 0], [3, 0], [3, 3], [0, 3]], dtype=np.float64),
+                                             image=Image.new("RGB", (64, 64), (255, 255, 255))))
+    path = tmp_path / "tiled.glb"
+    square.export(path)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    rgba = np.asarray(own_model.draw(own_model.read(str(path)), device=device, size=256, ambient=1.0)[1]).astype(int)
+    tone = rgba[rgba[:, :, 3] == 255][:, 0]
+    assert len(tone) > 10_000 and tone.max() - tone.min() <= 2, (tone.min(), tone.max())

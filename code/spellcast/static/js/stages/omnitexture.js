@@ -147,6 +147,8 @@ let lastView = DEFAULT_VIEW;
 
 /** Omni-Texture can run here (Qwen-Image 2.1 is the image generator, and it can run or is installing). */
 const canRun = () => gateOpen(toolGate('omnitexture'));
+/** The prop's tile offers "Skip | Include" (tileChoice). */
+const canChoose = (prop) => canRun() && !prop.draft && !tileable(prop) && !jobFor('omnitexture', prop.id);
 
 /** An Omni-Texture job waits or runs. */
 const working = () => (store.jobs || []).some((j) => j.stage === 'omnitexture' && ACTIVE_JOB.has(j.status));
@@ -816,7 +818,7 @@ function buildProp(prop) {
   }
   // Top to bottom: the prop and the pictures it will be painted by (its own), what was painted, and - at the
   // panel's bottom, apart - the settings that are the whole project's.
-  const given = createExamplesBox(id, { busy: () => !!jobFor('omnitexture', id) || starting || go.starting() });
+  const given = createExamplesBox(id, { busy: () => starting || go.starting() });
   const sidePanel = h('div', { class: 'sv-side' },
     h('div', { class: 'sv-side-scroll' }, heading, given.el, stats, picturesBox, general), foot);
   const el = h('div', { class: 'sv sv-omnitexture' }, media, sidePanel);
@@ -1039,27 +1041,21 @@ export default {
 
   /**
    * "Skip | Include" on a prop's tile: whether it is chosen for Omni-Texture; none while Omni-Texture can't run here,
-   * nor for a tileable texture (it has no 3D model to paint).
+   * nor for a tileable texture (it has no 3D model to paint), nor while an Omni-Texture job of the prop waits or
+   * runs: it stays as it was chosen until that is over, and the tile's bar says how far it is.
    */
-  tileChoice: (prop) => (canRun() && !prop.draft && !tileable(prop) ? {
+  tileChoice: (prop) => (canChoose(prop) ? {
     options: [{ value: SKIP, label: 'Skip', title: 'Left out: it keeps its 3D model’s own texture' },
       { value: INCLUDE, label: 'Include', title: 'Chosen: “Omni-Texture the chosen” paints it' }],
     value: omniChosen(prop) ? INCLUDE : SKIP,
     title: 'Whether “Omni-Texture the chosen” paints this prop',
   } : null),
 
-  /**
-   * A click on one of them chooses the prop or leaves it out (saved like any setting). A prop whose Omni-Texture is
-   * queued or being made stays chosen until its job is stopped.
-   */
+  /** A click on one of them chooses the prop or leaves it out (saved like any setting). */
   chooseTile(id, value) {
     const prop = getProp(id);
-    if (!prop || prop.draft || !canRun()) return;
+    if (!prop || !canChoose(prop)) return;
     const chosen = value === INCLUDE;
-    if (!chosen && omniChosen(prop) && jobFor('omnitexture', id)) {
-      toast(`${prop.name} is being OmniTextured. Stop its job (over the model) to leave it out.`, 'info');
-      return;
-    }
     queueSettings(id, 'omnitexture', { chosen });
     if (!chosen) return;
     render();           // (the first prop chosen takes the viewport: its view has the button)

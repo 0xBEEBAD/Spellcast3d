@@ -198,9 +198,14 @@ def _base_colour(model: OwnModel, corners: Any, faces: Any, weights: Any, dev: A
             continue
         colour = torch.tensor(factor, dtype=torch.float32, device=dev).expand(int(mine.sum()), 3)
         if image is not None:
-            texture = torch.as_tensor(image, device=dev).permute(2, 0, 1)[None].float() / 255.0
+            # The map with one texel of its far side round it: a tap at a wrap mixes what glTF's repeat mixes (past the
+            # map's edge grid_sample has black, which drew a dark line wherever a tiled map wraps).
+            height, width = image.shape[:2]
+            texture = torch.nn.functional.pad(torch.as_tensor(image, device=dev).permute(2, 0, 1)[None],
+                                              (1, 1, 1, 1), mode="circular").float() / 255.0
             st = uv[mine] - torch.floor(uv[mine])
-            grid = torch.stack([st[:, 0] * 2.0 - 1.0, (1.0 - st[:, 1]) * 2.0 - 1.0], dim=-1)[None, None]
+            grid = torch.stack([(st[:, 0] * width + 1.0) / (width + 2) * 2.0 - 1.0,
+                                ((1.0 - st[:, 1]) * height + 1.0) / (height + 2) * 2.0 - 1.0], dim=-1)[None, None]
             sampled = torch.nn.functional.grid_sample(texture, grid, mode="bilinear", align_corners=False)[0, :, 0]
             colour = colour * sampled.T.clamp(0.0, 1.0) ** GAMMA
         out[mine] = colour

@@ -79,6 +79,8 @@ BEING_BAKED = ("This prop is being baked again, so the painting was not saved: t
                "Paint once the bake is done.")
 # The painting's raw pixels wait in the prop's folder under this name while the worker reads them.
 PAINT_TEMP = ".paint-"
+# The stages whose jobs replace a prop's 3D model or read it: 3D (3D-Refine's too), Omni-Texture, retopology, the bake.
+MODEL_STAGES = ("mesh", "omnitexture", "retopo", "projection")
 
 
 def config_changed(started: config.Config, now: config.Config) -> str:
@@ -396,14 +398,17 @@ class Hub:
         finally:
             self.painting[(project, prop_id)] -= 1
 
+    def check_model_stays(self, project: str, prop_id: str, status: int = 409,
+                          then: str = "Wait until that is done.") -> None:
+        """`status` while a job of the prop waits or runs that replaces its 3D model or reads it (MODEL_STAGES): the
+        model's file must not change under it - by a brush, a reset to the original, another import."""
+        if any(prop_id in self.jobs.active_props(project, stage) for stage in MODEL_STAGES):
+            raise ProjectError(f"This prop is being worked on, so its 3D model cannot change now. {then}", status)
+
     def check_sculpt(self, project: str, prop_id: str) -> None:
-        """423 while a job of the prop waits or runs that replaces its 3D model or reads it (3D, Omni-Texture,
-        retopology, the bake): the model's file must not change under it. (423, not 409: the page keeps the shape
-        and sends it again once the job is over.)"""
-        for stage in ("mesh", "omnitexture", "retopo", "projection"):
-            if prop_id in self.jobs.active_props(project, stage):
-                raise ProjectError("This prop is being worked on, so its 3D model cannot change now. The shape "
-                                   "is saved once that is done.", 423)
+        """check_model_stays for a shape the brushes gave: 423, not 409 - the page keeps the shape and sends it again
+        once the job is over."""
+        self.check_model_stays(project, prop_id, 423, "The shape is saved once that is done.")
 
     def check_paint(self, project: str, prop_id: str) -> None:
         """409 while a projection job of the prop waits or runs (its bake replaces the textures), or while the
@@ -1139,10 +1144,11 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.post("/api/projects/{project}/props/{prop_id}/mesh/unrefine")
     async def unrefine_model(project: str, prop_id: str, glb: str) -> dict[str, Any]:
         """The prop's 3D model (?glb=) is again the one it was before Hi3D refined it -> the prop, without
-        mesh.refined (ProjectStore.unrefine). 404 never refined, 409 and 423 as PUT .../mesh/shape."""
+        mesh.refined (ProjectStore.unrefine). 404 never refined, 409 made again meanwhile or a job of the prop
+        waiting or running (check_model_stays), 423 the file held by another program."""
         async with hub.export_lock:
             with hub.importing_into(project):
-                hub.check_sculpt(project, prop_id)
+                hub.check_model_stays(project, prop_id)
                 return await asyncio.to_thread(hub.store.unrefine, project, prop_id, glb)
 
     @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/mask")
@@ -1436,13 +1442,16 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.post("/api/projects/{project}/props/{prop_id}/mesh/import")
     async def import_model(project: str, prop_id: str, request: Request) -> dict[str, Any]:
         """multipart "files" (repeated): the model and its textures (names may carry sub-folders), or .zip files.
-        The mesh becomes mesh/imported_NNN.glb; the uploaded files stay in mesh/import_NNN/."""
+        The mesh becomes mesh/imported_NNN.glb; the uploaded files stay in mesh/import_NNN/. 409 while a job of the
+        prop waits or runs (check_model_stays: the import before goes with its files, which such a job may read)."""
         await asyncio.to_thread(hub.store.get_prop, project, prop_id)       # 404 before the upload is read
+        hub.check_model_stays(project, prop_id)
         _check_model_upload_size(request)
         async with request.form(max_files=MAX_IMPORT_FILES, max_fields=16) as form:
             uploads = _model_uploads(form)
             async with hub.import_lock:
                 with hub.importing_into(project):
+                    hub.check_model_stays(project, prop_id)
                     prop, _model = await import_uploads(project, prop_id, uploads)
         return prop
 
@@ -1471,10 +1480,11 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.post("/api/projects/{project}/props/{prop_id}/mesh/reimport")
     async def reimport_model(project: str, prop_id: str, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """{"overrides": {texture key: {"role"?, "flip_green"?, "invert"?}}}: convert the imported model
-        again with the artist's corrections (the full set: it replaces the previous one)."""
+        again with the artist's corrections (the full set: it replaces the previous one). 409 as .../mesh/import."""
         overrides = _import_overrides(body.get("overrides"))
         async with hub.import_lock:
             with hub.importing_into(project):
+                hub.check_model_stays(project, prop_id)
                 return await reconvert_model(project, prop_id, overrides)
 
     async def reconvert_model(project: str, prop_id: str, overrides: dict[str, Any]) -> dict[str, Any]:

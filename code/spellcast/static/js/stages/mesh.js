@@ -24,7 +24,7 @@ import { progressBar, rowField, segmented, seedInput, sliderField, spinner } fro
 import { ShellRefusal, attempt, confirmDialog, toast } from '../ui.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox,
-  gateLine, gateOpen, jobState, liveDeps, stageJob, texturesBox, texturesOn, thumbUrl, toolGate,
+  gateLine, gateOpen, jobState, liveDeps, modelHeld, stageJob, texturesBox, texturesOn, thumbUrl, toolGate,
 } from './common.js';
 import {
   asideHint, effectiveViews, frontOnly, madeWith, meshFresh, meshGeometry, meshMissing, meshPlan, meshTextured,
@@ -177,8 +177,8 @@ function goButtons() {
       if (!n || !(await confirmDialog({
         title: `Make ${n === 1 ? 'the 3D model' : `${n} 3D models`} again${textured ? '' : ', without textures'}?`,
         ok: 'Make them again',
-        message: 'Every prop has its 3D model already. Making them again replaces them; their clean meshes, '
-          + 'Omni-Textures and bakes are then of the old models and need making again too.',
+        message: 'Every prop has its 3D model already. Making them again replaces them, refined ones too; their '
+          + 'clean meshes, Omni-Textures and bakes are then of the old models and need making again too.',
       }))) return;
     }
     starting = true;
@@ -236,10 +236,10 @@ function buildProp(prop) {
   const convertText = h('div', { class: 'sv-busy-text' });
   const converting = h('div', { class: 'sv-busy', hidden: true }, spinner(), convertText);
   const go = goButtons();
-  // The brushes wait while a job of the prop replaces its 3D model or reads it (the hub would refuse the shape:
-  // server.py check_sculpt), and while the model is converted.
+  // The brushes wait while a job of the prop has its 3D model (the hub would refuse the shape), and while the model
+  // is converted.
   const sculpt = createSculptBar({
-    busy: () => ['mesh', 'omnitexture', 'retopo', 'projection'].some((stage) => !!jobFor(stage, id)) || !converting.hidden,
+    busy: () => modelHeld(id) || !converting.hidden,
     brushUp: () => pane.maps.select('none', true),
   });
   pane.stage.append(busy, converting, go, sculpt.el);

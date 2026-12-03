@@ -4,7 +4,8 @@
 // so its jobs, their progress and their errors are the 3D stage's. The panel's Front slot (omniexamples.js, the
 // picture Omni-Texture's Front slot holds too) shows the picture Hi3D reads the shape by: the prop's own, or one the
 // artist gives in its place. The artist's own imported model has no picture: it is refined only once one is given,
-// and its texture is painted from a drawing of it that the 3D generator makes.
+// and its texture is painted from a drawing of it that the 3D generator makes - from the front, or from all four
+// sides where the artist picks that under the slot ("Texture from": SIDES).
 // Nothing is refined by arriving here: on each prop's tile in the props column the artist picks "Skip | 1024 | 1536"
 // (tileChoice: whether it is chosen, mesh.settings.refine_chosen, and the grid of its pass, refine_passes - 1024 only
 // where its model may take it, rules.js refineChoices), and "3D-Refine more" in the viewport's lower-left corner refines
@@ -19,12 +20,12 @@ import { h, plural } from '../dom.js';
 import { icon } from '../icons.js';
 import { boxesOf, bump, getProp, jobFor, projectId, store } from '../store.js';
 import { queueSettings, replaceProp, startJob } from '../actions.js';
-import { segmented, spinner } from '../controls.js';
+import { rowField, segmented, spinner } from '../controls.js';
 import { attempt, confirmDialog, toast } from '../ui.js';
 import { ring } from '../shell/anim.js';
 import {
   afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn, focusBox, gateLine, gateOpen,
-  jobState, liveDeps, stageJob, statsBlock, texturesBox, texturesOn, thumbUrl, toolGate,
+  jobState, modelHeld, stageJob, statsBlock, texturesBox, texturesOn, thumbUrl, toolGate,
 } from './common.js';
 import { hi3dDownloadNote, hi3dHere, hi3dNote, poweredByHi3d } from './hi3d.js';
 import { DEFAULT_VIEW, modelPane, rememberWireframe, wireframeOn } from './preview.js';
@@ -53,24 +54,38 @@ const FRONT = {
     + 'the same one.',
   note: 'Add the Front picture: your own model is refined by it.',
 };
+// "Texture from: Front | All sides", under the Front slot of the artist's own model that has a texture, where
+// Pixal3D's multi-view models are on this PC (mesh.settings.refine_all_round; the front at first).
+const SIDES = {
+  front: 'The new texture is painted by a drawing of your model seen from the front: its colours stay closest to '
+    + 'yours; the sides and the back are painted to match.',
+  all: 'The new texture is painted by drawings of your model from all four sides, so your own texture guides every '
+    + 'side. Light colours can come out paler: the multi-view AI models paint them so.',
+  paler: 'From all sides, light colours can come out paler than yours.',
+};
 // Over a prop that has its 3D model while models are being refined: the card is the job's (as in 3D).
 const HELD = 'Its 3D model shows once all are made';
+const WORKED_ON = 'This prop is being worked on: its 3D model cannot change until that is done.';
 
 /**
  * Why this prop's 3D model cannot be refined ('' when it can): none yet, a tileable texture, one made from another
  * picture than the prop has now (Hi3D carves a model by its picture: 3D makes it again first), or the artist's own
- * without a Front picture to be refined by (the panel's slot).
+ * without a Front picture to be refined by (the panel's slot). As the hub's adapters/pixal3d.py _refining: a model
+ * made from the front view alone is refined as it is, whether the multi-view models have arrived since or not.
  */
 export function cannotRefine(prop) {
   if (tileable(prop)) return 'A tileable texture: it has no 3D model';
   if (!prop.mesh?.glb) return 'No 3D model yet: it is made in 3D first';
-  if (!meshFresh(prop, liveDeps())) return 'Made from an older picture: make it again in 3D first';
+  if (!meshFresh(prop)) return 'Made from an older picture: make it again in 3D first';
   if (prop.mesh.imported && !frontGiven(prop)) return 'Your own model needs a Front picture to be refined by';
   return '';
 }
 
 /** The artist picked a grid on the prop's tile: "3D-Refine more" refines it. */
 export const refineChosen = (prop) => prop?.mesh?.settings?.refine_chosen === true;
+
+/** The prop's tile offers the pick: it has a 3D model that this computer could refine and no 3D job has it. */
+const canChoose = (prop) => !prop.draft && !unsupported() && !!prop.mesh?.glb && !tileable(prop) && !jobFor('mesh', prop.id);
 
 /**
  * The props "3D-Refine more" works on: every chosen model that can be refined and is in no 3D job, as it is now - a
@@ -147,10 +162,11 @@ function goButtons() {
       glyph.dataset.icon = shown;
       glyph.replaceChildren(busy ? spinner() : icon('sparkles'));
     }
+    const refused = [...new Set(boxesOf().filter(refineChosen).map(cannotRefine).filter(Boolean))];
     btn.title = busy ? 'The 3D models are being made. The props’ tiles say how far each one is.'
       : n ? `Hi3D refines the 3D model of ${plural(n, 'chosen prop')} as it is now (a refined one once more), one after `
         + `the other${texturesOn('refine') ? '.' : ': their shapes alone, with plain grey maps in place of a texture (Textures: OFF).'}`
-        : boxesOf().some(refineChosen) ? 'The chosen props need a 3D model first: make them in 3D.' : PICK;
+        : refused.length ? `The chosen props cannot be refined yet. ${refused.join('. ')}.` : PICK;
   }
   el.sync = sync;
   el.button = btn;
@@ -176,7 +192,7 @@ function buildProp(prop) {
   const busy = busyLayer('mesh');
   let changing = false;       // the reset to the original is on its way: no stroke begins, nothing is asked twice
   const sculpt = createSculptBar({
-    busy: () => changing || ['mesh', 'omnitexture', 'retopo', 'projection'].some((stage) => !!jobFor(stage, id)),
+    busy: () => changing || modelHeld(id),
     brushUp: () => pane.maps.select('none', true),
   });
   const go = goButtons();
@@ -184,11 +200,11 @@ function buildProp(prop) {
 
   let shown = null;
   let framed = false;         // after the first model, the switch keeps the camera: the artist compares up close
-  let passesShown = null;     // the refinement the switch last stood for
+  let passesShown = null;     // the refinement the switch last stood for: its passes, in words
   function renderMedia(p) {
     const made = p.mesh || {};
     const refined = !!made.refined && !!made.unrefined;
-    const passes = refined ? made.refined.passes : 0;
+    const passes = refined ? passesWords(made.refined.passes) : '';
     if (passes !== passesShown) {       // refined (once more), or back to its original: the prop's model shows
       passesShown = passes;
       side = 'refined';
@@ -237,16 +253,21 @@ function buildProp(prop) {
   const one = h('button', {
     class: 'btn primary sv-wide', onclick: () => attempt(() => refine([id], texturesOn('refine'))),
   }, icon('sparkles'), oneWords);
-  const back = h('button', {
-    class: 'btn ghost sv-wide', hidden: true, title: 'The prop gets the 3D model it had before it was refined; the refined one goes.',
-    onclick: () => attempt(backToOriginal),
-  }, icon('reset'), RESET);
+  const back = h('button', { class: 'btn ghost sv-wide', hidden: true, onclick: () => attempt(backToOriginal) },
+    icon('reset'), RESET);
   const bare = h('p', { class: 'hint', hidden: true }, NO_TEXTURE);
-  const front = createExamplesBox(id, { busy: () => !!jobFor('mesh', id), sides: ['front'], ...FRONT });
+  const front = createExamplesBox(id, { sides: ['front'], ...FRONT });
+  const textureFrom = segmented([{ value: 'front', label: 'Front', title: SIDES.front },
+    { value: 'all', label: 'All sides', title: SIDES.all }], 'front', (picked) => {
+    queueSettings(id, 'mesh', { refine_all_round: picked === 'all' });
+    render();
+  });
+  const textureField = rowField('Texture from', textureFrom, SIDES.paler);
+  const [, paler] = textureField.children;
   const hi3d = hi3dDownloadNote(() => render());
   const el = h('div', { class: 'sv sv-refine' }, h('div', { class: 'sv-media' }, pane.el),
     h('div', { class: 'sv-side' },
-      h('div', { class: 'sv-side-scroll' }, heading, front.el, poweredByHi3d(), bare, hi3d, facts),
+      h('div', { class: 'sv-side-scroll' }, heading, front.el, textureField, poweredByHi3d(), bare, hi3d, facts),
       h('div', { class: 'sv-foot' }, error, gate, back, one)));
 
   /** The prop's model is again the one kept from before its refinement; the viewport loads that file anew. */
@@ -286,12 +307,20 @@ function buildProp(prop) {
       bare.hidden = !!cannot || refineTextured(p);
       front.el.hidden = !made.glb || tileable(p);
       if (!front.el.hidden) front.update(p);
+      const allRound = made.settings?.refine_all_round === true;
+      textureField.hidden = !!cannot || !made.imported || !refineTextured(p) || !store.status?.multiview?.available;
+      textureFrom.set(allRound ? 'all' : 'front');
+      for (const button of textureFrom.buttons) button.disabled = working;      // (the job reads the choice as it starts on the prop)
+      paler.hidden = !allRound;
       hi3d.sync(unsupported() ? null : hi3dNote(store.status, 'Models cannot be refined without it.'));
       one.hidden = unsupported();
       one.disabled = !!cannot || working || !gateOpen(toolGate('mesh'));
       oneWords.textContent = working ? 'Refining…' : made.refined ? 'Refine it once more' : 'Refine this model';
+      one.title = cannot || working ? '' : `Hi3D refines this model at the ${refinePasses(p)[0]} grid.`;
+      const held = modelHeld(p.id);
       back.hidden = !made.unrefined || working;
-      back.disabled = changing;
+      back.disabled = changing || held;
+      back.title = held ? WORKED_ON : 'The prop gets the 3D model it had before it was refined; the refined one goes.';
       facts.replaceChildren(made.refined ? statsBlock([
         ['Refined at', passesWords(made.refined.passes) || String(meshGrid(p))],
         ['Made in', made.stats?.seconds ? `${Math.round(made.stats.seconds / 60)} min` : null],
@@ -359,9 +388,10 @@ export default {
 
   /**
    * "Skip | 1024 | 1536" on the tile of every prop with a 3D model: left out, or chosen and refined at that grid - 1024
-   * only where its model may take it (rules.js refineChoices: one made at 1536 shows none).
+   * only where its model may take it (rules.js refineChoices: one made at 1536 shows none). None while a 3D job of
+   * the prop waits or runs: the job reads the pick as it starts on the prop, and the tile's bar says how far it is.
    */
-  tileChoice: (prop) => (!prop.draft && !unsupported() && !!prop.mesh?.glb && !tileable(prop) ? {
+  tileChoice: (prop) => (canChoose(prop) ? {
     options: [SKIP, ...refineChoices(prop).map(([grid]) => String(grid))].map((value) => ({
       value, label: value === SKIP ? 'Skip' : value, title: CHOICE_DO[value],
     })),
@@ -372,7 +402,7 @@ export default {
   /** A click on one of them: the prop left out, or chosen at that grid (saved like any setting). */
   chooseTile(id, value) {
     const prop = getProp(id);
-    if (!prop?.mesh?.glb || prop.draft) return;
+    if (!prop || !canChoose(prop)) return;
     queueSettings(id, 'mesh', value === SKIP ? { refine_chosen: false } : { refine_chosen: true, refine_passes: [Number(value)] });
     render();
     if (value !== SKIP) ring(view?.go?.button);     // what the pick is for: the button that refines the chosen props

@@ -122,6 +122,13 @@ export function jobState(stage, box) {
 /** The job of `stage` that waits or runs (one at a time per stage), else null. */
 export const stageJob = (stage) => (store.jobs || []).find((j) => j.stage === stage && ACTIVE_JOB.has(j.status)) || null;
 
+/**
+ * A job of the prop waits or runs that replaces its 3D model or reads it - 3D (3D-Refine's too), Omni-Texture,
+ * retopology, the bake: the model's file must not change under it, and the hub refuses what would change it
+ * (server.py MODEL_STAGES, check_model_stays).
+ */
+export const modelHeld = (propId) => ['mesh', 'omnitexture', 'retopo', 'projection'].some((stage) => !!jobFor(stage, propId));
+
 export function onCard(job) {
   const id = job?.status === 'running' ? job.current_prop : null;
   const prop = id ? job.props?.[id] : null;

@@ -90,6 +90,12 @@ code\venvs\hub\Scripts\python.exe -m pytest -q -p no:cacheprovider code/tests/te
 ```
 
 The image server's tests run with its own environment (`code\venvs\qwen`), the baker's with Instant Meshes'.
+Tests of the 3D generator's launcher that need its packages (numpy, torch, trimesh) skip in the hub's environment;
+`code/tests/in_tool_venv.py` runs pytest with a tool's interpreter:
+
+```bat
+code\venvs\pixal3d\Scripts\python.exe code/tests/in_tool_venv.py -q code/tests/test_refine_hub.py code/tests/test_pixal3d_launcher.py
+```
 
 ## Moving a tool to a newer commit
 

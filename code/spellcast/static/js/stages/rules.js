@@ -58,8 +58,8 @@ export const meshGeometry = (box) => (GEOMETRIES.includes(box?.mesh?.settings?.g
 export const madeWith = (box) => (box?.mesh?.glb && GEOMETRIES.includes(box.mesh.geometry) ? box.mesh.geometry : null);
 
 /**
- * The passes 3D-Refine may run over a model, each named by the grid it ends at: one, or two with the second at 1536
- * (projects.REFINE_PASSES).
+ * The passes a refinement may run over a model, each named by the grid it ends at (projects.REFINE_PASSES). The
+ * stage offers the one-pass ones (refineChoices); a pick of two is one saved before that, and counts as none.
  */
 export const REFINE_PASSES = [[1024], [1536], [1024, 1536], [1536, 1536]];
 /** The grid the prop's 3D model was made at, 1024 or 1536 (projects.mesh_grid). */
@@ -638,7 +638,7 @@ export function rowPlan(stage, boxes, deps) {
 }
 
 /**
- * The job of the 3D stage's own buttons ("Generate 3D", "Skip Textures"): every prop that has a picture and lacks
+ * The job of the 3D stage's own button ("Generate 3D", with or without textures): every prop that has a picture and lacks
  * an up-to-date 3D model, as rowPlan('mesh'); `again`: every prop made from a picture, whatever model it has -
  * never the artist's own model. [[stage, [prop id, ...], tool]], or [].
  */

@@ -51,7 +51,8 @@ a second until it ends, as the hub polls. --props lists the props, each one of:
                                          here and "refine_passes" (the grids: [1024], [1536], [1024, 1536] or
                                          [1536, 1536]; the last one as "resolution") refine that model instead (the
                                          hub's 3D-Refine: adapters/pixal3d.py _refining) - with "refine_imported":
-                                         true it is the artist's own, drawn for its picture (no "picture" then);
+                                         true it is the artist's own, drawn for its picture (no "picture" then),
+                                         from the four sides with "refine_all_round": true;
                                          "shape_picture": a front picture Hi3D reads the refined shape by;
                                          "textured": false makes the shape alone
   mixed4                                 [mv1024, sv1024, mv1024b, sv1536] (design note 10, 4.3.5)
@@ -265,7 +266,8 @@ def props_from_file(path: Path) -> list[dict[str, Any]]:
                       "geometry": str(entry.get("geometry", "hi3d" if refine_from else "pixal3d")),
                       "refine_from": folder / str(refine_from) if refine_from else None,
                       "refine_passes": [int(grid) for grid in entry.get("refine_passes") or [1536]],
-                      "refine_imported": own, "textured": entry.get("textured") is not False,
+                      "refine_imported": own, "refine_all_round": own and entry.get("refine_all_round") is True,
+                      "textured": entry.get("textured") is not False,
                       "shape_picture": folder / str(entry["shape_picture"]) if entry.get("shape_picture") else None})
     return props
 
@@ -350,6 +352,7 @@ def batch_body(props: list[dict[str, Any]], work: Path, batch_id: str, wave_size
                       **({"refine_from": str(Path(prop["refine_from"]).resolve()),
                           "refine_passes": list(prop["refine_passes"])} if prop.get("refine_from") else {}),
                       **({"refine_imported": True} if prop.get("refine_imported") else {}),
+                      **({"refine_all_round": True} if prop.get("refine_all_round") else {}),
                       **({"shape_picture": str(Path(prop["shape_picture"]).resolve())} if prop.get("shape_picture") else {}),
                       **({"textured": False} if prop.get("textured") is False else {})})
     return {"batch_id": batch_id, "work_dir": str((project / "temp" / f"mesh-{batch_id}").resolve()),

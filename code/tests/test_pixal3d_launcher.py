@@ -888,6 +888,7 @@ class Staged:
         request_hash: str = ""
         payload: Any = None
         geometry: str = "pixal3d"
+        refine_passes: tuple[int, ...] = ()
 
     @dataclasses.dataclass
     class Prepared:
@@ -3049,3 +3050,20 @@ def test_the_gpu_worker_says_when_it_is_idle() -> None:
     while not gpu.idle() and time.monotonic() < end:
         time.sleep(0.01)
     assert gpu.idle()
+
+
+def test_the_artists_own_model_refined_with_its_texture_is_a_prop_of_four_views_where_the_multi_view_models_are(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch's own model (refine_imported) that the artist chose to have drawn from the four sides
+    (refine_all_round) is a multi-view prop to the engine, and its result says four views; without the multi-view
+    models, or without that choice, it is the front alone."""
+    for several, chosen, expected in ((True, True, (True, 4)), (False, True, (False, 1)), (True, False, (False, 1))):
+        rig = Rig(tmp_path / f"{several}-{chosen}", monkeypatch, multiview=several)
+        own = rig.prop("p_own", geometry="hi3d", refine_passes=[1024], refine_imported=True, refine_all_round=chosen)
+        own["refine_from"] = own["image_path"]          # (the model's file: any file of the prop will do here)
+        assert rig.post([own]).status_code == 202
+        told = rig.ended()
+        assert told["items"]["p_own"]["state"] == "done", told
+        [asked] = rig.engine.runs[0]["props"]
+        assert (asked.multi, told["items"]["p_own"]["result"]["views"]) == expected, (several, chosen)
+        assert asked.refine_passes == (1024,)

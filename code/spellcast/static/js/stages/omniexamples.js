@@ -21,16 +21,20 @@ const TITLE = 'Will use these for inspiration when omni-texturing:';
 const HINT = 'At least the front is needed: click or drag-drop an image. Front will be shown in full res, if you give only 3 images';
 const NEEDS_FRONT = 'Add the Front picture: Omni-Texture needs that one at least to go by.';
 const PAINTING = 'This prop is being painted: its pictures can be changed once that is done.';
+const MAKING = 'This prop’s 3D model is being made or refined, by its Front picture: that one can be changed once that is done.';
 const SAVING = 'Wait a moment: the last picture is still being added.';
+/** Who goes by a picture given for `side`: the Front one is also the picture 3D-Refine has Hi3D read a shape by. */
+const usedBy = (side) => (side === 'front' ? 'Omni-Texture and 3D-Refine' : 'Omni-Texture');
 
 /** What the hub is asked anew for: the prop's own pictures, its 3D model and what was given here, as one text. */
 const examplesKey = (p) => JSON.stringify([p.images?.chosen, viewsSignature(p.images?.views), p.mesh?.glb,
   p.mesh?.source, !!jobFor('mesh', p.id), p.omnitexture?.settings?.examples]);
 
 /**
- * The box for the prop `propId`. busy() -> true while the prop is being painted (nothing changes then). sides: the
- * slots shown (all four at first); title, hint, note: the box's words (Omni-Texture's at first; the note shows while
- * there is no Front picture). Returns {el, update(p): follows the prop, destroy()}.
+ * The box for the prop `propId`. Nothing of a side changes while the hub would refuse it (held), nor while busy()
+ * (what the stage alone knows of: a job it is about to start). sides: the slots shown (all four at first); title,
+ * hint, note: the box's words (Omni-Texture's at first; the note shows while there is no Front picture). Returns
+ * {el, update(p): follows the prop, destroy()}.
  */
 export function createExamplesBox(propId, {
   busy = () => false, sides = SLOTS.map((slot) => slot.view), title = TITLE, hint = HINT, note: needsFront = NEEDS_FRONT,
@@ -71,9 +75,16 @@ export function createExamplesBox(propId, {
     if (!dead && mine === reading) took(said);
   }
 
-  /** One change of what is given: the slots wait for it, a failure shows as a toast. */
-  async function change(fn) {
-    const why = working ? SAVING : busy() ? PAINTING : '';
+  /**
+   * Why the picture of `side` cannot change now ('' when it can), as the hub refuses it (server.py check_steps_stay,
+   * check_front_stays): the prop is being painted, or - the Front one - a 3D job of the prop reads a shape by it.
+   */
+  const held = (side) => (jobFor('omnitexture', propId) || busy() ? PAINTING
+    : side === 'front' && jobFor('mesh', propId) ? MAKING : '');
+
+  /** One change of the picture given for `side`: the slots wait for it, a failure shows as a toast. */
+  async function change(side, fn) {
+    const why = working ? SAVING : held(side);
     if (dead || why) {
       if (why) toast(why, 'warn');
       return;
@@ -86,8 +97,8 @@ export function createExamplesBox(propId, {
     if (said) took(said);
     else draw();
   }
-  const give = (side, file) => change(() => putBytes(`${url}/${side}`, file));
-  const take = (side) => change(() => api('DELETE', `${url}/${side}`));
+  const give = (side, file) => change(side, () => putBytes(`${url}/${side}`, file));
+  const take = (side) => change(side, () => api('DELETE', `${url}/${side}`));
 
   function card(p, slot, off) {
     const have = shown.find((e) => e.side === slot.view);
@@ -96,7 +107,7 @@ export function createExamplesBox(propId, {
       type: 'button', class: 'ot-slot-zone', disabled: off, onclick: () => choosePicture(use),
       title: !have ? `${slot.label}: choose a picture, or drop one here`
         : have.given ? `${slot.label}: the picture you gave. Click to use another.`
-          : `${slot.label}: the prop’s own picture. Click to give Omni-Texture another in its place.`,
+          : `${slot.label}: the prop’s own picture. Click to give ${usedBy(slot.view)} another in its place.`,
       'aria-label': have ? `${slot.label}: use another picture` : `${slot.label}: choose a picture`,
     }, have
       ? h('span', { class: 'ip-thumb' }, h('img', { src: boxFile(p, have.path, have.path.split('/')[0]), alt: '', draggable: 'false' }))
@@ -104,7 +115,7 @@ export function createExamplesBox(propId, {
     const out = `Take your ${slot.label} picture out (the prop’s own comes back, when it has one)`;
     const el = h('div', { class: `ot-slot${have ? ' filled' : ''}`, 'data-view': slot.view },
       zone,
-      have?.given ? h('span', { class: 'ot-slot-tag', title: 'You gave this picture here, for Omni-Texture alone' }, 'yours') : null,
+      have?.given ? h('span', { class: 'ot-slot-tag', title: `You gave this picture, for ${usedBy(slot.view)} alone` }, 'yours') : null,
       have?.given ? h('button', { type: 'button', class: 'ip-x', title: out, 'aria-label': out, disabled: off, onclick: () => take(slot.view) },
         icon('x')) : null,
       h('span', { class: 'ot-slot-name', title: slot.hint }, slot.label),
@@ -119,11 +130,12 @@ export function createExamplesBox(propId, {
   function draw() {
     const p = getProp(propId);
     if (dead || !p) return;
-    const off = working || busy();
+    const mine = SLOTS.filter((slot) => sides.includes(slot.view));
+    const off = mine.map((slot) => working || !!held(slot.view));
     const key = JSON.stringify([off, shown]);
     if (key === drawn) return;
     drawn = key;
-    slots.replaceChildren(...SLOTS.filter((slot) => sides.includes(slot.view)).map((slot) => card(p, slot, off)));
+    slots.replaceChildren(...mine.map((slot, i) => card(p, slot, off[i])));
     note.hidden = shown.some((e) => e.side === 'front');
   }
 
