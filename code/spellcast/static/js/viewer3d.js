@@ -36,21 +36,14 @@ const OFFLOAD_AFTER = 5000;
 const ANISOTROPY = 8;
 // How deep an inverse lens shows the model, of the way from the camera's own plane to where its lines of sight
 // meet: nearer to that point a surface would fill the picture many times over. Omni-Texture's worker looks no
-// deeper either (launchers/omnitexture_views.py LENS_REACH; a test holds the two together). The view keeps the
-// model's deepest part in the picture this side of it (LensCamera.held), so it is also how large that part may
-// show: 1 / (1 - LENS_REACH) times what lies at the camera's own plane.
+// deeper either (launchers/omnitexture_views.py LENS_REACH; a test holds the two together). The lens bends as far
+// as the artist asks: what of the model lies deeper than that is not drawn.
 export const LENS_REACH = 0.94;
-// An inverse lens is held back for what its picture holds of the model (LensCamera.held, the viewer's deepBehind).
-// The model's surface is known there as the middles of the cells it crosses, of a grid CLOUD_CELLS a side over its
-// box (surfaceCloud). A part outside the picture counts the less the further out it lies, down to nothing LENS_EDGE
-// of the picture's half size outside it: the lens changes smoothly as the view brings a part into the picture.
-const CLOUD_CELLS = 64;
-const LENS_EDGE = 0.25;
 // A bent lens turns about the depth of what the artist looks at: the model's surface in the middle of the picture
 // (the viewer's focusAhead), which so keeps its size while what lies before it and behind it changes. The surface is
-// known there on a finer grid (FOCUS_CELLS a side): close to a face, a coarse one is cells off its depth. A part
-// beside the view's axis counts as FOCUS_SLOPE times its distance from the axis deeper - it takes the focus only when
-// it is far nearer than what lies on the axis -, and the depths within FOCUS_SOFT cells of the nearest by that
+// known there as points on it, one per cell it crosses of a grid FOCUS_CELLS a side over its box (surfaceCloud). A
+// part beside the view's axis counts as FOCUS_SLOPE times its distance from the axis deeper - it takes the focus only
+// when it is far nearer than what lies on the axis -, and the depths within FOCUS_SOFT cells of the nearest by that
 // measure are weighed together (those FOCUS_FAR times as far weigh nothing), so the focus moves evenly over the grid.
 // From one part of the model to the next it glides in time too: most of the way in FOCUS_EASE ms, and it is there
 // (refocus stops asking for frames) within FOCUS_THERE of the focus's own depth.
@@ -510,7 +503,6 @@ class Viewer {
     this.scene.add(this.root);
 
     this.camera = new LensCamera(32, 1, 0.01, 1000);
-    this.camera.deepest = (halfHeight, distance) => this.deepBehind(halfHeight, distance);
     this.focusedAt = null;      // the frame refocus last saw (null: the lens's focus is put in place at once)
     this.focusing = false;      // ... and whether it is still on its way
     const controls = new OrbitControls(this.camera, r.domElement);
@@ -1052,18 +1044,18 @@ class Viewer {
   focusAhead() {
     const object = this.current?.children[0];
     if (!object) return 0;
-    const cloud = (this.current.userData.fine ||= surfaceCloud(object, FOCUS_CELLS));
+    const cloud = (this.current.userData.cloud ||= surfaceCloud(object, FOCUS_CELLS));
     const m = toView.multiplyMatrices(this.camera.matrixWorldInverse, object.matrixWorld).elements;
     const soft = FOCUS_SOFT * cloud.step * Math.hypot(m[0], m[1], m[2]);
     const { near } = this.camera;
-    const { on } = cloud;
+    const { points } = cloud;
     let least = Infinity;       // the nearest by the measure so far: the shares weighed are against it
     let sum = 0;
     let weight = 0;
-    for (let p = 0; p < on.length; p += 3) {
-      const x = on[p];
-      const y = on[p + 1];
-      const z = on[p + 2];
+    for (let p = 0; p < points.length; p += 3) {
+      const x = points[p];
+      const y = points[p + 1];
+      const z = points[p + 2];
       const depth = -(m[2] * x + m[6] * y + m[10] * z + m[14]);
       if (depth <= near) continue;                  // (behind the camera: not looked at)
       const across = m[0] * x + m[4] * y + m[8] * z + m[12];
@@ -1113,35 +1105,6 @@ class Viewer {
   }
 
   /**
-   * How far behind the depth a bent lens turns about (`distance` ahead of the camera: LensCamera.focusAt) the model
-   * reaches, along the view, where the view's picture holds it (LensCamera.deepest; 0: nothing of it lies behind
-   * that depth). halfHeight: the picture's, at that depth. Every part in the picture counts, whatever stands
-   * before it.
-   */
-  deepBehind(halfHeight, distance) {
-    const object = this.current?.children[0];
-    if (!object || !(halfHeight > 0)) return 0;
-    const cloud = (this.current.userData.cloud ||= surfaceCloud(object));
-    const m = toView.multiplyMatrices(this.camera.matrixWorldInverse, object.matrixWorld).elements;
-    const pad = cloud.pad * Math.hypot(m[0], m[1], m[2]);
-    const halfWidth = halfHeight * this.camera.aspect;
-    const { points } = cloud;
-    let deep = 0;
-    for (let i = 0; i < points.length; i += 3) {
-      const x = points[i];
-      const y = points[i + 1];
-      const z = points[i + 2];
-      const behind = -(m[2] * x + m[6] * y + m[10] * z + m[14]) - distance + pad;
-      if (behind <= deep) continue;
-      // How far outside the picture it lies, of the picture's half size (0 or less: in it).
-      const out = Math.max((Math.abs(m[0] * x + m[4] * y + m[8] * z + m[12]) - pad) / halfWidth,
-        (Math.abs(m[1] * x + m[5] * y + m[9] * z + m[13]) - pad) / halfHeight) - 1;
-      if (out < LENS_EDGE) deep = Math.max(deep, out > 0 ? behind * (1 - out / LENS_EDGE) : behind);
-    }
-    return deep;
-  }
-
-  /**
    * How much perspective the view has (LensCamera.perspective): 1, a camera's, is what every stage shows; the stage
    * that turns it down or inside out sets it back when it goes.
    */
@@ -1158,9 +1121,7 @@ class Viewer {
  * of it (focusAt), what lies at that depth keeping its size. `perspective`: 1 as a camera sees, 0 none (orthographic),
  * below 0 inverse - the lines of sight meet behind the model, so what is farther shows larger and the sides of a
  * round shape turn towards the artist. `about`: the point the artist orbits; `lead`: how far before it, along the
- * view, what they look at lies (the viewer's refocus; 0: the lens turns about that point's own depth). `deepest`:
- * (the picture's half height at the focus, the focus) -> how far behind it, along the view, what the picture holds
- * reaches; an inverse lens is then held back for it (held). None: nothing holds it back.
+ * view, what they look at lies (the viewer's refocus; 0: the lens turns about that point's own depth).
  */
 export class LensCamera extends THREE.PerspectiveCamera {
   constructor(fov, aspect, near, far) {
@@ -1168,7 +1129,6 @@ export class LensCamera extends THREE.PerspectiveCamera {
     this.perspective = 1;
     this.about = new THREE.Vector3();
     this.lead = 0;
-    this.deepest = null;
   }
 
   /**
@@ -1182,27 +1142,14 @@ export class LensCamera extends THREE.PerspectiveCamera {
 
   /**
    * {tan, wide, far}: half the picture's height at depth z, from the camera along its view, is wide + tan * z, and
-   * nothing shows deeper than `far`. A camera's own: its angle's tangent, wide 0.
+   * nothing shows deeper than `far`. A camera's own: its angle's tangent, wide 0. An inverse lens's lines of sight
+   * meet focusAt() * (1 - 1 / perspective) from the camera; what lies past LENS_REACH of the way there is not drawn.
    */
   lens() {
     const half = Math.tan(THREE.MathUtils.degToRad(this.fov) / 2) / this.zoom;
-    const distance = this.focusAt();
-    const perspective = this.held(half * distance, distance);
-    const tan = half * perspective;
-    const wide = half * distance * (1 - perspective);
+    const tan = half * this.perspective;
+    const wide = half * this.focusAt() * (1 - this.perspective);
     return { tan, wide, far: tan < 0 ? Math.min(this.far, (LENS_REACH * wide) / -tan) : this.far };
-  }
-
-  /**
-   * `perspective`, an inverse one no further inside out than leaves all the picture holds (`deepest`) drawn. The
-   * lines of sight meet `distance` * (1 - 1 / perspective) from the camera, and what lies past LENS_REACH of the
-   * way there is not drawn: so they meet behind the model's deepest part in the picture, and nothing of it is cut
-   * off, however far the artist bends the view and wherever they look from.
-   */
-  held(halfHeight, distance) {
-    const asked = this.perspective;
-    const deep = asked < 0 && this.deepest ? this.deepest(halfHeight, distance) : 0;
-    return deep > 0 ? Math.max(asked, -1 / ((distance + deep) / (LENS_REACH * distance) - 1)) : asked;
   }
 
   updateProjectionMatrix() {
@@ -1231,13 +1178,12 @@ export class LensCamera extends THREE.PerspectiveCamera {
 const toView = new THREE.Matrix4();
 
 /**
- * A model's surface as points in its own space (`object`'s): the middles of the cells its triangles cross, of a
- * grid `cells` a side over its box -> {points: x, y, z of each, pad: no part of the surface lies further than that
- * from one of them, on: for each of them the middle of the surface's own points in its cell - on the surface, where
- * a cell's middle lies up to half a cell off it -, step: a cell's side}. A few thousand points for a million
- * triangles: what asks where the model lies at every move of the camera (deepBehind, focusAhead) reads these.
+ * A model's surface as points in its own space (`object`'s): one per cell its triangles cross, of a grid `cells` a
+ * side over its box - the middle of the surface's own points in that cell, so it lies on the surface -> {points: x,
+ * y, z of each, step: a cell's side}. Some ten thousand points for a million triangles: what asks where the model
+ * lies at every move of the camera (focusAhead) reads these.
  */
-export function surfaceCloud(object, cells = CLOUD_CELLS) {
+export function surfaceCloud(object, cells) {
   object.updateWorldMatrix(true, true);
   const inverse = new THREE.Matrix4().copy(object.matrixWorld).invert();
   const box = new THREE.Box3();
@@ -1254,7 +1200,7 @@ export function surfaceCloud(object, cells = CLOUD_CELLS) {
     }
     parts.push({ at, index: mesh.geometry.index?.array });
   });
-  if (box.isEmpty()) return { points: new Float32Array(0), pad: 0, on: new Float32Array(0), step: 0 };
+  if (box.isEmpty()) return { points: new Float32Array(0), step: 0 };
   const size = box.getSize(v);
   const step = Math.max(size.x, size.y, size.z, 1e-9) / cells;
   const side = cells + 1;
@@ -1293,18 +1239,12 @@ export function surfaceCloud(object, cells = CLOUD_CELLS) {
     }
   }
   const points = new Float32Array(count * 3);
-  const on = new Float32Array(count * 3);
-  for (let cell = 0, p = 0; cell < side * side * side; cell++) {
-    const many = taken[cell * 4 + 3];
+  for (let cell = 0, p = 0; cell < taken.length; cell += 4) {
+    const many = taken[cell + 3];
     if (!many) continue;
-    for (let axis = 0; axis < 3; axis++) on[p + axis] = taken[cell * 4 + axis] / many;
-    points[p++] = box.min.x + ((cell % side) + 0.5) * step;
-    points[p++] = box.min.y + ((Math.floor(cell / side) % side) + 0.5) * step;
-    points[p++] = box.min.z + (Math.floor(cell / (side * side)) + 0.5) * step;
+    for (let axis = 0; axis < 3; axis++) points[p++] = taken[cell + axis] / many;
   }
-  // A point of the surface lies within a cell's length of a point taken, and that within half a cell's diagonal
-  // of its cell's middle.
-  return { points, pad: step * (1 + Math.sqrt(3) / 2), on, step };
+  return { points, step };
 }
 
 function makeRenderer(options = {}) {

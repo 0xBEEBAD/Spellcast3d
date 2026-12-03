@@ -323,35 +323,26 @@ test('the camera\'s lens: its perspective turned down and inside out about the p
   assert.ok(viewer.dirty && close(at(1, 0.5, -1).x, usualBehind.x) && close(at(1, 0.5, 0).x, usual.x));
 });
 
-test('an inverse lens is held back for what its picture holds: its lines of sight meet behind the deepest part of it', () => {
+test('an inverse lens bends as far as asked, whatever of the model that leaves undrawn: nothing shows deeper than its reach', () => {
   const camera = new LensCamera(32, 1.5, 0.1, 100);
   camera.position.set(0, 0, 4);                      // 4 from the point it turns about
-  camera.updateMatrixWorld();
   const half = Math.tan(THREE.MathUtils.degToRad(16));
-  const asked = [];
-  let deep = 1;                                      // the model reaches this far behind that point
-  camera.deepest = (halfHeight) => { asked.push(halfHeight); return deep; };
-  camera.perspective = 0;
-  assert.ok(near(camera.lens().wide, half * 4) && !asked.length, 'no lines of sight meet: nothing is asked');
-  // As far inside out as asked, while that part stays within the lens's reach.
-  camera.perspective = -1;
-  assert.ok(near(camera.lens().tan, -half) && near(asked.at(-1), half * 4), 'asked with half the height of the picture at that point');
-  // Asked further: held where the part lies at the far end of what is drawn - so none of it is cut off.
-  camera.perspective = -7;
-  const held = camera.lens();
-  assert.ok(near(held.far, 4 + 1) && held.tan > -7 * half && held.tan < -half);
-  assert.ok(near(held.wide + held.tan * 4, half * 4), 'what lies at the point it turns about keeps its size');
-  camera.updateMatrixWorld();
-  assert.ok(near(new THREE.Vector3(0, 0, -1).project(camera).z, 1, 1e-6), 'that part is the last thing drawn');
-  // The deeper the model reaches, the less the lens bends; nothing of it behind that point: as asked.
-  deep = 3;
-  const less = camera.lens();
-  assert.ok(less.tan > held.tan && less.tan < 0 && near(less.far, 4 + 3));
-  deep = 0;
-  assert.ok(near(camera.lens().tan, -7 * half));
+  const reach = (focus, asked) => LENS_REACH * focus * (1 - 1 / asked);      // (of the way to where its lines of sight meet)
+  for (const asked of [-1, -3, -7]) {
+    camera.perspective = asked;
+    camera.updateMatrixWorld();
+    const { tan, wide, far } = camera.lens();
+    assert.ok(near(tan, asked * half) && near(wide + tan * 4, half * 4), `${asked}: as asked, what lies at the depth it turns about keeping its size`);
+    assert.ok(near(far, reach(4, asked)), `${asked}: ${far}`);
+    assert.ok(near(new THREE.Vector3(0, 0, 4 - far).project(camera).z, 1, 1e-6), 'what lies that deep is the last thing drawn');
+    assert.ok(new THREE.Vector3(0, 0, 4 - far - 0.1).project(camera).z > 1, 'a part of the model deeper is cut off');
+  }
+  // Turned about a nearer depth, it shows less deep still.
+  camera.lead = 2;
+  assert.ok(near(camera.lens().far, reach(2, -7)));
 });
 
-test('the surface of a model as a cloud of points: every part of it near one of them, a few for many triangles, in its own space', () => {
+test('the surface of a model as a cloud of points: each on it, every part of it near one of them, a few for many triangles, in its own space', () => {
   const model = new THREE.Group();
   const box = new THREE.Mesh(new THREE.BoxGeometry(2, 1, 0.5));      // (twelve triangles, each far longer than a cell)
   box.position.set(0.5, 0, 0);
@@ -359,74 +350,34 @@ test('the surface of a model as a cloud of points: every part of it near one of 
   model.add(box);
   model.position.set(10, -3, 2);                     // where the model stands and how large does not count
   model.scale.setScalar(2);
-  const { points, pad } = surfaceCloud(model, 16);
+  const { points, step } = surfaceCloud(model, 16);
   box.updateMatrix();
   const toBox = box.matrix.clone().invert();
   const cloud = [];
   for (let i = 0; i < points.length; i += 3) cloud.push(new THREE.Vector3(points[i], points[i + 1], points[i + 2]));
   assert.ok(cloud.length > 100 && cloud.length < 16 ** 3 / 2);
-  assert.ok(pad > 0 && pad < 0.4);
-  // Every point of the cloud lies near the box's surface ...
+  assert.ok(step > 0.12 && step < 0.15, `a cell's side: ${step}`);
+  // Every point of the cloud lies on the box - the middle of the surface's own points in a cell: at an edge, where
+  // two faces meet in one cell, within that cell of them - ...
   const sides = new THREE.Vector3(1, 0.5, 0.25);
   for (const p of cloud) {
     const q = p.clone().applyMatrix4(toBox);
-    const outside = new THREE.Vector3(Math.max(Math.abs(q.x) - sides.x, 0), Math.max(Math.abs(q.y) - sides.y, 0), Math.max(Math.abs(q.z) - sides.z, 0)).length();
-    const inside = Math.min(sides.x - Math.abs(q.x), sides.y - Math.abs(q.y), sides.z - Math.abs(q.z));
-    assert.ok(Math.max(outside, inside) <= pad, 'a point off the surface');
+    const outside = Math.max(Math.abs(q.x) - sides.x, Math.abs(q.y) - sides.y, Math.abs(q.z) - sides.z);
+    assert.ok(outside <= 1e-6 && outside >= -step, `a point ${outside} off the surface`);
   }
   // ... and every place on the surface near a point of the cloud: the middles of its faces too, far from any corner.
   for (let u = -1; u <= 1; u += 0.25) {
     for (let v = -1; v <= 1; v += 0.25) {
       for (const at of [[u, v * 0.5, 0.25], [u, v * 0.5, -0.25], [u, 0.5, v * 0.25], [1, u * 0.5, v * 0.25]]) {
         const place = new THREE.Vector3(...at).applyMatrix4(box.matrix);
-        assert.ok(Math.min(...cloud.map((p) => p.distanceTo(place))) <= pad, 'a place on the surface far from every point');
+        assert.ok(Math.min(...cloud.map((p) => p.distanceTo(place))) <= step * 2, 'a place on the surface far from every point');
       }
     }
   }
   // A fine mesh: far fewer points than it has corners.
   const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64));
   assert.ok(surfaceCloud(ball, 16).points.length / 3 < ball.geometry.getAttribute('position').count / 4);
-  // Each also as the middle of the surface's own points in its cell: on the box, within its cell.
-  const { on, step } = surfaceCloud(model, 16);
-  assert.equal(on.length, points.length);
-  for (let i = 0; i < on.length; i += 3) {
-    const q = new THREE.Vector3(on[i], on[i + 1], on[i + 2]);
-    assert.ok(q.distanceTo(cloud[i / 3]) <= step * Math.sqrt(3) / 2 + 1e-6, 'outside its cell');
-    q.applyMatrix4(toBox);
-    assert.ok(Math.abs(q.x) <= sides.x + 1e-6 && Math.abs(q.y) <= sides.y + 1e-6 && Math.abs(q.z) <= sides.z + 1e-6, 'outside the box');
-  }
-  assert.deepEqual(surfaceCloud(new THREE.Group()), { points: new Float32Array(0), pad: 0, on: new Float32Array(0), step: 0 });
-});
-
-test('how deep the model reaches behind the depth the lens turns about: what the picture holds of it, a part beside the picture less and less', () => {
-  const camera = new LensCamera(32, 1, 0.1, 100);
-  camera.position.set(0, 0, 4);
-  const model = new THREE.Group().add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.2, 0.2)));
-  const v = Object.assign(Object.create(Object.getPrototypeOf(viewer)), { camera, current: new THREE.Group().add(model) });
-  const halfHeight = Math.tan(THREE.MathUtils.degToRad(16)) * 4;
-  const deepAt = (x, y, z) => {
-    model.position.set(x, y, z);
-    v.current.updateMatrixWorld(true);
-    camera.updateMatrixWorld();
-    return v.deepBehind(halfHeight, 4);
-  };
-  const { pad } = surfaceCloud(model);
-  const behind = deepAt(0, 0, -1);                   // its far side 1.1 behind the depth 4 ahead of the camera
-  assert.ok(behind >= 1.1 && behind <= 1.1 + 2 * pad, `${behind}`);
-  assert.equal(deepAt(0, 0, 1), 0, 'in front of that depth: nothing lies behind it');
-  assert.ok(near(deepAt(0.5, -0.5, -1), behind, 1e-6), 'anywhere in the picture: the same');
-  assert.ok(near(v.deepBehind(halfHeight, 3), behind + 1, 1e-6), 'behind a nearer depth: that much deeper');
-  // Beside the picture: less and less, and nothing from a quarter of the picture's half size out.
-  const edge = deepAt(halfHeight * 1.125 + 0.1 + pad, 0, -1);
-  assert.ok(edge > behind * 0.4 && edge < behind * 0.6, `${edge}`);
-  assert.equal(deepAt(halfHeight * 1.25 + 0.1 + pad + 0.01, 0, -1), 0);
-  assert.equal(deepAt(0, -(halfHeight * 1.25 + 0.1 + pad + 0.01), -1), 0);
-  // The camera holds its lens back by it.
-  camera.deepest = (h, distance) => v.deepBehind(h, distance);
-  camera.perspective = -7;
-  deepAt(0, 0, -1);
-  assert.ok(near(camera.lens().far, 4 + behind, 1e-6));
-  assert.equal(Object.getPrototypeOf(viewer).deepBehind.call({ current: null }, halfHeight, 4), 0, 'no model: nothing');
+  assert.deepEqual(surfaceCloud(new THREE.Group(), 16), { points: new Float32Array(0), step: 0 });
 });
 
 /** A body a unit a side round the origin with a nose on its front (+z) side, in a viewer of its own with `camera`. */
