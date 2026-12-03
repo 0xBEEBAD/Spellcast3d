@@ -331,7 +331,7 @@ const TEXTURES_HINT = 'YES: each 3D model gets its texture now. NO: its shape al
 export const texturesOn = (stage) => store.project?.ui?.textures?.[stage] !== false;
 
 /**
- * "Do textures now: YES | NO", beside the button in the viewport's corner that makes 3D models (3D, 3D-Refine): what
+ * "Textures now: YES | NO", beside the button in the viewport's corner that makes 3D models (3D, 3D-Refine): what
  * texturesOn says, the project's choice for `stage`. onChange() follows a click; sync() shows the choice.
  */
 export function texturesBox(stage, onChange = () => {}) {
@@ -340,7 +340,7 @@ export function texturesBox(stage, onChange = () => {}) {
       updateUi({ textures: { ...store.project?.ui?.textures, [stage]: picked === 'on' } });
       onChange();
     });
-  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Do textures now:'), seg);
+  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Textures now:'), seg);
   el.sync = () => seg.set(texturesOn(stage) ? 'on' : 'off');
   return el;
 }

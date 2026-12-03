@@ -32,7 +32,7 @@
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
 
   --topbar-h: 52px;
-  --col-w: 208px;   /* the props column */
+  --col-w: 177px;   /* the props column */
   --bench-left: calc(var(--col-w) + 26px);   /* where the workbench starts: the page's padding, the column, the gap */
 }
 
@@ -255,7 +255,7 @@ pre.log {
 .st-step.past { color: var(--text-2); }
 .st-step.on { color: var(--text); background: var(--accent-soft); }
 .st-step.on::after { background: var(--accent); }
-.st-step.skipped { opacity: 0.25; }
+.st-step.skipped { opacity: 0.21; }
 .st-step.skipped::after { background: transparent; }
 .st-skip {
   position: absolute; z-index: 1; top: calc(100% + 12px); left: 50%; transform: translateX(-50%);
@@ -397,7 +397,7 @@ pre.log {
 .col-head { display: flex; flex-direction: column; gap: 10px; }
 .col-heading {
   min-width: 0; padding: 2px 2px 4px; color: var(--text);
-  font: 650 26px/1.1 var(--font-display); letter-spacing: -0.02em; overflow-wrap: break-word;
+  font: 650 calc(var(--col-w) / 8)/1.1 var(--font-display); letter-spacing: -0.02em; overflow-wrap: break-word;
 }
 /* Back up to the stage before: as big as the call to action at the bottom (its width, height, type and
    corners), but an outline, so the next step stays the one that catches the eye. */
@@ -497,18 +497,19 @@ pre.log {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 1px var(--line-2);
 }
 /* A prop with several views (its 3D model is made from all of them): its picture, as large as a one-picture tile's,
-   is the top card of a small deck; two more cards show beside its left edge (in the list's room there: .props-scroll)
-   and under its bottom edge (a stage's bar on the picture covers some of them). The cards start where the picture
-   does: under the tile's padding, the name's 20px line and the gap. They lie outside the tile, so it is always drawn:
-   content-visibility would cut them off at its edge. */
-.tile.multi { isolation: isolate; content-visibility: visible; }
+   is the top card of a small fanned deck; two more cards, turned about the picture's lower right corner, show beside
+   its left edge (in the list's room there: .props-scroll) and under its bottom edge (a stage's bar on the picture
+   covers some of them; the tile keeps room under it for the rest). The cards start where the picture does: under the
+   tile's padding, the name's 20px line and the gap. They lie outside the tile, so it is always drawn: content-visibility
+   would cut them off at its edge. */
+.tile.multi { isolation: isolate; content-visibility: visible; margin-bottom: 12px; }
 .tile.multi::before, .tile.multi::after {
   content: ""; position: absolute; z-index: -1; top: calc(4px + 20px + 5px); left: 4px; right: 4px; pointer-events: none;
-  aspect-ratio: 4 / 3; border-radius: 11px;
+  aspect-ratio: 4 / 3; border-radius: 11px; transform-origin: 100% 100%;
   background: var(--surface-3); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24); transition: opacity 0.3s;
 }
-.tile.multi::before { transform: translate(-14px, 9px); background: var(--surface-2); }
-.tile.multi::after { transform: translate(-7px, 4.5px); }
+.tile.multi::before { transform: rotate(-6deg); background: var(--surface-2); }
+.tile.multi::after { transform: rotate(-3deg); }
 .tile.multi.selected::before, .tile.multi.selected::after { box-shadow: inset 0 0 0 1px rgba(139, 125, 255, 0.7); }
 .tile.multi.st-unreachable::before, .tile.multi.st-unreachable::after { opacity: 0.38; }
 .tile-head { position: relative; display: flex; align-items: center; min-width: 0; height: 20px; padding: 0 2px; }
@@ -777,7 +778,7 @@ dialog.modal[open] { animation: dialog-in 0.2s cubic-bezier(.2, .8, .2, 1); }
 /* ---- screen sizes ----------------------------------------------------------------------------------- */
 
 @media (min-width: 1600px) {
-  :root { --col-w: 224px; --bench-left: calc(var(--col-w) + 34px); }
+  :root { --col-w: 190px; --bench-left: calc(var(--col-w) + 34px); }
   .shell { padding: 12px 18px 16px 16px; column-gap: 18px; }
 }
 @media (max-height: 760px) {
