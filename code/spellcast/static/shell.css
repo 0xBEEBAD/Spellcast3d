@@ -423,8 +423,9 @@ pre.log {
 .props { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .props-scroll {
   position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  /* Room on the left for the "+" to shake in when it refuses (the margin keeps the tiles where they were). */
-  padding: 4px 4px 20px 6px; margin: 0 -10px 0 -6px;
+  /* Room on the left for the "+" to shake in when it refuses, and for the cards of a deck beside its full-width
+     picture (the margin keeps the tiles where they were). */
+  padding: 4px 4px 20px 10px; margin: 0 -10px 0 -10px;
   scrollbar-gutter: stable;
   mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 12px), transparent);
   /* A thin scrollbar of its own (no arrows): the standard properties would switch these styles off. */
@@ -508,12 +509,13 @@ pre.log {
 .tile.multi { isolation: isolate; }
 .tile.multi .tile-pic { transform: scale(0.88); transform-origin: 100% 0; }
 /* A deck with a stage's bar on its picture (.tile-choice, .tile-sizes): the picture as wide as a one-picture tile's,
-   so the bar ends with it on both sides, and the two cards behind show along its top edge instead. */
+   so the bar ends with it on both sides; the two cards behind show beside its left edge (in the list's room there:
+   .props-scroll) and under its bottom one, where the bar covers most of them. */
 .tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden])) .tile-pic { transform: none; }
 .tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::before,
-.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::after { width: calc(100% - 8px); transform-origin: 50% 0; }
-.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::before { transform: translateY(-7px) scaleX(0.86); }
-.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::after { transform: translateY(-3.5px) scaleX(0.93); }
+.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::after { width: calc(100% - 8px); }
+.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::before { transform: translate(-10px, 6px); }
+.tile.multi:has(> :is(.tile-choice, .tile-sizes):not([hidden]))::after { transform: translate(-5px, 3px); }
 .tile.multi::before, .tile.multi::after {
   content: ""; position: absolute; z-index: -1; top: calc(4px + 20px + 5px); right: 4px; pointer-events: none;
   width: calc((100% - 8px) * 0.88); aspect-ratio: 4 / 3; border-radius: 11px;
