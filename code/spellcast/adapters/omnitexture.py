@@ -36,9 +36,10 @@ the depth map is large enough to place a sheet's figures by (copy_sides).
 
 Each answer goes onto the model as albedo: the albedo add-on takes its lighting and shading off first (Qwen-Image's
 server, POST /spellcast/albedo), so the next views are painted next to flat colour, not next to an earlier view's
-shadows. What is projected is ALBEDO_COLOUR. Without the add-on, and from the first view it fails on (stats
-"warning", which the page shows), the answers go on as they are; a Qwen-Image that has to start again fails the
-prop, as for a painting.
+shadows. The add-on's picture goes on as it is (ALBEDO_AS_IS), each picture after the first in the tone of those
+before it (the worker's tone match). Without the add-on, and from the first view it fails on (stats "warning", which
+the page shows), the answers go on as they are; a Qwen-Image that has to start again fails the prop, as for a
+painting.
 
 The worker projects that onto the surfaces each camera sees facing it, unless another of the job's cameras faces
 them better; the seams are blended in 3D on the model's surface. Surfaces no camera saw squarely keep the 3D
@@ -135,9 +136,11 @@ SHEET_STRENGTH = 0.85
 MIN_PAINT = 0.01                # a view whose mask covers less of the model than this is skipped
 MAX_PICTURES = 8                # the prop's own pictures the test may send along (Qwen-Image takes 10 with pictures 1-2)
 CALL_TIMEOUT = 10 * 60.0        # one worker command: loading a big model takes the longest
-# what goes onto the model with the albedo add-on: "painting" = Qwen-Image's colour at the albedo's brightness,
-# "albedo" = the add-on's answer as it is
-ALBEDO_COLOUR = "painting"
+# What a result's stats "albedo" say went onto the model with the albedo add-on: its picture as it is. Results
+# made earlier say "painting": Qwen-Image's colour at the albedo's brightness - a painting's highlights are paler
+# than what they lie on, so its lighting came back as pale patches, and the views agreed less in colour than their
+# albedos do. Those are still composed again the way they were made (_painted_with).
+ALBEDO_AS_IS, ALBEDO_IN_PAINTING_COLOUR = "albedo", "painting"
 # The stage's words. They name the view: without it Qwen-Image paints the back as a front (the depth map cannot
 # tell them apart). "Masked", never "the white mask": told that, it draws a white face mask on a character.
 PROMPT = ("Make a 4K high-resolution and highly-detailed final render of the object ({view}). "
@@ -931,8 +934,7 @@ async def _lighting_off(ctx: StageContext, keep: Path, inputs: Path, folders: di
             ctx.warn(painted.warning)
         painted.albedo = False
         return
-    project.update(picture=str(light_off), keep=str(inputs / "projected.png"),
-                   colour=str(keep) if ALBEDO_COLOUR == "painting" else None)
+    project.update(picture=str(light_off), keep=str(inputs / "projected.png"))
     for part, own in zip(project.get("views") or [], folders.values()):
         part["keep"] = str(own / "projected.png")
     painted.projected += [own / "projected.png" for own in folders.values()]
@@ -1188,7 +1190,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         "stats": {**finished.get("stats", {}),
                   **({FROM_MODEL: True} if asked.from_model else {"model": asked.model, "seed": asked.seed}),
                   "sheet_side": together[-1] if together else None,      # the largest side the layout could take
-                  "albedo": ALBEDO_COLOUR if painted.projected else None,
+                  "albedo": ALBEDO_AS_IS if painted.projected else None,
                   "warning": " ".join(words for words in (painted.warning, lost) if words) or None,
                   "seconds": round(time.monotonic() - started, 1)},
         # The 3D model may have been made again while it was painted: then this is already out of date.
@@ -1891,8 +1893,8 @@ def kept_plan(prop_dir: Path, result: str) -> Path:
 
 
 def _painted_with(folder: Path, albedo: Any, detail: str | None = None, from_model: bool = False) -> dict[str, Any]:
-    """What the job put onto the model of the picture kept in `folder`: the albedo add-on's answer, in the
-    painting's colour when the job's ALBEDO_COLOUR was "painting" (stats "albedo"), else the painting itself.
+    """What the job put onto the model of the picture kept in `folder`: the albedo add-on's answer - in the
+    painting's colour for a job that still put it on so (its stats "albedo") -, else the painting itself.
     With `detail` and that kind's larger picture kept there: that one, with all its pixels - made from the
     picture as it went on (went_on), so only a painting's is still brought to the tone of those before it."""
     larger = folder / f"{detail}.png" if detail else None
@@ -1901,7 +1903,7 @@ def _painted_with(folder: Path, albedo: Any, detail: str | None = None, from_mod
                 "agree": not from_model and went_on(folder).name != "projected.png"}
     if albedo and (folder / "albedo.png").is_file():
         return {"picture": str(folder / "albedo.png"),
-                **({"colour": str(folder / "answer.png")} if albedo == "painting" else {})}
+                **({"colour": str(folder / "answer.png")} if albedo == ALBEDO_IN_PAINTING_COLOUR else {})}
     return {"picture": str(folder / "answer.png"), **({"agree": False} if from_model else {})}
 
 

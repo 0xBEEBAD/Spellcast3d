@@ -851,12 +851,22 @@ def _projections(worker: FakeWorker) -> list[dict[str, Any]]:
             for call in worker.calls if call["cmd"] == "project"]
 
 
+def test_a_result_is_composed_again_from_what_its_job_put_on(tmp_path: Path) -> None:
+    """The add-on's answer as it is; in the painting's colour for a result from when it went on so (its stats
+    "albedo" say "painting"); the painting itself for one made without the add-on."""
+    (tmp_path / "albedo.png").write_bytes(PNG)
+    albedo, painting = str(tmp_path / "albedo.png"), str(tmp_path / "answer.png")
+    assert omnitexture._painted_with(tmp_path, "albedo") == {"picture": albedo}
+    assert omnitexture._painted_with(tmp_path, "painting") == {"picture": albedo, "colour": painting}
+    assert omnitexture._painted_with(tmp_path, None) == {"picture": painting}
+
+
 def test_each_painted_view_goes_onto_the_model_as_albedo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     albedo = FakeAlbedo()
     patch, worker, warnings = _paint(tmp_path, monkeypatch, albedo)
     assert albedo.calls == [("answer.png", "albedo.png", "turbo")] * 2
-    # the add-on's answer, with the painting's colour, and what went on is kept
-    assert _projections(worker) == [{"cmd": "project", "index": k, "picture": "albedo.png", "colour": "answer.png",
+    # the add-on's answer as it is - not in the painting's colour, whose highlights are pale -, and what went on is kept
+    assert _projections(worker) == [{"cmd": "project", "index": k, "picture": "albedo.png",
                                      "keep": "projected.png", "layer": "layer.webp"} for k in (0, 1)]
     assert patch["views"] == ["omnitexture/ot_001/views/0-front/answer.png", "omnitexture/ot_001/views/1-back/answer.png"]
     assert patch["projected"] == ["omnitexture/ot_001/views/0-front/projected.png",
@@ -864,7 +874,7 @@ def test_each_painted_view_goes_onto_the_model_as_albedo(tmp_path: Path, monkeyp
     # each view's share alone, for the page to show on the model
     assert patch["layers"] == ["omnitexture/ot_001/views/0-front/layer.webp",
                                "omnitexture/ot_001/views/1-back/layer.webp"]
-    assert (patch["stats"]["albedo"], patch["stats"]["warning"], warnings) == ("painting", None, [])
+    assert (patch["stats"]["albedo"], patch["stats"]["warning"], warnings) == ("albedo", None, [])
     assert (tmp_path / "prop" / patch["projected"][1]).is_file() and (tmp_path / "prop" / patch["glb"]).is_file()
     assert (tmp_path / "prop" / patch["layers"][1]).is_file()
 
@@ -902,7 +912,7 @@ def test_views_laid_out_together_are_painted_in_one_picture_and_go_on_view_by_vi
     assert (Path(asked[0]["init_image"]).name, asked[0]["strength"]) == ("model.png", omnitexture.SHEET_STRENGTH)
     assert albedo.calls == [("answer.png", "albedo.png", "turbo")]
     assert _names(worker.calls[3]) == {
-        "cmd": "paint", "index": 0, "picture": "sheets/1/albedo.png", "colour": "sheets/1/answer.png",
+        "cmd": "paint", "index": 0, "picture": "sheets/1/albedo.png",
         "keep": "sheets/1/projected.png", "painting": "sheets/1/answer.png",
         "views": [{"index": 0, "layer": "views/0-front/layer.webp", "answer": "views/0-front/answer.png",
                    "keep": "views/0-front/projected.png"},
@@ -1389,7 +1399,7 @@ def test_from_the_view_the_add_on_fails_on_the_paintings_go_on_with_their_shadin
     albedo.fail[1] = StageError("No room on the card.")
     patch, worker, warnings = _paint(tmp_path, monkeypatch, albedo)
     assert len(albedo.calls) == 2
-    assert _projections(worker) == [{"cmd": "project", "index": 0, "picture": "albedo.png", "colour": "answer.png",
+    assert _projections(worker) == [{"cmd": "project", "index": 0, "picture": "albedo.png",
                                      "keep": "projected.png", "layer": "layer.webp"},
                                     {"cmd": "project", "index": 1, "picture": "answer.png", "layer": "layer.webp"}]
     assert patch["projected"] == ["omnitexture/ot_001/views/0-front/projected.png"]
@@ -2669,7 +2679,7 @@ def test_a_view_taken_off_composes_the_result_again_from_the_others(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The page's × on a painted view: the worker loads the 3D model as the job did - its views, its sheets - the
     view taken off painting nothing ("skip"), and puts each other view's picture on again as the job did, from
-    what the job kept (the add-on's answer in the painting's colour; a sheet's whole picture for the views in it):
+    what the job kept (the add-on's answer; a sheet's whole picture for the views in it):
     no Qwen-Image. Each view's share of the texture and what of it went on are new, beside the new model, which
     is one more step and the record of the views it holds (omnitexture.bases). The last view stays; an Omni-Texture
     whose 3D model was made again, or whose views come out laid out otherwise, is not composed again."""
@@ -2688,14 +2698,11 @@ def test_a_view_taken_off_composes_the_result_again_from_the_others(
     (worker,) = workers
     load, sheet, alone, finish = worker.calls
     assert (Path(load["glb"]), load["views"], load["together"], load["skip"]) == (prop_dir / "mesh" / "mesh.glb", 3, [1024], [0])
-    assert _names(sheet) == {"cmd": "paint", "index": 0, "picture": "sheets/1/albedo.png",
-                             "colour": "sheets/1/answer.png", "views": [
-                                 {"index": 2, "layer": "views/2-front_right/layer.webp",
-                                  "keep": "views/2-front_right/projected.png"}]}
+    assert _names(sheet) == {"cmd": "paint", "index": 0, "picture": "sheets/1/albedo.png", "views": [
+        {"index": 2, "layer": "views/2-front_right/layer.webp", "keep": "views/2-front_right/projected.png"}]}
     assert "ot_001" in sheet["picture"] and "ot_002.tmp" in sheet["views"][0]["layer"]
     assert _names(alone) == {"cmd": "project", "index": 1, "picture": "views/1-back/albedo.png",
-                             "colour": "views/1-back/answer.png", "layer": "views/1-back/layer.webp",
-                             "keep": "views/1-back/projected.png"}
+                             "layer": "views/1-back/layer.webp", "keep": "views/1-back/projected.png"}
     assert finish["cmd"] == "finish" and "tone" not in finish, "the own texture retinted, as by the job"
     # The model composed again holds the two views; the step before it, all three.
     block = {**block, **patch}

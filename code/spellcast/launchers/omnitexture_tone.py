@@ -60,9 +60,10 @@ def on_clay(colours: np.ndarray, share: np.ndarray) -> np.ndarray:
 
 def keep_colour(albedo: np.ndarray, painting: np.ndarray) -> np.ndarray:
     """The painting's colour at the albedo's brightness (both RGB 0..255, one size), per pixel:
-    painting * Y(albedo) / Y(painting). The albedo add-on takes the shading off, but also a share of an object's
-    own colour that varies per view (it cannot tell coloured paint from coloured light), while Qwen-Image's views
-    agree in colour. Where the painting is nearly black its colour says nothing, and the albedo's own is used."""
+    painting * Y(albedo) / Y(painting); where the painting is nearly black its colour says nothing, and the
+    albedo's own is used. How earlier results were put on, and are composed again: a painting's colour holds its
+    lighting too - a highlight is paler than what it lies on, coloured light tints it -, so that came back as pale
+    and tinted patches. A result made now takes the albedo as it is."""
     a, p = _linear(albedo), _linear(painting)
     ya, yp = a @ LUMA, p @ LUMA
     mixed = p * (ya / np.maximum(yp, 1e-6))[..., None]
