@@ -69,9 +69,10 @@ order they are asked in (_Line), so the result is the same as one after the othe
 the model stops the one being drawn behind it, and the prop fails with the worker's words.
 
 Between two props of a job the card does not wait for the CPU: while the last view is painted, a second worker reads
-the job's next prop's 3D model (a Spare, when the PC has the RAM free), and once the last answer is in the prop lets
-go of Qwen-Image (StageContext.release) so the next prop's first view is drawn while this one's last projection and
-its GLB are written.
+the job's next prop's 3D model (a Spare, when the PC has the RAM free) and makes its views' depth maps - the
+occlusion that shades them is most of the work for a first picture, so the load says they will be shown (_load) -,
+and once the last answer is in the prop lets go of Qwen-Image (StageContext.release) so the next prop's first view
+is drawn while this one's last projection and its GLB are written.
 
 A repaint of what the artist masked (retouch) runs on the worker kept for the prop's repaints (FadeSession), which
 has the model's surface loaded already - from the repaint before, or since the page showed the model or the artist
@@ -581,20 +582,25 @@ def sheet_sides(params: Mapping[str, Any] | None, most: int | None) -> list[int]
 
 
 def _load(src: Path, work: Path, views: int, together: list[int] | None = None,
-          layout: str | None = None) -> dict[str, Any]:
-    """The worker's "load". layout: how the views lie in their sheets (None: the worker's own, for a new painting)."""
+          layout: str | None = None, show: str | None = None) -> dict[str, Any]:
+    """The worker's "load". layout: how the views lie in their sheets (None: the worker's own, for a new painting);
+    show: what picture 1 of the pictures asked for after it shows (a job's; None: none are asked for) - depth maps
+    are made from the load on, so the first picture does not wait for them."""
     load = {"cmd": "load", "glb": str(src), "work": str(work / "views"), "size": SIZE, "views": views}
     if together:
         load["together"] = together
     if layout:
         load["layout"] = layout
+    if show == SHOWN[0]:
+        load["depth"] = True
     return load
 
 
-async def _start_spare(ctx: StageContext, views: int, together: list[int] | None = None,
+async def _start_spare(ctx: StageContext, views: int, together: list[int] | None, show: str,
                        after: asyncio.Future[Any] | None = None) -> None:
-    """A worker for the job's next prop (ctx.upcoming), loading its 3D model while this prop's last view is painted:
-    its run takes it (_take_spare). Not without the RAM free for two workers at once; never raises.
+    """A worker for the job's next prop (ctx.upcoming), loading its 3D model while this prop's last view is painted
+    (views, together, show: as this prop's, _load): its run takes it (_take_spare). Not without the RAM free for
+    two workers at once; never raises.
     after: what this prop's own worker answers once its plan is made (a mask): the next one starts then - two
     workers planning at once are both at their peak of memory, which the RAM asked for does not count on."""
     global _spare
@@ -631,7 +637,7 @@ async def _start_spare(ctx: StageContext, views: int, together: list[int] | None
     except Exception as exc:                # (the next prop's run reads its 3D model itself)
         log.info("Omni-Texture: the next prop's 3D model is read at its turn (%s)", exc)
         return
-    request = _load(src, work, views, together)     # (one job: its props are painted from as many views)
+    request = _load(src, work, views, together, show=show)      # (one job: its props are painted alike)
     log.info("Omni-Texture: the next prop's 3D model is read now, while this prop's last view is painted (%s MB of "
              "RAM free)", free)
     loading = asyncio.ensure_future(asyncio.to_thread(worker.call, request))
@@ -1066,7 +1072,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         work = folder.with_name(folder.name + ".tmp")
         count = view_count(params)
         together = sheet_sides(params, await sheet_side(ctx))
-        load = _load(src, work, count, together)
+        load = _load(src, work, count, together, show=asked.show)
         if spare is not None and (spare.request != load or spare.signature != before):
             _stop_spare(spare)              # made for another model, or this one was made again since
             spare = None
@@ -1124,7 +1130,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
             made = await given
             ahead = None if last else _pictures_for(line, j + 1, sheets[j + 1], asked.show)
             if last:                    # the next prop's 3D model is read while this is painted
-                reading = _start_spare(ctx, count, together, after=mask)
+                reading = _start_spare(ctx, count, together, asked.show, after=mask)
                 if j:                   # (this prop's plan was made a whole drawing ago)
                     await reading
                 else:                   # its only picture: the plan is made behind the drawing

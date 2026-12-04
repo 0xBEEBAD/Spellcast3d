@@ -283,20 +283,18 @@ def depth_grey(depth: np.ndarray, open_: np.ndarray | None = None) -> np.ndarray
     return np.round(255.0 * DEPTH_FAR + (255.0 - 255.0 * DEPTH_FAR) * nearness).astype(np.uint8)
 
 
-def openness(cam: Camera, scene: Any, mesh: Any) -> np.ndarray:
-    """Per pixel of `cam` that meets the model, in order: how open the surface lies there, 1 in the open and less
-    in a crease or under an overhang - its ambient occlusion (spellbake.ao: the share of the directions around its
-    normal that go OCCLUSION_REACH without meeting the model), evened over the pixels beside it on the model (the
-    rays leave a grain) and deepened by OCCLUSION_DEPTH."""
-    origins = cam.origins()
-    met = cast(scene, mesh.faces, origins, np.broadcast_to(cam.forward, origins.shape))
+def openness(cam: Camera, met: Met, scene: Any, mesh: Any) -> np.ndarray:
+    """Per pixel of `cam` that meets the model (`met`: meet()'s), in order: how open the surface lies there, 1 in
+    the open and less in a crease or under an overhang - its ambient occlusion (spellbake.ao: the share of the
+    directions around its normal that go OCCLUSION_REACH without meeting the model), evened over the pixels beside
+    it on the model (the rays leave a grain) and deepened by OCCLUSION_DEPTH."""
     corners = mesh.positions[met.corners]
     flat = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     flat /= np.maximum(np.linalg.norm(flat, axis=1, keepdims=True), 1e-12)
     flat[flat @ cam.forward > 0.0] *= -1.0                      # towards the camera, whichever way its triangle winds
     pixels = np.flatnonzero(met.hit)
-    free = ao.ambient_occlusion(scene, origins[met.hit] + met.t[:, None] * cam.forward, met.unit(mesh.normals), flat,
-                                pixels, np.zeros(pixels.size, dtype=np.intp), supersample=1,
+    free = ao.ambient_occlusion(scene, cam.origins()[met.hit] + met.t[:, None] * cam.forward, met.unit(mesh.normals),
+                                flat, pixels, np.zeros(pixels.size, dtype=np.intp), supersample=1,
                                 max_distance=OCCLUSION_REACH * scene.diag)
     model = met.hit.reshape(cam.height, cam.width)
     spread = np.zeros(model.shape)
@@ -351,6 +349,13 @@ def cast(scene: Any, faces: np.ndarray, origins: np.ndarray, directions: np.ndar
     return Met(hit, faces[hits.prim[hit]], ((1.0 - u - v)[:, None], u[:, None], v[:, None]), hits.t[hit])
 
 
+def meet(cam: Camera, scene: Any, mesh: Any) -> Met:
+    """Where the camera's own rays meet the model: what it sees (see) and how open that lies (openness) are both
+    read from them."""
+    origins = cam.origins()
+    return cast(scene, mesh.faces, origins, np.broadcast_to(cam.forward, origins.shape))
+
+
 @dataclass
 class Sight:
     """What a camera sees of the model, whatever is painted: per pixel whether it meets the model, per such pixel
@@ -365,11 +370,9 @@ class Sight:
     depth: np.ndarray
 
 
-def see(cam: Camera, scene: Any, mesh: Any, smooth: np.ndarray, res: int) -> Sight:
-    """What `cam` sees of the model (`mesh`: its faces, uv and own normals; `smooth`: its smoothed normals, which
-    the FACING rule reads) with a texture of `res` texels a side."""
-    origins = cam.origins()
-    met = cast(scene, mesh.faces, origins, np.broadcast_to(cam.forward, origins.shape))
+def see(cam: Camera, met: Met, mesh: Any, smooth: np.ndarray, res: int) -> Sight:
+    """What `cam` sees of the model where its rays meet it (`met`: meet()'s; `mesh`: its uv and own normals;
+    `smooth`: its smoothed normals, which the FACING rule reads) with a texture of `res` texels a side."""
     uv = met.between(mesh.uv)
     col = np.clip((uv[:, 0] * res).astype(np.int64), 0, res - 1)
     row = np.clip(((1.0 - uv[:, 1]) * res).astype(np.int64), 0, res - 1)

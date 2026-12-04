@@ -976,6 +976,21 @@ def test_the_stages_sheets_go_up_to_2048_or_what_the_card_draws() -> None:
     assert load["together"] == [1024, 1152] and "together" not in omnitexture._load(Path("m.glb"), Path("w"), 6)
 
 
+def test_a_jobs_load_says_its_pictures_show_the_depth_maps_and_no_other_load_does(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker makes the views' depth maps - their occlusion is most of the work for a first picture - as it
+    looks through its cameras, when the load says they will be shown: a job's does, so the first picture waits for
+    none of it; not one whose pictures show something else (the settings' test), nor one after which no picture
+    is asked for (a result composed again)."""
+    load = lambda **more: omnitexture._load(Path("m.glb"), Path("w"), 6, **more)
+    assert load(show="depth")["depth"] is True
+    assert all("depth" not in made for made in (load(), load(show="clay"), load(show="texture"), load(show="normal")))
+    _patch, worker, _ = _paint(tmp_path / "stage", monkeypatch, FakeAlbedo())
+    assert worker.calls[0]["cmd"] == "load" and worker.calls[0]["depth"] is True
+    _patch, worker, _ = _paint(tmp_path / "test", monkeypatch, FakeAlbedo(), params={"show": "clay"})
+    assert worker.calls[0]["cmd"] == "load" and "depth" not in worker.calls[0]
+
+
 def test_a_stage_job_asks_the_worker_for_sheets_up_to_2048(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     patch, worker, _ = _paint(tmp_path, monkeypatch, FakeAlbedo(), card_side=2048)
     assert worker.calls[0]["together"] == list(range(1024, 2049, 128))
@@ -2826,6 +2841,7 @@ def test_a_result_is_composed_again_from_the_larger_pictures_of_its_views(
         for folder, name in ((front, "0-front"), (right, "2-front_right"), (back, "1-back"))]}]
     load, sheet, alone, finish = workers[0].calls
     assert load["views"] == 3 and not load.get("skip") and Path(load["kept_plan"]) == plan
+    assert "depth" not in load, "no picture is asked for: no depth map is made"
     assert _names(sheet) == {"cmd": "paint", "index": 0, "picture": "sheets/1/upscaled.png", "scale": 2,
                              "agree": False, "views": [{"index": 0, "layer": "views/0-front/layer.webp"},
                                                        {"index": 2, "layer": "views/2-front_right/layer.webp"}]}
@@ -2839,6 +2855,7 @@ def test_a_result_is_composed_again_from_the_larger_pictures_of_its_views(
     assert [_names(call).get("picture") for call in workers[-1].calls[1:3]] == [
         "sheets/1/upscaled.png", "views/1-back/upscaled.png"]
     assert "kept_plan" not in workers[-1].calls[0], "a view fewer: another plan"
+    assert "depth" not in workers[-1].calls[0]
     # A picture that went on as painted (the add-on failed) was made larger from the painting: its larger one is
     # still brought to the tone of those before it. One whose larger picture is gone goes on as the job put it.
     (folders[1] / "projected.png").unlink()
@@ -3598,6 +3615,7 @@ def test_the_next_prop_is_read_while_the_last_view_is_painted_and_draws_while_th
     assert [e[2:] for e in spare] == [("load", None), ("view", 0), ("mask", 0), ("view", 1), ("mask", 1),
                                       ("project", 0), ("project", 1), ("finish", None)]
     assert made[1].work == b / "omnitexture" / "ot_001.tmp" / "views"
+    assert made[1].calls[0]["depth"] is True, "its depth maps too are made while the last view is painted"
     painted = max(i for i, e in enumerate(events) if e == ("generated", "a"))
     assert events.index(("worker", 1, "load", None)) < painted, "read while the last view is painted"
     last_albedo = max(i for i, e in enumerate(events) if e == ("albedo", "a"))

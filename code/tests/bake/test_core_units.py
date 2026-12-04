@@ -931,6 +931,54 @@ def test_ao_of_an_open_plane_and_beside_a_wall() -> None:
     np.testing.assert_allclose(beside, expected, atol=0.01)
 
 
+def test_ao_is_the_same_numbers_whatever_threads_cast_its_batches() -> None:
+    """ambient_occlusion builds and casts its rays batch by batch: one after the other on the caller's thread
+    through a scene without threads (the baker's), side by side on the threads of a scene that has them
+    (Scene.each). The same numbers, bit for bit, for points that fill several batches and one in part."""
+    ground, ground_faces = _grid(1, 100.0)
+    ground -= [50.0, 50.0, 0.0]
+    wall = np.array([[0.0, -50, 0], [0.0, 50, 0], [0.0, 50, 1.0], [0.0, -50, 1.0]])
+    positions = np.concatenate([ground, wall])
+    faces = np.concatenate([ground_faces, np.array([[0, 1, 2], [0, 2, 3]]) + 4])
+    rng = np.random.default_rng(11)
+    count = 5 * ao._BATCH_RAYS // ao.RAYS_PER_TEXEL + 77
+    points = np.stack([-rng.uniform(0.05, 3.0, count), rng.uniform(-5.0, 5.0, count), np.zeros(count)], axis=1)
+    normals = np.array([0.0, 0.0, 1.0]) + rng.normal(scale=0.3, size=(count, 3))
+    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    up = np.tile([0.0, 0.0, 1.0], (count, 1))
+    texel = rng.integers(0, 1 << 40, count)
+    with rays.Scene(positions, faces) as alone, rays.Scene(positions, faces, threads=4) as several:
+        for supersample in (1, 2):
+            one, four = (ao.ambient_occlusion(scene, points, normals, up, texel, texel % 4, supersample=supersample,
+                                              max_distance=2.0) for scene in (alone, several))
+            assert one.dtype == np.float32 and np.array_equal(one, four)
+            assert one.min() < 0.5 < one.mean() < one.max() <= 1.0, "beside the wall and in the open"
+        assert ao.ambient_occlusion(several, points[:0], normals[:0], up[:0], texel[:0], texel[:0], supersample=1,
+                                    max_distance=2.0).shape == (0,)
+
+
+def test_a_scenes_threads_take_the_pieces_of_other_work_in_order() -> None:
+    """Scene.each: the pieces' answers in the pieces' order, worked out on the caller's thread by a scene without
+    threads of its own (or for one piece), on the scene's threads otherwise."""
+    import threading
+
+    points, faces = _icosphere(1)
+    pieces = [slice(start, start + 3) for start in range(0, 60, 3)]
+
+    def work(piece: slice) -> tuple[int, str]:
+        time.sleep(0.002 * (20 - piece.start // 3))                   # (the first pieces end last)
+        return piece.start, threading.current_thread().name
+
+    here = threading.current_thread().name
+    with rays.Scene(points, faces) as alone, rays.Scene(points, faces, threads=4) as several:
+        assert alone.each(work, pieces) == [(piece.start, here) for piece in pieces]
+        assert several.each(work, pieces[:1]) == [(0, here)]
+        answers = several.each(work, pieces)
+        assert [start for start, _ in answers] == [piece.start for piece in pieces]
+        assert here not in {name for _, name in answers} and 1 < len({name for _, name in answers}) <= 4
+        assert alone.each(work, []) == several.each(work, []) == []
+
+
 def test_dilate_grows_every_island_by_two_texels_from_its_own_colours() -> None:
     """fill.dilate: the two texels around a covered square take the mean of their covered neighbours, ring by ring;
     the covered texels keep their values; the far texels are left to the push-pull."""

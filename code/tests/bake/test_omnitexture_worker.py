@@ -229,6 +229,72 @@ def test_the_depth_map_is_shaded_by_ambient_occlusion_which_shows_a_crease(tmp_p
         prop.close()
 
 
+def test_a_load_whose_pictures_show_the_depth_maps_has_them_made_as_the_cameras_are_looked_through(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job's load says its pictures show the depth maps ("depth"): each view's is made as the view is looked
+    through ahead, from the rays its sight is read from, so a picture asked for casts and shades nothing - the
+    first one waits for no occlusion, and a worker started for a job's next prop has them made by its turn. The
+    pictures are byte for byte those of a load that does not say so, which makes none before it is asked (a
+    result composed again shows none)."""
+    glb_path = box(tmp_path / "box.glb")
+
+    def unasked(*args: Any) -> None:
+        raise AssertionError("made again for a picture")
+
+    pictures: dict[bool, list[bytes]] = {}
+    for depth in (False, True):
+        load = {"cmd": "load", "glb": str(glb_path), "work": str(tmp_path / f"work{depth:d}"), "size": SIZE,
+                "views": 3, "together": [SIZE, 2 * SIZE], **({"depth": True} if depth else {})}
+        prop = w._load(load)
+        try:
+            for early in list(prop._sights.values()):
+                early.result()
+            assert sorted(prop.shades) == ([0, 1, 2] if depth else [])
+            if depth:
+                monkeypatch.setattr(w, "meet", unasked)
+                monkeypatch.setattr(w, "openness", unasked)
+            pictures[depth] = [Path(prop.sheet(j, mask=False)["render"]).read_bytes() for j in range(len(prop.sheets))]
+        finally:
+            prop.close()
+    assert pictures[True] == pictures[False] and pictures[True]
+
+
+def test_a_first_picture_waits_for_its_own_sheets_views_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of what the worker makes ahead, a job's first picture waits for its own sheet's views alone: those are looked
+    through before any other sheet's, whatever their numbers, and all at once, however many more than SEEING they
+    are; and its pictures are drawn while the other sheets' cameras are still looked through."""
+    model = box(tmp_path / "box.glb")
+    meet = w.meet
+    monkeypatch.setattr(w, "SEEING", 2)
+    at_once = threading.Barrier(6, timeout=30)          # (broken unless six cameras are looked through together)
+    begun: list[ot_views.Camera] = []
+    let_go: list[ot_views.Camera] = []                  # a later sheet's cameras, held, that waited in vain
+
+    def watched(cam: ot_views.Camera, scene: Any, mesh: Any) -> ot_views.Met:
+        begun.append(cam)
+        if len(sheets) == 1:
+            at_once.wait()
+        elif len(begun) > len(sheets[0]) and not later.wait(30):
+            let_go.append(cam)
+        return meet(cam, scene, mesh)
+
+    monkeypatch.setattr(w, "meet", watched)
+    for together, sheets in (([SIZE, 2 * SIZE, 4 * SIZE], [[0, 1, 2, 3, 4, 5]]),
+                             ([SIZE, 2 * SIZE], [[0, 2], [1, 5, 3, 4]])):
+        work = tmp_path / f"work{len(together)}"
+        work.mkdir()
+        begun.clear()
+        later = threading.Event()
+        prop = w.Prop(model, work, SIZE, 6, together=together, depth_shown=True)
+        try:
+            assert [sheet.views for sheet in prop.sheets] == sheets
+            assert Path(prop.sheet(0, mask=False)["render"]).is_file() and not let_go
+            assert {id(cam) for cam in begun[:len(sheets[0])]} == {id(prop.cameras[k]) for k in sheets[0]}
+        finally:
+            later.set()
+            prop.close()
+
+
 def test_the_settings_test_may_show_the_models_own_texture_in_place_of_the_depth_map(prop: w.Prop) -> None:
     prop.view(0)
     prop.project(0, solid(prop.work / "red.png", (255, 0, 0)))          # the front
