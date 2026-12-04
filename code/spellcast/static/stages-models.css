@@ -160,6 +160,7 @@
 .ot-detail { margin-top: 10px; }
 .ot-detail[hidden] { display: none; }
 .ot-setting { display: flex; align-items: center; gap: 10px; }
+.ot-guide { margin-top: 10px; }
 .ot-setting > .sv-model { flex: 1; min-width: 0; }
 /* The Detail row of the result's numbers: the switch between it and the result as painted. */
 .ot-detail-switch { gap: 8px; }

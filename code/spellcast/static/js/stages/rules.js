@@ -586,6 +586,13 @@ export const omniDetailAsked = (box) => (OMNI_DETAILS.includes(box?.omnitexture?
   ? box.omnitexture.settings.detail : OMNI_DETAIL_UNSET);
 /** Boldness: unless set, and at most (projects.OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST: bolder redraws faces). */
 export const OMNI_BOLDNESS = { unset: 0.25, most: 0.5 };
+/**
+ * The guide: what Qwen-Image is shown of the model's shape (omnitexture.settings.show; projects.py
+ * OMNITEXTURE_SHOWN) - its depth map, the first, until the artist picks its normal map.
+ */
+export const OMNI_SHOWN = ['depth', 'normal'];
+export const omniShown = (box) => (OMNI_SHOWN.includes(box?.omnitexture?.settings?.show)
+  ? box.omnitexture.settings.show : OMNI_SHOWN[0]);
 /** How freely "Detailed" redraws the prop's views (omnitexture.settings.detail_boldness), 0 .. OMNI_BOLDNESS.most. */
 export const omniBoldness = (box) => {
   const bold = box?.omnitexture?.settings?.detail_boldness;

@@ -154,6 +154,7 @@ const load = (path) => import(new URL(`../../spellcast/static/js/${path}`, impor
 const { store } = await load('store.js');
 const { undoList, undoStamp } = await load('undo.js');
 const { flushSettings } = await load('actions.js');
+const { omniShown } = await load('stages/rules.js');
 const { default: OMNI } = await load('stages/omnitexture.js');
 const { hubJob } = await import('./hub_job.mjs');
 
@@ -1130,6 +1131,31 @@ test('"Render Masked" sends the view as it is at the press, wherever the mask wa
   await settle();
   assert.deepEqual(hub.job.params.retouch.eye, SIDE, 'the camera Qwen-Image paints for is the one at the press');
   assert.deepEqual(lookingFrom(), SIDE);
+  OMNI.unmount();
+});
+
+test('the Guide - the depth map or the normal map Qwen-Image is shown - is the project\'s: Depth until Normal is picked, then every prop\'s', async () => {
+  const p = prop(RESULT, [RESULT]);
+  const other = { ...prop(RESULT, [RESULT]), id: 'p_2', name: 'Crate' };
+  const stage = await mount([p, other]);
+  const general = stage.host.byClass('ot-general')[0];
+  const row = general.byClass('ot-guide')[0];
+  assert.equal(row.all((e) => e.classList.contains('ot-fade-label'))[0].textContent, 'Guide');
+  const buttons = () => row.all((e) => e.tagName === 'BUTTON');
+  const picked = () => buttons().filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.textContent);
+  assert.deepEqual([buttons().map((b) => b.textContent), picked()], [['Depth', 'Normal'], ['Depth']]);
+  assert.match(buttons()[1].title, /normal map: which way each part faces\. Creases/);
+  buttons()[1].click();
+  assert.deepEqual(store.project.props.map((each) => each.omnitexture.settings.show), ['normal', 'normal'],
+    'picked on one prop: every prop of the project has it');
+  await flushSettings();
+  assert.deepEqual([hub.calls.filter((call) => call.startsWith('PATCH')), hub.asked],
+    [['PATCH /api/projects/Props/props/p_1'], { omnitexture: { settings: { show: 'normal' } } }]);
+  stage.update();
+  assert.deepEqual(picked(), ['Normal']);
+  // The other prop shown: its own settings say the same, and something the hub does not know reads as Depth.
+  assert.deepEqual([omniShown(store.project.props[1]), omniShown({ omnitexture: { settings: { show: 'clay' } } }), omniShown(null)],
+    ['normal', 'depth', 'depth']);
   OMNI.unmount();
 });
 

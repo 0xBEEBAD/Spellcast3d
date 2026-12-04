@@ -765,10 +765,14 @@ def _step_before(steps: list[str], step: str) -> str | None:
 # its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
 OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
 OMNITEXTURE_DETAIL = "detailed"         # ... until the artist picks another (rules.js OMNI_DETAIL_UNSET)
-# The detail and its boldness are the project's, one for all its props (the page's "Global Render Settings"): kept
-# in the project's "omnitexture" and in every prop's settings, which the jobs read. Set on one prop, they are set
-# on all (patch_prop).
-OMNITEXTURE_SHARED = ("detail", "detail_boldness")
+# The detail, its boldness and the guide are the project's, one for all its props (the page's "Global Render
+# Settings"): kept in the project's "omnitexture" and in every prop's settings, which the jobs read. Set on one
+# prop, they are set on all (patch_prop).
+OMNITEXTURE_SHARED = ("detail", "detail_boldness", "show")
+# omnitexture.settings.show, the guide: what Qwen-Image is shown of the model's shape as picture 1 - its depth map,
+# the first, or its normal map, where a crease that is a grey level or three of the depth map shows plainly (a job's
+# "show": adapters/omnitexture.py SHOWN, which has more for the settings' test). rules.js OMNI_SHOWN says the same.
+OMNITEXTURE_SHOWN = ("depth", "normal")
 # omnitexture.settings.detail_boldness: how freely the "detailed" kind redraws the views (launchers/detail_worker.py
 # lessened), up to OMNITEXTURE_BOLDEST - bolder redraws faces - and OMNITEXTURE_BOLDNESS unless set. rules.js
 # OMNI_BOLDNESS says the same.
@@ -785,6 +789,8 @@ def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
         raise ProjectError("A prop is either chosen for Omni-Texture or not. Reload the page and click it again.")
     if "detail" in out and out["detail"] not in OMNITEXTURE_DETAILS:
         raise ProjectError("That is not a detail Omni-Texture knows. Reload the page and pick one again.")
+    if "show" in out and out["show"] not in OMNITEXTURE_SHOWN:
+        raise ProjectError("That is not a guide Omni-Texture knows. Reload the page and pick one again.")
     if "detail_boldness" in out:
         bold = out["detail_boldness"]
         if isinstance(bold, bool) or not isinstance(bold, (int, float)) or not 0 <= bold <= 1:
@@ -812,8 +818,9 @@ def front_given(prop: Mapping[str, Any]) -> str | None:
 
 
 def _omnitexture_shared(data: dict[str, Any]) -> dict[str, Any]:
-    """The project's detail and boldness (OMNITEXTURE_SHARED): as its file has them; for a file from before they
-    were the project's, what its props that name one agree on; else OMNITEXTURE_DETAIL at OMNITEXTURE_BOLDNESS."""
+    """The project's detail, boldness and guide (OMNITEXTURE_SHARED): as its file has them; for a file from before
+    they were the project's, what its props that name one agree on; else OMNITEXTURE_DETAIL at OMNITEXTURE_BOLDNESS,
+    guided by the depth map."""
     kept = data.get("omnitexture") if isinstance(data.get("omnitexture"), dict) else {}
     named = [(prop.get("omnitexture") or {}).get("settings") or {} for prop in data["props"]]
 
@@ -828,7 +835,9 @@ def _omnitexture_shared(data: dict[str, Any]) -> dict[str, Any]:
 
     return {"detail": one("detail", lambda value: isinstance(value, str) and value in OMNITEXTURE_DETAILS,
                           OMNITEXTURE_DETAIL),
-            "detail_boldness": one("detail_boldness", boldness, OMNITEXTURE_BOLDNESS)}
+            "detail_boldness": one("detail_boldness", boldness, OMNITEXTURE_BOLDNESS),
+            "show": one("show", lambda value: isinstance(value, str) and value in OMNITEXTURE_SHOWN,
+                        OMNITEXTURE_SHOWN[0])}
 
 
 def omnitexture_fresh(prop: dict[str, Any]) -> bool:

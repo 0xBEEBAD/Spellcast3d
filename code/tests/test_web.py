@@ -611,6 +611,21 @@ def test_the_folder_grouping_rules_are_the_same_on_the_page_and_in_the_hub() -> 
                                       for name, files in propfiles.group_prop_files(names)]
 
 
+def test_the_guides_the_page_offers_are_the_hubs() -> None:
+    """rules.js OMNI_SHOWN == projects.OMNITEXTURE_SHOWN, and each is a picture the stage can show (the adapter's
+    SHOWN) with words of its own for the prompt (MAP)."""
+    from spellcast import projects
+    from spellcast.adapters import omnitexture
+
+    script = (f"import {{ OMNI_SHOWN }} from {json.dumps(RULES.as_uri())};\n"
+              "console.log(JSON.stringify(OMNI_SHOWN));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == list(projects.OMNITEXTURE_SHOWN)
+    assert set(projects.OMNITEXTURE_SHOWN) <= set(omnitexture.SHOWN) and projects.OMNITEXTURE_SHOWN[0] == omnitexture.SHOWN[0]
+    assert [omnitexture.MAP[show] for show in projects.OMNITEXTURE_SHOWN] == ["depthmap", "normalmap"]
+
+
 def test_the_boldness_the_page_starts_from_and_stops_at_is_the_hubs() -> None:
     """rules.js OMNI_BOLDNESS == projects.OMNITEXTURE_BOLDNESS and OMNITEXTURE_BOLDEST."""
     from spellcast import projects
