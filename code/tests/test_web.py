@@ -611,6 +611,18 @@ def test_the_folder_grouping_rules_are_the_same_on_the_page_and_in_the_hub() -> 
                                       for name, files in propfiles.group_prop_files(names)]
 
 
+def test_the_depth_power_the_page_starts_from_and_stops_at_is_the_hubs() -> None:
+    """rules.js OMNI_DEPTH_POWER == projects.OMNITEXTURE_DEPTH_POWER and OMNITEXTURE_DEPTH_POWER_MOST."""
+    from spellcast import projects
+
+    script = (f"import {{ OMNI_DEPTH_POWER }} from {json.dumps(RULES.as_uri())};\n"
+              "console.log(JSON.stringify(OMNI_DEPTH_POWER));")
+    run = _node("--input-type=module", "-e", script)
+    assert run.returncode == 0, run.stderr
+    assert json.loads(run.stdout) == {"unset": projects.OMNITEXTURE_DEPTH_POWER,
+                                      "most": projects.OMNITEXTURE_DEPTH_POWER_MOST}
+
+
 def test_the_boldness_the_page_starts_from_and_stops_at_is_the_hubs() -> None:
     """rules.js OMNI_BOLDNESS == projects.OMNITEXTURE_BOLDNESS and OMNITEXTURE_BOLDEST."""
     from spellcast import projects

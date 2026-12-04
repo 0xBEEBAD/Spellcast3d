@@ -24,7 +24,7 @@ paints them in one go and they agree in colour. A view's camera then looks at it
                         it against a view alone}],
             "windows": [per view its window in its sheet: [x, y, width, height]]}: the pictures to paint, a view
            each without "together"
-    {"cmd": "sheet", "index": j, "show": <as "view">, "mask": <as "view">}
+    {"cmd": "sheet", "index": j, "show", "power", "occlusion", "mask": <as "view">}
         -> sheet j's pictures, as "view"'s but of all its views, each in its window: sheet<j>_render.png,
            sheet<j>_model.png, sheet<j>_mask.png -> {"render", "model", "mask", "size", "scale",
            "views": [{"index", "name", "side", "object", "paint", "window": [x, y, width, height]}]}
@@ -47,6 +47,8 @@ paints them in one go and they agree in colour. A view's camera then looks at it
            the model -> {"painted", "done", "views": [{"index", "name", "painted"}], "matched": the texels over
            which the picture was brought to the tone of the pictures before it (0: left as it came)}
     {"cmd": "view", "index": k, "show": <optional: "depth" | "clay" | "texture" | "normal">,
+     "power": <optional, 1: the depth map's greys raised to it - above 1 the near surfaces lie further apart in grey>,
+     "occlusion": <optional, true: the depth map shaded by the model's ambient occlusion, which shows its creases>,
      "mask": <optional: false leaves the mask picture and "paint" out - they wait for the plan, the pictures
               Qwen-Image is given do not: asked so, they are there as soon as the model is read ("mask" follows)>}
         -> the pictures for view k, alone in its picture, in work/: <k>_<name>_render.png (picture 1: the model's
@@ -180,7 +182,7 @@ from omnitexture_rows import Rows
 from omnitexture_sheets import IN_ROWS, Sheet, lay_out
 from omnitexture_tone import (LAYER_GREY, keep_colour, laid_over, match_tone, on_clay, recolour, retone, to_bytes,
                                tone_by_place, tone_table)
-from omnitexture_views import VIEWS, Camera, PageLens, Sight, faced, page_lens, see
+from omnitexture_views import VIEWS, Camera, PageLens, Sight, depth_grey, faced, openness, page_lens, see
 
 WEBP_QUALITY = 95
 TOGETHER_GAP = 0.05          # of the largest figure's longer side: the white left between two figures (together)
@@ -492,7 +494,8 @@ class Prop:
         return True
 
     # ---- a view's pictures -----------------------------------------------------------------------------------------
-    def sheet(self, j: int, show: str = "depth", mask: bool = True) -> dict[str, Any]:
+    def sheet(self, j: int, show: str = "depth", mask: bool = True, power: float = 1.0,
+              occlusion: bool = False) -> dict[str, Any]:
         """Sheet j's pictures (the module doc's "sheet"): each of its views drawn into its window. Without `mask`,
         only those Qwen-Image is given - they need what the cameras see, not the plan."""
         sheet = self.sheets[j]
@@ -508,7 +511,8 @@ class Prop:
             hit = sight.hit.reshape(cam.height, cam.width)      # only its own pixels: windows may overlap
             colours = self.own[sight.texel]
             render[self._window(sheet, k)][hit] = (colours if show == "texture"
-                                                    else sight.grey[:, None] if show == "depth"
+                                                    else self._depth_map(k, sight, power, occlusion)[:, None]
+                                                    if show == "depth"
                                                     else sight.normal if show == "normal" else sight.clay)
             textured[self._window(sheet, k)][hit] = colours
             views.append({"index": k, "name": name, "side": side, "object": int(sight.ids.size) / (s * s),
@@ -548,14 +552,23 @@ class Prop:
         Image.fromarray(np.round(painted * 255.0).astype(np.uint8)).save(out, compress_level=1)
         return {"mask": str(out), "views": views}
 
+    def _depth_map(self, k: int, sight: Sight, power: float, occlusion: bool) -> np.ndarray:
+        """View k's depth map greys, per pixel on the model: as its sight has them, or raised to `power` and
+        shaded by the model's ambient occlusion."""
+        if power == 1.0 and not occlusion:
+            return sight.grey
+        return depth_grey(sight.depth[np.isfinite(sight.depth)], power,
+                          openness(self.cameras[k], self.scene, self.mesh) if occlusion else None)
+
     def _stem(self, j: int) -> str:
         """What sheet j's pictures are named by: a view alone by its number and name."""
         views = self.sheets[j].views
         return f"{views[0]}_{self.sides[views[0]][0]}" if len(views) == 1 else f"sheet{j}"
 
-    def view(self, k: int, show: str = "depth", mask: bool = True) -> dict[str, Any]:
+    def view(self, k: int, show: str = "depth", mask: bool = True, power: float = 1.0,
+             occlusion: bool = False) -> dict[str, Any]:
         """View k's pictures, the view alone in its picture."""
-        made = self.sheet(self._alone(k), show, mask)
+        made = self.sheet(self._alone(k), show, mask, power, occlusion)
         return {**{key: made[key] for key in ("render", "model", "mask") if key in made},
                 **{key: made["views"][0][key] for key in ("name", "side", "object", "paint")
                    if key in made["views"][0]}}
@@ -1183,10 +1196,17 @@ WITHOUT_LOAD = {"blur": _blur, "hand_paint": _hand_paint,
                                            int(request["step"]))}
 
 
+def _pictures_asked(request: dict[str, Any]) -> tuple[str, bool, float, bool]:
+    """What a "view" or a "sheet" asks of its pictures, as Prop.sheet takes it: what picture 1 shows, whether the
+    mask is made with it, and the depth map's power and whether it is shaded."""
+    return (str(request.get("show") or "depth"), request.get("mask") is not False,
+            float(request.get("power") or 1.0), request.get("occlusion") is True)
+
+
 # What a loaded prop is asked (the module doc): command -> its answer.
 COMMANDS: dict[str, Callable[[Prop, dict[str, Any]], dict[str, Any]]] = {
-    "view": lambda prop, r: prop.view(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False),
-    "sheet": lambda prop, r: prop.sheet(int(r["index"]), str(r.get("show") or "depth"), r.get("mask") is not False),
+    "view": lambda prop, r: prop.view(int(r["index"]), *_pictures_asked(r)),
+    "sheet": lambda prop, r: prop.sheet(int(r["index"]), *_pictures_asked(r)),
     "mask": lambda prop, r: prop.mask(int(r["index"])),
     "keep_plan": lambda prop, r: prop.keep_plan(Path(r["out"])),
     "paint": lambda prop, r: prop.paint_sheet(int(r["index"]), Path(r["picture"]), _path(r, "colour"),

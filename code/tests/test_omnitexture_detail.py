@@ -153,7 +153,21 @@ def test_the_detail_and_its_boldness_are_the_projects_detailed_until_another_is_
     assert chosen == [False, True], "whether a prop is chosen stays its own"
     assert store.add_prop(project, "Crate")["omnitexture"]["settings"]["detail"] == "upscaled"
     assert store.ensure_draft(project)["omnitexture"]["settings"]["detail_boldness"] == 0.4
-    assert store.get_project(project)["omnitexture"] == {"detail": "upscaled", "detail_boldness": 0.4}
+    assert store.get_project(project)["omnitexture"] == {"detail": "upscaled", "detail_boldness": 0.4,
+                                                         "depth_power": 1.0, "depth_occlusion": False}
+
+    # How the depth map Qwen-Image is shown is drawn is the project's too: its power, and its shading.
+    def drawn() -> list[tuple[Any, Any]]:
+        return [(prop["omnitexture"]["settings"]["depth_power"], prop["omnitexture"]["settings"]["depth_occlusion"])
+                for prop in store.get_project(project)["props"]]
+
+    store.patch_prop(project, second, {"omnitexture": {"settings": {"depth_power": 2.5, "depth_occlusion": True}}})
+    assert set(drawn()) == {(2.5, True)} and store.get_project(project)["omnitexture"]["depth_power"] == 2.5
+    for unknown in ({"depth_power": 0.5}, {"depth_power": 9}, {"depth_power": "2"}, {"depth_power": True},
+                    {"depth_occlusion": 1}):
+        with pytest.raises(projects.ProjectError):
+            store.patch_prop(project, first, {"omnitexture": {"settings": unknown}})
+    assert set(drawn()) == {(2.5, True)}, "every prop, the one added after and the draft too"
 
     # A file from before the detail was the project's: what its props agree on, else "detailed".
     file = store.project_dir(project) / "project.json"
@@ -182,7 +196,8 @@ def test_the_detail_and_its_boldness_are_the_projects_detailed_until_another_is_
     loaded = store.get_project(project)
     assert "show" not in loaded["omnitexture"]
     assert [prop["omnitexture"]["settings"] for prop in loaded["props"]] \
-        == [{"chosen": False, "detail": "upscaled", "detail_boldness": 0.25}] * 2
+        == [{"chosen": False, "detail": "upscaled", "detail_boldness": 0.25, "depth_power": 1.0,
+             "depth_occlusion": False}] * 2
 
 
 def test_the_pass_has_the_card_loads_its_network_once_and_composes_each_prop_again(

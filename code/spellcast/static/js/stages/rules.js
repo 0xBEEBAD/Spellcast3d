@@ -592,6 +592,16 @@ export const omniBoldness = (box) => {
   return typeof bold === 'number' && Number.isFinite(bold) ? Math.min(OMNI_BOLDNESS.most, Math.max(0, bold))
     : OMNI_BOLDNESS.unset;
 };
+/** The depth map's power: unless set, and at most (projects.OMNITEXTURE_DEPTH_POWER, OMNITEXTURE_DEPTH_POWER_MOST). */
+export const OMNI_DEPTH_POWER = { unset: 1, most: 4 };
+/** What the depth map Qwen-Image is shown is raised to (omnitexture.settings.depth_power), 1 .. OMNI_DEPTH_POWER.most. */
+export const omniDepthPower = (box) => {
+  const power = box?.omnitexture?.settings?.depth_power;
+  return typeof power === 'number' && Number.isFinite(power)
+    ? Math.min(OMNI_DEPTH_POWER.most, Math.max(OMNI_DEPTH_POWER.unset, power)) : OMNI_DEPTH_POWER.unset;
+};
+/** Whether the model's creases are shaded into that depth map (omnitexture.settings.depth_occlusion). */
+export const omniDepthOcclusion = (box) => box?.omnitexture?.settings?.depth_occlusion === true;
 /**
  * A result and the same result with its Detail, while one of them is the model shown (no repaint on it): {kind,
  * painted: the step as painted, larger: the step after it composed from its views made larger, on: the larger one

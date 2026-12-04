@@ -154,12 +154,15 @@
   background: rgba(15, 18, 23, 0.85); color: var(--text-2); font-size: 10px; font-weight: 700; line-height: 15px;
 }
 .ot-general-title { font-size: 14px; font-weight: 650; color: var(--text); }
-.ot-general .ot-fade-label { min-width: 64px; }
+.ot-general .ot-fade-label { min-width: 80px; }
 /* The panel's Detail (Original | Upscaled | Detailed, each with its word under it: the Images stage's .sv-model),
    its name on its left as Boldness has it under it. */
 .ot-detail { margin-top: 10px; }
 .ot-detail[hidden] { display: none; }
 .ot-setting { display: flex; align-items: center; gap: 10px; }
+/* Under the Detail: the depth map's power and its shading, a slider and a switch. */
+.ot-depth { margin-top: 6px; display: flex; flex-direction: column; gap: 12px; }
+.ot-depth[hidden] { display: none; }
 .ot-setting > .sv-model { flex: 1; min-width: 0; }
 /* The Detail row of the result's numbers: the switch between it and the result as painted. */
 .ot-detail-switch { gap: 8px; }

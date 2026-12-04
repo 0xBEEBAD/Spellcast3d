@@ -155,6 +155,7 @@ const { store } = await load('store.js');
 const { undoList, undoStamp } = await load('undo.js');
 const { flushSettings } = await load('actions.js');
 const { default: OMNI } = await load('stages/omnitexture.js');
+const { omniDepthOcclusion, omniDepthPower } = await load('stages/rules.js');
 const { hubJob } = await import('./hub_job.mjs');
 
 // ---- a prop with an Omni-Texture and one repaint on it, and a hub that holds the hand paint's saves ----------------
@@ -1130,6 +1131,44 @@ test('"Render Masked" sends the view as it is at the press, wherever the mask wa
   await settle();
   assert.deepEqual(hub.job.params.retouch.eye, SIDE, 'the camera Qwen-Image paints for is the one at the press');
   assert.deepEqual(lookingFrom(), SIDE);
+  OMNI.unmount();
+});
+
+test('the depth map\'s power and its ambient occlusion are the project\'s: as it is until set, then every prop\'s', async () => {
+  const p = prop(RESULT, [RESULT]);
+  const other = { ...prop(RESULT, [RESULT]), id: 'p_2', name: 'Crate' };
+  const stage = await mount([p, other]);
+  const general = stage.host.byClass('ot-general')[0];
+  const box = general.byClass('ot-depth')[0];
+  assert.deepEqual(general.children.map((child) => child.className).slice(2), ['ot-detail', 'ot-depth', 'ot-faster'],
+    'under the Detail, over "Faster image generation"');
+  const [slider] = box.all((e) => e.tagName === 'INPUT' && e.getAttribute('type') === 'range');
+  const [shade] = box.all((e) => e.tagName === 'INPUT' && e.getAttribute('type') === 'checkbox');
+  const said = () => box.byClass('ot-fade-value')[0].textContent;
+  assert.deepEqual([box.byClass('ot-fade-label')[0].textContent, slider.getAttribute('aria-label'),
+    Number(slider.getAttribute('min')), Number(slider.getAttribute('max')), Number(slider.value), said(), !!shade.checked],
+  ['Depth power', 'Depth power', 10, 40, 10, '1.0', false], 'the depth map as it is');
+  assert.equal(box.byClass('switch-title')[0].textContent, 'Ambient occlusion');
+  slider.value = 25;
+  slider.fire('input');
+  assert.equal(said(), '2.5');
+  slider.fire('change');
+  assert.deepEqual(store.project.props.map((each) => each.omnitexture.settings.depth_power), [2.5, 2.5],
+    'set on one prop: every prop of the project has it');
+  await flushSettings();
+  assert.deepEqual([hub.calls.filter((call) => call.startsWith('PATCH')), hub.asked],
+    [['PATCH /api/projects/Props/props/p_1'], { omnitexture: { settings: { depth_power: 2.5 } } }]);
+  shade.checked = true;
+  shade.fire('change');
+  assert.deepEqual(store.project.props.map((each) => each.omnitexture.settings.depth_occlusion), [true, true]);
+  await flushSettings();
+  assert.deepEqual(hub.asked, { omnitexture: { settings: { depth_occlusion: true } } });
+  // Shown again, as the prop has them; what the hub does not know reads as the depth map as it is.
+  store.project.props[0].omnitexture.settings = { ...store.project.props[0].omnitexture.settings, depth_power: 3, depth_occlusion: false };
+  stage.update();
+  assert.deepEqual([Number(slider.value), said(), shade.checked], [30, '3.0', false]);
+  assert.deepEqual([omniDepthPower({ omnitexture: { settings: { depth_power: 9 } } }), omniDepthPower({ omnitexture: { settings: { depth_power: '2' } } }),
+    omniDepthPower(null), omniDepthOcclusion({ omnitexture: { settings: { depth_occlusion: 1 } } })], [4, 1, 1, false]);
   OMNI.unmount();
 });
 

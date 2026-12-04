@@ -27,14 +27,14 @@ import { h, plural } from '../dom.js';
 import { icon } from '../icons.js';
 import { ACTIVE_JOB, boxesOf, getProp, jobFor, projectId, store } from '../store.js';
 import { queueSettings, replaceProp, startJob } from '../actions.js';
-import { field, segmented, spinner } from '../controls.js';
+import { field, segmented, spinner, toggle } from '../controls.js';
 import { attempt, confirmDialog, modal, toastError } from '../ui.js';
 import {
   INPUTS_KEY, afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn,
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  OMNI_BOLDNESS, TAKEN_OFF, meshTextured, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniFront, omniOwn, omniRepaints, omniStatus, omniTakeOff,
+  OMNI_BOLDNESS, OMNI_DEPTH_POWER, TAKEN_OFF, meshTextured, omniBatch, omniBoldness, omniChosen, omniDepthOcclusion, omniDepthPower, omniDetailAsked, omniDetailMade, omniDetailPair, omniFront, omniOwn, omniRepaints, omniStatus, omniTakeOff,
   omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
@@ -102,6 +102,15 @@ const DETAIL_COMING = 'Its network is not on this PC yet: Spellcast3D downloads 
 // Under the Detail while it is "Detailed": how freely SeedVR2 redraws (the prop's detail_boldness, 0 .. 50 %).
 const BOLD = 'How freely SeedVR2 redraws the views. At 0 it keeps closest to what was painted. Higher, it is given a '
   + 'smaller picture to draw from and invents more: new plates, rivets and wear on hard surfaces. It takes no longer.';
+// Under them: how the depth map Qwen-Image places its painting by is drawn (the prop's depth_power, 1 .. 4, and
+// depth_occlusion). The project's too.
+const DEPTH_POWER = 'The depth map Qwen-Image is shown, raised to this power. Above 1 the model’s near surfaces lie '
+  + 'further apart in grey, so a shallow shape on them shows better, and its far ones grow dark together - never as '
+  + 'dark as the background.';
+const OCCLUSION = {
+  title: 'Ambient occlusion',
+  hint: 'Shades the model’s creases into the depth map Qwen-Image is shown. A few seconds more per prop.',
+};
 // What the window of a view's inputs calls the picture the Detail pass made of it (the prop's result was made so).
 const LARGER = {
   upscaled: 'Made twice as large by the upscaler (“Upscaled”): what went onto the model',
@@ -116,6 +125,29 @@ function setForAll(id, patch) {
     if (p.id !== id) p.omnitexture = { ...p.omnitexture, settings: { ...p.omnitexture?.settings, ...patch } };
   }
   queueSettings(id, 'omnitexture', patch);
+}
+
+/**
+ * A slider on one line with its name and its value (`.ot-fade`): `said(value)` is the value's text, `changed(value)`
+ * hears of it once the artist lets go -> {row, set(value)}.
+ */
+function sliderRow(label, title, range, said, changed) {
+  const input = h('input', { type: 'range', class: 'range', ...range, title, 'aria-label': label });
+  const value = h('span', { class: 'ot-fade-value' });
+  const show = () => {
+    value.textContent = said(Number(input.value));
+    input.style.setProperty('--fill', `${(100 * (input.value - input.min)) / (input.max - input.min)}%`);
+  };
+  input.addEventListener('input', show);
+  input.addEventListener('change', () => changed(Number(input.value)));
+  input.addEventListener('pointerup', () => input.blur());      // (the keys belong to the viewer again)
+  return {
+    row: h('div', { class: 'ot-fade', title }, h('span', { class: 'ot-fade-label' }, label), input, value),
+    set(to) {
+      input.value = to;
+      show();
+    },
+  };
 }
 
 /** Whether the hub can make that kind of detail here (status.omnitexture_details). */
@@ -782,35 +814,30 @@ function buildProp(prop) {
     sync(cur());            // (the slider under it and the foot's second button follow at once)
   });
   detail.setAttribute('aria-label', 'Detail');
-  const bold = h('input', {
-    type: 'range', class: 'range', min: 0, max: Math.round(OMNI_BOLDNESS.most * 100), step: 5,
-    value: Math.round(OMNI_BOLDNESS.unset * 100), title: BOLD, 'aria-label': 'Boldness',
-  });
-  const boldValue = h('span', { class: 'ot-fade-value' });
-  const showBold = () => {
-    boldValue.textContent = `${bold.value} %`;
-    bold.style.setProperty('--fill', `${(100 * bold.value) / bold.max}%`);
-  };
-  bold.addEventListener('input', showBold);
-  bold.addEventListener('change', () => setForAll(id, { detail_boldness: bold.value / 100 }));
-  bold.addEventListener('pointerup', () => bold.blur());      // (the keys belong to the viewer again)
-  const boldRow = h('div', { class: 'ot-fade', hidden: true, title: BOLD },
-    h('span', { class: 'ot-fade-label' }, 'Boldness'), bold, boldValue);
+  const bold = sliderRow('Boldness', BOLD, { min: 0, max: Math.round(OMNI_BOLDNESS.most * 100), step: 5 },
+    (percent) => `${percent} %`, (percent) => setForAll(id, { detail_boldness: percent / 100 }));
   const detailBox = h('div', { class: 'ot-detail' },
     h('div', { class: 'ot-setting' }, h('span', { class: 'ot-fade-label' }, 'Detail'), h('div', { class: 'sv-model' }, detail)),
-    boldRow);
+    bold.row);
+  const power = sliderRow('Depth power', DEPTH_POWER, { min: 10, max: Math.round(OMNI_DEPTH_POWER.most * 10), step: 1 },
+    (tenths) => (tenths / 10).toFixed(1), (tenths) => setForAll(id, { depth_power: tenths / 10 }));
+  const occlusion = toggle(omniDepthOcclusion(prop), (on) => setForAll(id, { depth_occlusion: on }),
+    OCCLUSION.title, OCCLUSION.hint);
+  const depthBox = h('div', { class: 'ot-depth' }, power.row, occlusion);
   // The settings the next painting takes, under a heading of their own: the artist reads them as those of the model
   // shown otherwise, and is surprised when it does not change. There for every prop, chosen or not: they are the
   // project's.
   const general = h('div', { class: 'ot-general' },
-    h('div', { class: 'ot-general-title' }, GENERAL), h('div', { class: 'hint' }, GENERAL_HINT), detailBox, fasterBox);
+    h('div', { class: 'ot-general-title' }, GENERAL), h('div', { class: 'hint' }, GENERAL_HINT), detailBox, depthBox,
+    fasterBox);
   /** The choice as the prop has it; a kind the hub cannot make is dimmed and says why. */
   function syncDetail(p) {
     const asked = omniDetailAsked(p);
     detail.set(asked);
-    boldRow.hidden = asked !== 'detailed';
-    bold.value = Math.round(omniBoldness(p) * 100);
-    showBold();
+    bold.row.hidden = asked !== 'detailed';
+    bold.set(Math.round(omniBoldness(p) * 100));
+    power.set(Math.round(omniDepthPower(p) * 10));
+    occlusion.input.checked = omniDepthOcclusion(p);
     for (const [i, button] of detail.buttons.entries()) {
       const { value, title } = DETAILS[i];
       const ready = detailReady(value);
@@ -962,7 +989,7 @@ function buildProp(prop) {
     syncMask(p);
     given.el.hidden = !canRun();
     given.update(p);
-    detailBox.hidden = !canRun();
+    detailBox.hidden = depthBox.hidden = !canRun();
     syncDetail(p);
     fasterBox.hidden = !faster.applies();
     general.hidden = detailBox.hidden && fasterBox.hidden;

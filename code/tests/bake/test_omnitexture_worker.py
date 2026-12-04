@@ -175,6 +175,67 @@ def test_picture_1_is_the_depth_map_and_picture_2_the_model_with_its_own_texture
     assert model.mean() < 0.95, "some background is in the picture, and it is black (model: what is not)"
 
 
+def test_the_depth_map_may_be_raised_to_a_power_and_stays_lighter_than_the_background(prop: w.Prop) -> None:
+    """Raised to a power above 1 the greys between the nearest and the farthest surface sink, the near ones less:
+    they lie further apart there. The nearest stays white and the farthest a tenth of it - the model never goes
+    as dark as the black around it. A view's and a sheet's commands carry the power and the shading."""
+    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]))) == [255, 140, 26]
+    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]), 2.0)) == [255, 83, 26]
+    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]), 1.0, np.array([0.5, 1.0, 0.0]))) == [140, 140, 26]
+    plain = np.asarray(Image.open(prop.view(0)["render"]).convert("L")).astype(int)
+    raised = np.asarray(Image.open(prop.view(0, power=3.0)["render"]).convert("L")).astype(int)
+    model = plain > 0
+    assert ((raised > 0) == model).all() and int(raised[model].min()) in (25, 26) and int(raised.max()) == 255
+    assert (raised <= plain).all() and raised[model].mean() < plain[model].mean() - 20
+    assert w._pictures_asked({}) == ("depth", True, 1.0, False)
+    assert w._pictures_asked({"show": "clay", "mask": False, "power": 2, "occlusion": True}) == ("clay", False, 2.0, True)
+
+
+def test_the_depth_map_may_be_shaded_by_ambient_occlusion_which_shows_a_crease(tmp_path: Path) -> None:
+    """A valley down the model's front, its two sides at a right angle, and a strip far behind it: in the depth
+    map the valley's bottom is only where two even ramps meet. Shaded, it is a dark line - the surface there is
+    half closed in by the other side -, while further from it than the occlusion reaches the greys are the depth
+    map's own. The model stays lighter than the background."""
+    quads = [((-1.0, -1.0, 1.0), (0.0, -1.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 1.0, 1.0), (1.0, 0.0, 1.0)),      # its left side
+             ((0.0, -1.0, 0.0), (1.0, -1.0, 1.0), (1.0, 1.0, 1.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 1.0)),      # its right side
+             ((1.1, -1.0, -3.0), (1.3, -1.0, -3.0), (1.3, 1.0, -3.0), (1.1, 1.0, -3.0), (0.0, 0.0, 1.0))]   # far behind
+    positions, normals, uvs, faces = [], [], [], []
+    for i, (*corners, normal) in enumerate(quads):
+        u0, v0, u1, v1 = island(i)
+        faces += [(len(positions), len(positions) + 1, len(positions) + 2),
+                  (len(positions), len(positions) + 2, len(positions) + 3)]
+        positions += corners
+        normals += [np.array(normal) / np.linalg.norm(normal)] * 4
+        uvs += [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+    buffer = io.BytesIO()
+    Image.new("RGB", (RES, RES), GREY).save(buffer, "PNG")
+    material = glb.Material(name="valley", base_color=glb.Texture(buffer.getvalue(), "basecolor"), metallic_factor=0.0)
+    glb.write_glb(tmp_path / "valley.glb", [glb.Primitive(positions=np.array(positions), normals=np.array(normals),
+                                                         faces=np.array(faces), uv=np.array(uvs))], [material])
+    work = tmp_path / "work"
+    work.mkdir()
+    prop = w.Prop(tmp_path / "valley.glb", work, SIZE, 1)
+    try:
+        cam = prop.cameras[0]
+        plain = np.asarray(Image.open(prop.view(0)["render"]).convert("L")).astype(int)
+        shaded = np.asarray(Image.open(prop.view(0, occlusion=True)["render"]).convert("L")).astype(int)
+        row = cam.height // 2
+
+        def at(picture: np.ndarray, x: float) -> int:
+            return int(picture[row, int(((np.array([x, 0.0, 0.0]) - cam.eye) @ cam.right - cam.left) * cam.ppu)])
+
+        reach = ot_views.OCCLUSION_REACH * prop.scene.diag
+        assert 0.1 < reach < 0.3
+        for x in (-0.04, 0.04):
+            assert at(shaded, x) < at(plain, x) - 60, "beside the valley's bottom: half closed in"
+            assert at(shaded, x) < at(shaded, 3 * x) < at(shaded, 12 * x)
+        for x in (-0.8, -0.5, 0.5, 0.8, 1.2):
+            assert at(shaded, x) == at(plain, x) > 0, "out of the occlusion's reach: the depth map's own grey"
+        assert ((shaded > 0) == (plain > 0)).all() and int(shaded[shaded > 0].min()) in (25, 26)
+    finally:
+        prop.close()
+
+
 def test_the_settings_test_may_show_the_models_own_texture_in_place_of_the_depth_map(prop: w.Prop) -> None:
     prop.view(0)
     prop.project(0, solid(prop.work / "red.png", (255, 0, 0)))          # the front

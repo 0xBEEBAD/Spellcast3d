@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 from omnitexture_masks import window_sum
 from omnitexture_tone import CLAY, GAMMA
+from spellbake import ao
 
 # The cosine a surface must face a camera with to be in its mask and take its picture (`faced`): at less, the
 # picture holds under half the detail of it that it holds of a surface squarely faced.
@@ -40,6 +41,10 @@ VIEWS = (
 )
 AROUND = 6                   # the first of VIEWS are the cameras around the model
 DEPTH_FAR = 0.1              # the farthest surface's grey in the depth map (the nearest is white, the background black)
+# The depth map shaded by ambient occlusion (a job's "occlusion"): in the depth map alone a crease is a grey level or
+# three, and Qwen-Image places its lines by eye; shaded, it is a dark line.
+OCCLUSION_REACH = 0.04       # of the model's diagonal: how far around a surface what closes it in is looked for
+OCCLUSION_DEPTH = 2.0        # the open share of a surface's surroundings is raised to this: a deeper shade
 # A repaint's "No Facets" (smooth_depth): the depth map blurred so far that the model's facets and the creases
 # between them are gone from it - by this share of the picture's side, so a larger picture loses as much.
 SMOOTH_SIDE = 1.0 / 100.0
@@ -267,11 +272,37 @@ def normal_map(normal: np.ndarray, cam: Camera) -> np.ndarray:
     return np.round(127.5 + 127.5 * np.clip(seen, -1.0, 1.0)).astype(np.uint8)
 
 
-def depth_grey(depth: np.ndarray) -> np.ndarray:
-    """The depth map's grey of each depth a camera sees: white the nearest, DEPTH_FAR the farthest, whatever lies
-    between in a straight line (the background stays black)."""
+def depth_grey(depth: np.ndarray, power: float = 1.0, open_: np.ndarray | None = None) -> np.ndarray:
+    """The depth map's grey of each depth a camera sees: white the nearest, DEPTH_FAR the farthest (the background
+    stays black, so the model never sinks into it), whatever lies between in a straight line - or bent by
+    `power`: above 1 the near surfaces lie further apart in grey and the far ones closer together. `open_`: per
+    depth how open its surface lies (openness()), which darkens it towards DEPTH_FAR."""
     near, far = (float(depth.min()), float(depth.max())) if depth.size else (0.0, 0.0)
-    return np.round(255.0 - (255.0 - 255.0 * DEPTH_FAR) * (depth - near) / max(far - near, 1e-9)).astype(np.uint8)
+    nearness = (1.0 - (depth - near) / max(far - near, 1e-9)) ** power
+    if open_ is not None:
+        nearness = nearness * open_
+    return np.round(255.0 * DEPTH_FAR + (255.0 - 255.0 * DEPTH_FAR) * nearness).astype(np.uint8)
+
+
+def openness(cam: Camera, scene: Any, mesh: Any) -> np.ndarray:
+    """Per pixel of `cam` that meets the model, in order: how open the surface lies there, 1 in the open and less
+    in a crease or under an overhang - its ambient occlusion (spellbake.ao: the share of the directions around its
+    normal that go OCCLUSION_REACH without meeting the model), evened over the pixels beside it on the model (the
+    rays leave a grain) and deepened by OCCLUSION_DEPTH."""
+    origins = cam.origins()
+    met = cast(scene, mesh.faces, origins, np.broadcast_to(cam.forward, origins.shape))
+    corners = mesh.positions[met.corners]
+    flat = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    flat /= np.maximum(np.linalg.norm(flat, axis=1, keepdims=True), 1e-12)
+    flat[flat @ cam.forward > 0.0] *= -1.0                      # towards the camera, whichever way its triangle winds
+    pixels = np.flatnonzero(met.hit)
+    free = ao.ambient_occlusion(scene, origins[met.hit] + met.t[:, None] * cam.forward, met.unit(mesh.normals), flat,
+                                pixels, np.zeros(pixels.size, dtype=np.intp), supersample=1,
+                                max_distance=OCCLUSION_REACH * scene.diag)
+    model = met.hit.reshape(cam.height, cam.width)
+    spread = np.zeros(model.shape)
+    spread[model] = free
+    return (window_sum(spread, 1)[model] / window_sum(model, 1)[model]) ** OCCLUSION_DEPTH
 
 
 def smooth_depth(depth: np.ndarray, sigma: float, most: float) -> np.ndarray:
