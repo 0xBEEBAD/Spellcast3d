@@ -146,9 +146,9 @@ ALBEDO_AS_IS, ALBEDO_IN_PAINTING_COLOUR = "albedo", "painting"
 # The stage's words. They name the view: without it Qwen-Image paints the back as a front (the depth map cannot
 # tell them apart). "Masked", never "the white mask": told that, it draws a white face mask on a character.
 PROMPT = ("Make a 4K high-resolution and highly-detailed final render of the object ({view}). "
-          "Use the {map} for placement reference{masked}.")
+          "Strictly follow the {map} for the exact placement reference{masked} do not make any shape deviations.")
 # {masked}: said only while the mask is one of the pictures Qwen-Image sees, which the stage never sends: the
-# words end "Use the depthmap for placement reference."
+# words end "... for the exact placement reference do not make any shape deviations."
 MASKED = " and generate only where masked"
 # {map}: what picture 1 is, by what it shows (SHOWN): the words name the picture Qwen-Image really gets. Told of a
 # normal map, it tends to paint a normal map back.

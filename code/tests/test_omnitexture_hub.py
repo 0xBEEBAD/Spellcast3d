@@ -1041,9 +1041,9 @@ def test_the_views_painted_and_the_words_are_the_stages_unless_the_job_says(
     # (the mask is not one of the pictures it gets: no "only where masked")
     assert [body["prompt"] for body in asked] == [
         "Make a 4K high-resolution and highly-detailed final render of the object (viewed from the front). "
-        "Use the depthmap for placement reference.",
+        "Strictly follow the depthmap for the exact placement reference do not make any shape deviations.",
         "Make a 4K high-resolution and highly-detailed final render of the object (viewed from the back). "
-        "Use the depthmap for placement reference."]
+        "Strictly follow the depthmap for the exact placement reference do not make any shape deviations."]
     views = [call for call in worker.calls if call["cmd"] == "view"]
     assert [call["show"] for call in views] == ["depth", "depth"], "the stage shows the depth map"
 
@@ -1061,7 +1061,8 @@ def test_the_views_painted_and_the_words_are_the_stages_unless_the_job_says(
         asked.clear()
         patch, worker, _ = _paint(tmp_path / show, monkeypatch, FakeAlbedo(), asked=asked, params={"show": show})
         assert [call["show"] for call in worker.calls if call["cmd"] == "view"] == [show, show]
-        assert asked[0]["prompt"].endswith(f"). Use the {named} for placement reference.")
+        assert asked[0]["prompt"].endswith(
+            f"). Strictly follow the {named} for the exact placement reference do not make any shape deviations.")
         kept = tmp_path / show / "prop" / Path(patch["views"][0]).parent / "request.json"
         assert json.loads(kept.read_text(encoding="utf-8"))["shown"] == show
     # the job's own words name it with "{map}"
@@ -1322,16 +1323,17 @@ def test_the_words_name_the_view_and_speak_of_a_mask_only_while_qwen_image_sees_
             for name in ("front", "back", "front_right", "back_left", "top", "bottom")}
     match = " Seamlessly match the surroundings that are outside the masked area."
     lead = "Make a 4K high-resolution and highly-detailed final render of the object"
-    tail = ". Use the depthmap for placement reference."
+    tail = ". Strictly follow the depthmap for the exact placement reference do not make any shape deviations."
     for name, phrase in (("front", "viewed from the front"), ("back", "viewed from the back"),
                          ("front_right", "viewed from the side"), ("back_left", "viewed from the side"),
                          ("top", "viewed from above"), ("bottom", "viewed from below")):
         assert said[name] == f"{lead} ({phrase}){tail}", name
     # With a mask in sight: the words name it, and the later cameras match their surroundings.
     seen = omnitexture.words({"name": "front", "side": "front"}, mask_seen=True)
-    assert seen.endswith("Use the depthmap for placement reference and generate only where masked.")
+    assert seen.endswith("Strictly follow the depthmap for the exact placement reference and generate only where "
+                         "masked do not make any shape deviations.")
     later = omnitexture.words({"name": "top", "side": "top"}, mask_seen=True)
-    assert later.endswith(f"reference and generate only where masked.{match}")
+    assert later.endswith(f"reference and generate only where masked do not make any shape deviations.{match}")
     # "the white mask" made Qwen-Image draw a face mask on a character: the words never say "mask" as a thing.
     assert not any("mask " in text or "mask." in text for text in said.values())
     counts = [omnitexture.view_count(p) for p in (None, {}, {"views": 0}, {"views": "x"}, {"views": 99}, {"views": 1})]
