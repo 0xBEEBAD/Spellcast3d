@@ -93,7 +93,7 @@ def test_projects_saved_before_omnitexture_open_on_the_stage_they_had(tmp_path: 
                       "Retopo": "retopo", "Placing": "pivots", "Saving": "export"}
     # A block that is not right is repaired: chosen is True or False, views a list of paths.
     block = store.get_prop("Row2", "p_025d38")["omnitexture"]
-    assert block == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25, "show": "depth"}, "views": [], "projected": [],
+    assert block == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25}, "views": [], "projected": [],
                      "layers": [], "sheets": [],
                      "steps": [], "repaints": [], "bases": [], "glb": None, "source_mesh": None,
                      "stale": False, "stats": None, "painted": False}
@@ -105,13 +105,13 @@ def test_the_choice_is_a_setting_a_new_prop_never_inherits(tmp_path: Path) -> No
     store = ProjectStore(tmp_path / "projects")
     store.create_project("P")
     prop = store.add_prop("P", "Barrel")
-    assert prop["omnitexture"] == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25, "show": "depth"},
+    assert prop["omnitexture"] == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25},
                                     "glb": None, "source_mesh": None, "views": [],
                                     "projected": [], "layers": [], "sheets": [], "steps": [], "repaints": [],
                                     "bases": [], "stale": False, "stats": None, "painted": False}
     pid = prop["id"]
     assert store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": True}}})["omnitexture"]["settings"] == {
-        "chosen": True, "detail": "detailed", "detail_boldness": 0.25, "show": "depth"}
+        "chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     with pytest.raises(ProjectError, match="either chosen for Omni-Texture or not"):
         store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": "yes"}}})
     with pytest.raises(ProjectError):
@@ -378,13 +378,12 @@ def test_a_omnitexture_job_runs_on_qwen_for_the_chosen_props(api: Any, paint: Fa
     assert [(c["prop"], c["stage"]) for c in paint.calls] == [(crate, "omnitexture"), (barrel, "omnitexture")]
     port = client.get("/api/status").json()["tools"][paths.QWEN]["port"]
     assert all(c["base_url"] == f"http://127.0.0.1:{port}" for c in paint.calls), "Qwen-Image's own server"
-    # (the prop's settings are the job's: the project's detail, boldness and guide reach the painting so)
-    assert paint.calls[0]["params"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25, "show": "depth"}
+    assert paint.calls[0]["params"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     prop = next(p for p in client.get("/api/projects/Demo").json()["props"] if p["id"] == barrel)
     assert prop["omnitexture"]["glb"] == "omnitexture/ot_002/omnitexture.glb"
     assert prop["omnitexture"]["views"] == ["omnitexture/ot_002/view_1.png"]
     assert (prop["omnitexture"]["stale"], prop["omnitexture"]["source_mesh"]) == (False, "mesh/mesh.glb")
-    assert prop["omnitexture"]["settings"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25, "show": "depth"}
+    assert prop["omnitexture"]["settings"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     assert omnitexture_used(prop)
     assert client.get("/api/status").json()["stage_tools"]["omnitexture"] == [paths.QWEN]
 
@@ -1058,7 +1057,7 @@ def test_the_views_painted_and_the_words_are_the_stages_unless_the_job_says(
     # The test may show the lit clay, the model's own texture or its normal map where the depth map would be: the
     # worker is asked for it, the words name the picture Qwen-Image really gets (not "depthmap"
     # whatever is shown), and the view's record says what was shown.
-    for show, named in (("texture", "textured model"), ("clay", "lit model"), ("normal", "normalmap")):
+    for show, named in (("texture", "textured model"), ("clay", "lit model"), ("normal", "normal map")):
         asked.clear()
         patch, worker, _ = _paint(tmp_path / show, monkeypatch, FakeAlbedo(), asked=asked, params={"show": show})
         assert [call["show"] for call in worker.calls if call["cmd"] == "view"] == [show, show]
@@ -1069,7 +1068,7 @@ def test_the_views_painted_and_the_words_are_the_stages_unless_the_job_says(
     asked.clear()
     _paint(tmp_path / "own", monkeypatch, FakeAlbedo(), asked=asked,
            params={"show": "normal", "prompt": "Follow the {map}, {view}."})
-    assert asked[0]["prompt"] == "Follow the normalmap, viewed from the front."
+    assert asked[0]["prompt"] == "Follow the normal map, viewed from the front."
     assert omnitexture.words({"name": "front", "side": "front"}, "the {map}") == "the depthmap"
     assert set(omnitexture.MAP) == set(omnitexture.SHOWN)
     assert [omnitexture.shown(p) for p in (None, {}, {"show": "nonsense"}, {"show": "texture"}, {"show": "clay"},

@@ -152,14 +152,13 @@ PROMPT = ("Make a 4K high-resolution and highly-detailed final render of the obj
 MASKED = " and generate only where masked"
 # {map}: what picture 1 is, by what it shows (SHOWN): the words name the picture Qwen-Image really gets. Told of a
 # normal map, it tends to paint a normal map back.
-MAP = {"depth": "depthmap", "normal": "normalmap", "clay": "lit model", "texture": "textured model"}
+MAP = {"depth": "depthmap", "normal": "normal map", "clay": "lit model", "texture": "textured model"}
 # For every view after the front and the back, while Qwen-Image sees a mask with the earlier views' pictures
 # around it (as MASKED: never in the stage).
 PROMPT_MATCH = "Seamlessly match the surroundings that are outside the masked area."
-# What picture 1 shows of the model (a job's "show"). The stage's is the project's guide, depth unless the artist
-# picks the normal map (projects.OMNITEXTURE_SHOWN, in every prop's settings); the others are the settings' test's.
-# "normal", the model's normal map as the camera sees it, shows more of the shape (an eye socket is a grey level or
-# three of the depth map); in the trials before the switch Qwen-Image followed it no better.
+# What picture 1 shows of the model (a job's "show"; the stage: depth). "normal", its normal map as the camera sees
+# it, shows more of the shape (an eye socket is a grey level or three of the depth map), but Qwen-Image follows it
+# no better.
 SHOWN = ("depth", "clay", "texture", "normal")
 PICTURE_SIZES = (512, 256, 128)  # the longest side the test may blur the prop's pictures to (a job's "pictures")
 ALONE = ("front", "back")       # the views painted first, with nothing painted in their sight (the worker's VIEWS)
@@ -799,8 +798,7 @@ def words(view: Mapping[str, Any] | list[Mapping[str, Any]], custom: str | None 
 
 
 def shown(params: Mapping[str, Any] | None) -> str:
-    """What picture 1 shows of the model: a job's "show" - the project's guide in the prop's settings, or the
-    settings' Omni-Texture test's own -, else the depth map."""
+    """What picture 1 shows inside the mask: a job's "show" (the settings' Omni-Texture test), else the depth map."""
     asked = (params or {}).get("show")
     return asked if asked in SHOWN else SHOWN[0]
 

@@ -153,17 +153,7 @@ def test_the_detail_and_its_boldness_are_the_projects_detailed_until_another_is_
     assert chosen == [False, True], "whether a prop is chosen stays its own"
     assert store.add_prop(project, "Crate")["omnitexture"]["settings"]["detail"] == "upscaled"
     assert store.ensure_draft(project)["omnitexture"]["settings"]["detail_boldness"] == 0.4
-    assert store.get_project(project)["omnitexture"] == {"detail": "upscaled", "detail_boldness": 0.4, "show": "depth"}
-    # The guide - what Qwen-Image is shown of the shape - is the project's too: the depth map until the normal map
-    # is picked, on every prop then, and nothing else is taken.
-    shows = lambda: [prop["omnitexture"]["settings"]["show"] for prop in store.get_project(project)["props"]]
-    assert set(shows()) == {"depth"}
-    store.patch_prop(project, first, {"omnitexture": {"settings": {"show": "normal"}}})
-    assert set(shows()) == {"normal"} and store.get_project(project)["omnitexture"]["show"] == "normal"
-    assert store.add_prop(project, "Barrel")["omnitexture"]["settings"]["show"] == "normal"
-    with pytest.raises(projects.ProjectError, match="not a guide"):
-        projects.check_omnitexture_settings({"show": "clay"})
-    store.patch_prop(project, first, {"omnitexture": {"settings": {"show": "depth"}}})
+    assert store.get_project(project)["omnitexture"] == {"detail": "upscaled", "detail_boldness": 0.4}
 
     # A file from before the detail was the project's: what its props agree on, else "detailed".
     file = store.project_dir(project) / "project.json"
@@ -181,6 +171,18 @@ def test_the_detail_and_its_boldness_are_the_projects_detailed_until_another_is_
     assert saved_with("original", "upscaled") == [("detailed", 0.25)] * 2
     assert saved_with(None, None) == [("detailed", 0.25)] * 2
     assert saved_with("8k", "upscaled") == [("upscaled", 0.25)] * 2
+
+    # A file from while the page offered a guide - the model's normal map as picture 1 - names none any more: a job
+    # would take it from the prop's settings, and nothing on the page sets it back.
+    data = json.loads(file.read_text(encoding="utf-8"))
+    data["omnitexture"] = {"detail": "upscaled", "show": "normal"}
+    for prop in data["props"]:
+        prop["omnitexture"]["settings"]["show"] = "normal"
+    file.write_text(json.dumps(data), encoding="utf-8")
+    loaded = store.get_project(project)
+    assert "show" not in loaded["omnitexture"]
+    assert [prop["omnitexture"]["settings"] for prop in loaded["props"]] \
+        == [{"chosen": False, "detail": "upscaled", "detail_boldness": 0.25}] * 2
 
 
 def test_the_pass_has_the_card_loads_its_network_once_and_composes_each_prop_again(

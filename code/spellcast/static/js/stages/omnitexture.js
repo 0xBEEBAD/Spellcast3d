@@ -34,7 +34,7 @@ import {
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
 } from './common.js';
 import {
-  OMNI_BOLDNESS, TAKEN_OFF, meshTextured, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniFront, omniOwn, omniRepaints, omniShown, omniStatus, omniTakeOff,
+  OMNI_BOLDNESS, TAKEN_OFF, meshTextured, omniBatch, omniBoldness, omniChosen, omniDetailAsked, omniDetailMade, omniDetailPair, omniFront, omniOwn, omniRepaints, omniStatus, omniTakeOff,
   omniTakenOff, omniTextured, omniViews, omniViewsEye, omniViewsHidden, omnitextureFresh, tileable,
 } from './rules.js';
 import { ring } from '../shell/anim.js';
@@ -91,15 +91,6 @@ const DETAILS = [
     title: 'Once the props are painted, a second image model (SeedVR2) draws every painted view again at twice the '
       + 'size - clean edges, flat panels, real bevels - before it goes onto the model. About a minute and a half '
       + 'more per prop.',
-  },
-];
-// The Guide: what Qwen-Image is shown of the model's shape (rules.js OMNI_SHOWN, in this order).
-const GUIDES = [
-  { value: 'depth', name: 'Depth', title: 'Qwen-Image is shown the model’s depth map: how far from the camera each part lies.' },
-  {
-    value: 'normal', name: 'Normal',
-    title: 'Qwen-Image is shown the model’s normal map: which way each part faces. Creases and small shapes, nearly '
-      + 'invisible in a depth map, show plainly in it.',
   },
 ];
 // Over the settings the next painting takes: they change nothing of the model shown.
@@ -805,25 +796,18 @@ function buildProp(prop) {
   bold.addEventListener('pointerup', () => bold.blur());      // (the keys belong to the viewer again)
   const boldRow = h('div', { class: 'ot-fade', hidden: true, title: BOLD },
     h('span', { class: 'ot-fade-label' }, 'Boldness'), bold, boldValue);
-  const guide = segmented(GUIDES.map(({ value, name, title }) => ({ value, label: name, title })), omniShown(prop),
-    (v) => setForAll(id, { show: v }));
-  guide.setAttribute('aria-label', 'Guide');
   const detailBox = h('div', { class: 'ot-detail' },
     h('div', { class: 'ot-setting' }, h('span', { class: 'ot-fade-label' }, 'Detail'), h('div', { class: 'sv-model' }, detail)),
     boldRow);
-  const guideBox = h('div', { class: 'ot-setting ot-guide' },
-    h('span', { class: 'ot-fade-label' }, 'Guide'), h('div', { class: 'sv-model' }, guide));
   // The settings the next painting takes, under a heading of their own: the artist reads them as those of the model
   // shown otherwise, and is surprised when it does not change. There for every prop, chosen or not: they are the
   // project's.
   const general = h('div', { class: 'ot-general' },
-    h('div', { class: 'ot-general-title' }, GENERAL), h('div', { class: 'hint' }, GENERAL_HINT), detailBox, guideBox,
-    fasterBox);
+    h('div', { class: 'ot-general-title' }, GENERAL), h('div', { class: 'hint' }, GENERAL_HINT), detailBox, fasterBox);
   /** The choice as the prop has it; a kind the hub cannot make is dimmed and says why. */
   function syncDetail(p) {
     const asked = omniDetailAsked(p);
     detail.set(asked);
-    guide.set(omniShown(p));
     boldRow.hidden = asked !== 'detailed';
     bold.value = Math.round(omniBoldness(p) * 100);
     showBold();
