@@ -33,6 +33,8 @@ try:
     from pixal3d.modules import fused, int8, int8mm, old_cards, precision  # noqa: E402
     from pixal3d.modules.sparse.transformer import modulated            # noqa: E402
     from pixal3d.modules.utils import convert_module_to                 # noqa: E402
+    from pixal3d.staged import hi3d, parts                              # noqa: E402
+    from pixal3d.staged.types import PropFailed                         # noqa: E402
 finally:
     sys.path.remove(str(paths.PIXAL3D_DIR))
 
@@ -402,3 +404,46 @@ def test_the_dp4a_race_runs_in_a_child_and_a_child_that_fails_keeps_the_shipped_
     found = int8mm.calibrate_dp4a_twins_in_child(torch.device("cpu"))
     assert found["ok"] is False and found["rows"] == "shipped" and "did not finish" in found["error"]
     assert calls == {"shipped": 0, "q4": 0, "f5": 0}                                # nothing ran in this process
+
+
+def test_hi3ds_linears_stay_fp16_where_the_triton_gemm_does_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sparc3d's int8 layers call int8mm's Triton GEMM itself. On an RTX 20xx or a GTX 10xx the flows' int8 GEMMs are
+    other kernels, so int8.available says yes there - and Hi3D's transformers, converted on that word, failed at
+    their first step (Triton cannot compile the GEMM below sm_80; the older cards' kernel has no form for Hi3D's
+    width). They are converted only where the Triton GEMM serves."""
+    class OnTheCard(torch.nn.Module):
+        def parameters(self, recurse: bool = True) -> Any:
+            return iter([type("P", (), {"device": type("D", (), {"type": "cuda"})()})()])
+
+    installed: list = []
+    monkeypatch.setattr(int8, "policy", lambda: "detail")
+    monkeypatch.setattr(int8, "available", lambda device: True)
+    monkeypatch.setattr(int8, "_bytes", lambda model: 0)
+    monkeypatch.setitem(sys.modules, "sparc3d", type(sys)("sparc3d"))
+    monkeypatch.setitem(sys.modules, "sparc3d.nn", type(sys)("sparc3d.nn"))
+    fake = type(sys)("sparc3d.nn.int8_linear")
+    fake.install, fake.DEFAULT_POLICY = installed.append, "rows"
+    fake.convert = lambda model, policy: installed.append(policy) or {}
+    monkeypatch.setitem(sys.modules, "sparc3d.nn.int8_linear", fake)
+    sys.modules["sparc3d.nn"].int8_linear = fake
+    model = OnTheCard()
+    for path_ in ("cuda", "intmm"):                 # (pixal3d_kernels' GEMM, torch._int_mm: Turing and Pascal)
+        monkeypatch.setattr(int8mm, "gemm_path", lambda path_=path_: path_)
+        assert hi3d.int8_convert(model) is model and installed == [], path_
+    monkeypatch.setattr(int8mm, "gemm_path", lambda: "triton")
+    assert hi3d.int8_convert(model) is model and installed == [int8mm, "rows"]
+
+
+def test_a_hi3d_prop_on_a_gtx_10xx_fails_at_once_with_words_for_the_artist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hi3D's networks do not run on a GTX 10xx (fp16 networks; spconv has no kernels for the card): a prop asked
+    for with Hi3D's shape, or a model to refine, stopped half a minute in with spconv's run-time compiler's error.
+    It fails before anything is loaded for it, and says what it needs; the other cards go on."""
+    hi3d_prop = type("Prop", (), {"req": type("Req", (), {"geometry": "hi3d"})()})()
+    for name, problem in (("pascal", hi3d.NEEDS_NEWER_CARD), ("turing", None), ("ampere", None)):
+        monkeypatch.setattr(precision, "profile", lambda name=name: type("Profile", (), {"name": name})())
+        assert hi3d.card_problem() == problem, name
+    monkeypatch.setattr(precision, "profile", lambda: type("Profile", (), {"name": "pascal"})())
+    with pytest.raises(PropFailed) as failed:
+        parts.cutout(None, hi3d_prop, "normal")
+    assert (failed.value.detail, failed.value.kind) == (hi3d.NEEDS_NEWER_CARD, "input")
+    assert "RTX 20xx" in hi3d.NEEDS_NEWER_CARD and "GTX 10xx" in hi3d.NEEDS_NEWER_CARD
