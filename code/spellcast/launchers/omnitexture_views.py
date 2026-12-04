@@ -287,14 +287,18 @@ def openness(cam: Camera, met: Met, scene: Any, mesh: Any) -> np.ndarray:
     """Per pixel of `cam` that meets the model (`met`: meet()'s), in order: how open the surface lies there, 1 in
     the open and less in a crease or under an overhang - its ambient occlusion (spellbake.ao: the share of the
     directions around its normal that go OCCLUSION_REACH without meeting the model), evened over the pixels beside
-    it on the model (the rays leave a grain) and deepened by OCCLUSION_DEPTH."""
+    it on the model (the rays leave a grain) and deepened by OCCLUSION_DEPTH. The side the camera sees is the one
+    looked around, whichever way the model's triangles wind and its normals point: a model with its normals
+    inside out is not all in shade."""
     corners = mesh.positions[met.corners]
     flat = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
     flat /= np.maximum(np.linalg.norm(flat, axis=1, keepdims=True), 1e-12)
-    flat[flat @ cam.forward > 0.0] *= -1.0                      # towards the camera, whichever way its triangle winds
+    flat[flat @ cam.forward > 0.0] *= -1.0
+    around = met.unit(mesh.normals)
+    around[np.einsum("ij,ij->i", around, flat) < 0.0] *= -1.0
     pixels = np.flatnonzero(met.hit)
-    free = ao.ambient_occlusion(scene, cam.origins()[met.hit] + met.t[:, None] * cam.forward, met.unit(mesh.normals),
-                                flat, pixels, np.zeros(pixels.size, dtype=np.intp), supersample=1,
+    free = ao.ambient_occlusion(scene, cam.origins()[met.hit] + met.t[:, None] * cam.forward, around, flat, pixels,
+                                np.zeros(pixels.size, dtype=np.intp), supersample=1,
                                 max_distance=OCCLUSION_REACH * scene.diag)
     model = met.hit.reshape(cam.height, cam.width)
     spread = np.zeros(model.shape)

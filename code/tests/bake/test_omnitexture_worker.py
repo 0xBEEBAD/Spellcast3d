@@ -175,13 +175,9 @@ def test_picture_1_is_the_depth_map_and_picture_2_the_model_with_its_own_texture
     assert model.mean() < 0.95, "some background is in the picture, and it is black (model: what is not)"
 
 
-def test_the_depth_map_is_shaded_by_ambient_occlusion_which_shows_a_crease(tmp_path: Path) -> None:
-    """A valley down the model's front, its two sides at a right angle, and a strip far behind it: by its depth
-    alone the valley's bottom is only where two even ramps meet. Shaded, it is a dark line - the surface there is
-    half closed in by the other side -, while further from it than the occlusion reaches the greys are the
-    depth's own. The model stays lighter than the background, however deep the shade."""
-    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]))) == [255, 140, 26]
-    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]), np.array([0.5, 1.0, 0.0]))) == [140, 140, 26]
+def valley(path: Path, inside_out: bool = False) -> Path:
+    """A valley down the model's front, its two sides at a right angle, and a strip far behind it, written as a GLB;
+    inside_out: its normals point into it."""
     quads = [((-1.0, -1.0, 1.0), (0.0, -1.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 1.0, 1.0), (1.0, 0.0, 1.0)),      # its left side
              ((0.0, -1.0, 0.0), (1.0, -1.0, 1.0), (1.0, 1.0, 1.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 1.0)),      # its right side
              ((1.1, -1.0, -3.0), (1.3, -1.0, -3.0), (1.3, 1.0, -3.0), (1.1, 1.0, -3.0), (0.0, 0.0, 1.0))]   # far behind
@@ -191,16 +187,32 @@ def test_the_depth_map_is_shaded_by_ambient_occlusion_which_shows_a_crease(tmp_p
         faces += [(len(positions), len(positions) + 1, len(positions) + 2),
                   (len(positions), len(positions) + 2, len(positions) + 3)]
         positions += corners
-        normals += [np.array(normal) / np.linalg.norm(normal)] * 4
+        normals += [np.array(normal) / np.linalg.norm(normal) * (-1.0 if inside_out else 1.0)] * 4
         uvs += [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
     buffer = io.BytesIO()
     Image.new("RGB", (RES, RES), GREY).save(buffer, "PNG")
     material = glb.Material(name="valley", base_color=glb.Texture(buffer.getvalue(), "basecolor"), metallic_factor=0.0)
-    glb.write_glb(tmp_path / "valley.glb", [glb.Primitive(positions=np.array(positions), normals=np.array(normals),
-                                                         faces=np.array(faces), uv=np.array(uvs))], [material])
+    glb.write_glb(path, [glb.Primitive(positions=np.array(positions), normals=np.array(normals),
+                                       faces=np.array(faces), uv=np.array(uvs))], [material])
+    return path
+
+
+def test_the_depth_map_is_shaded_by_ambient_occlusion_which_shows_a_crease(tmp_path: Path) -> None:
+    """A valley down the model's front, its two sides at a right angle, and a strip far behind it: by its depth
+    alone the valley's bottom is only where two even ramps meet. Shaded, it is a dark line - the surface there is
+    half closed in by the other side -, while further from it than the occlusion reaches the greys are the
+    depth's own. The model stays lighter than the background, however deep the shade. A model with its normals
+    inside out (an imported one may have them so) is shaded the same, not all in shade."""
+    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]))) == [255, 140, 26]
+    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]), np.array([0.5, 1.0, 0.0]))) == [140, 140, 26]
     work = tmp_path / "work"
     work.mkdir()
-    prop = w.Prop(tmp_path / "valley.glb", work, SIZE, 1)
+    inside_out = w.Prop(valley(tmp_path / "inside-out.glb", inside_out=True), work, SIZE, 1)
+    try:
+        turned = np.asarray(Image.open(inside_out.view(0)["render"]).convert("L")).astype(int)
+    finally:
+        inside_out.close()
+    prop = w.Prop(valley(tmp_path / "valley.glb"), work, SIZE, 1)
     try:
         cam = prop.cameras[0]
         shaded = np.asarray(Image.open(prop.view(0)["render"]).convert("L")).astype(int)
@@ -219,6 +231,7 @@ def test_the_depth_map_is_shaded_by_ambient_occlusion_which_shows_a_crease(tmp_p
         for x in (-0.8, -0.5, 0.5, 0.8, 1.2):
             assert at(shaded, x) == at(unshaded, x) > 0, "out of the occlusion's reach: the depth's own grey"
         assert ((shaded > 0) == (unshaded > 0)).all() and int(shaded[shaded > 0].min()) in (25, 26)
+        assert np.array_equal(turned, shaded)
         # A sheet's views are shaded side by side, each as it is alone.
         sheet = w.Prop(tmp_path / "valley.glb", work, SIZE, 1)
         try:
