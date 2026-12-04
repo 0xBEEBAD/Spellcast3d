@@ -16,8 +16,10 @@ paints them in one go and they agree in colour. A view's camera then looks at it
               not there (a view the artist took off: the result composed again from the pictures kept)>,
      "kept_plan": <optional: the plan another worker kept of this model and these views ("keep_plan"), taken in
                    place of making it when it fits. Nothing is looked through then: pictures go on as they come
-                   ("agree": false) and no cut of a view is kept>}
-        -> {"views": [names], "texture": [w, h], "faces": n,
+                   ("agree": false) and no cut of a view is kept>,
+     "layout": <optional: how the views are laid out in their sheets, of omnitexture_sheets.LAYOUTS - a result is
+                composed again with its views where they were painted; a new painting leaves it out>}
+        -> {"views": [names], "texture": [w, h], "faces": n, "layout": <as above: the one used>,
             "sheets": [{"size": its side, "views": [indices, as the words name them], "scale": the model's size in
                         it against a view alone}],
             "windows": [per view its window in its sheet: [x, y, width, height]]}: the pictures to paint, a view
@@ -174,14 +176,15 @@ from omnitexture_masks import SNAP, clean, closing, grow, snaps
 from omnitexture_model import RASTER_PARTS, open_base_colour, pixels, read_model, texels
 from omnitexture_pixels import between, four_around, nearest
 from omnitexture_repaint import Look, Repaints
-from omnitexture_sheets import Sheet, lay_out
+from omnitexture_rows import Rows
+from omnitexture_sheets import IN_ROWS, Sheet, lay_out
 from omnitexture_tone import (LAYER_GREY, keep_colour, laid_over, match_tone, on_clay, recolour, retone, to_bytes,
                                tone_by_place, tone_table)
 from omnitexture_views import VIEWS, Camera, PageLens, Sight, faced, page_lens, see
 
 WEBP_QUALITY = 95
 TOGETHER_GAP = 0.05          # of the largest figure's longer side: the white left between two figures (together)
-TOGETHER_OUTLINE = 384       # px: how large the figures' outlines are compared at the most
+TOGETHER_OUTLINE = 384       # px: how large the figures' outlines are laid out at the most
 QUICK_PNG = 3                # zlib level of a PNG texture written quickly (a third of level 6's time, 6 % larger)
 SEAM = 0.008                 # of the texture's width: the texels a seam's blend is across (16 at 2048, 8 at 1024)
 DEPTH_TOLERANCE = 0.003      # of the model's diagonal: a texel this close behind the surface a pixel sees is seen
@@ -215,13 +218,15 @@ class Prop:
 
     def __init__(self, glb_path: Path, work: Path, size: int, views: int | None = None,
                  together: list[int] | None = None, ahead: bool = True, skip: list[int] | None = None,
-                 kept_plan: Path | None = None) -> None:
+                 kept_plan: Path | None = None, layout: str = IN_ROWS) -> None:
         """size: the side of a picture with one view alone in it; together: the sides a sheet of several views
         may have (None: every view alone in its picture); ahead False: the views are not looked through from the
         load on (a repaint through the page's camera needs none of them shared out); skip: the views laid out
-        with the others that paint nothing; kept_plan: another worker's plan of these views (_take_plan)."""
+        with the others that paint nothing; kept_plan: another worker's plan of these views (_take_plan); layout:
+        how the views lie in their sheets (omnitexture_sheets.LAYOUTS)."""
         self.work = work
         self.size = size
+        self.layout = layout
         self.sides = VIEWS if views is None else VIEWS[:max(1, int(views))]      # the cameras used, in order
         self.skip = frozenset(int(k) for k in skip or ())
         self.data = glb_path.read_bytes()
@@ -240,7 +245,7 @@ class Prop:
                                 f"{self.mesh.materials}.")
             self.area = self.mesh.area()
             scene = pool.submit(rays.Scene, self.mesh.positions, self.mesh.faces, threads=16)
-            laid_out = pool.submit(lambda: lay_out(scene.result(), self.mesh, self.sides, size, together))
+            laid_out = pool.submit(lambda: lay_out(scene.result(), self.mesh, self.sides, size, together, layout))
             self.texel, self.point, self.normal, self.smooth = texels(self.mesh, res, pool)
             self.inside = np.zeros(res * res, dtype=bool)
             self.inside[self.texel] = True
@@ -308,7 +313,7 @@ class Prop:
     def loaded(self) -> dict[str, Any]:
         """The answer to "load": the pictures to paint."""
         return {"views": [side[0] for side in self.sides], "texture": [self.res, self.res],
-                "faces": int(len(self.mesh.faces)),
+                "faces": int(len(self.mesh.faces)), "layout": self.layout,
                 "sheets": [{"size": sheet.side, "views": sheet.views, "scale": round(sheet.scale, 4)}
                            for sheet in self.sheets],
                 "windows": [[*map(int, self.sheets[self.sheet_of[k]].at[k]), cam.width, cam.height]
@@ -926,7 +931,7 @@ class Prop:
                   for j, sheet in enumerate(self.sheets)]
         return {"glb": str(out), "stats": {"painted": round(self._done(), 4), "views": self.views, "texture": res,
                                            "own": None if np.isnan(own) else round(own, 4),
-                                           "sheets": sheets}}
+                                           "layout": self.layout, "sheets": sheets}}
 
     def _with_gutter(self) -> np.ndarray:
         """The paint as a picture, its gutter filled from the islands (a texture nothing settled: settle leaves
@@ -1087,41 +1092,15 @@ def _load(request: dict[str, Any]) -> Prop:
     work.mkdir(parents=True, exist_ok=True)
     return Prop(Path(request["glb"]), work, int(request.get("size", 1024)), request.get("views"),
                 request.get("together"), request.get("plan") is not False, request.get("skip"),
-                _path(request, "kept_plan"))
-
-
-def _row_places(shapes: list[np.ndarray], gap: int) -> tuple[list[int], int]:
-    """Where the figures of a row stand, left to right, each as far left as leaves `gap` px between its outline and
-    the outlines before it - an arm may reach into the room over another's leg. shapes: each figure's outline
-    ((h, w) bool), all middled on one line -> their left edges, and the row's width."""
-    tall = max(shape.shape[0] for shape in shapes)
-    reach = np.full(tall, -np.inf)                       # per line of the row: where the figures placed so far end
-    lefts: list[int] = []
-    width = 0
-    for shape in shapes:
-        h, w = shape.shape
-        top = (tall - h) // 2
-        there = shape.any(axis=1)
-        first = np.where(there, shape.argmax(axis=1), np.inf)
-        last = np.where(there, w - shape[:, ::-1].argmax(axis=1), -np.inf)
-        # (what stands within `gap` lines above or below counts too: the gap holds aslant as well)
-        near = np.lib.stride_tricks.sliding_window_view(
-            np.pad(reach, gap, constant_values=-np.inf), 2 * gap + 1).max(axis=1)[top:top + h]
-        beside = float((near - first).max()) + gap
-        left = 0 if not lefts else max(lefts[-1], int(np.ceil(beside)) if np.isfinite(beside) else width + gap)
-        reach[top:top + h] = np.maximum(reach[top:top + h], left + last)
-        lefts.append(left)
-        width = max(width, left + w)
-    return lefts, width
+                _path(request, "kept_plan"), request.get("layout") or IN_ROWS)
 
 
 def together(pictures: list[Path], out: Path, side: int = 1024) -> str:
     """The pictures in one square picture of `side` px, on white (how the engine shows what is see-through): each
     cut to what it shows, all at one scale and as large as the picture lets them - Qwen-Image sees it small, and
-    what is white in it shows it nothing. In the rows that leave them largest (three tall figures stand in a row,
-    three wide ones lie in a column), the figures of a row moved together until TOGETHER_GAP lies between their
-    outlines (_row_places): apart still, or they read as one thing. One picture alone: its figure, that large - a
-    picture with nothing see-through has no figure to cut out, and alone it stays as it is."""
+    what is white in it shows it nothing. Laid out by their outlines as a sheet's views are (omnitexture_rows),
+    TOGETHER_GAP between two of them: apart still, or they read as one thing. One picture alone: its figure, that
+    large - a picture with nothing see-through has no figure to cut out, and alone it stays as it is."""
     from PIL import ImageOps
 
     cut = []
@@ -1135,31 +1114,15 @@ def together(pictures: list[Path], out: Path, side: int = 1024) -> str:
         return str(out)
     largest = max(max(picture.size) for picture in cut)
     coarse = -(-largest // TOGETHER_OUTLINE)             # the outlines are compared this many times smaller
-    shapes = [np.asarray(picture.getchannel("A").reduce(coarse)) > 0 for picture in cut]
     gap = max(1, round(TOGETHER_GAP * largest / coarse))
-
-    def laid(rows: int) -> tuple[float, list[tuple[list[int], int, int]]]:
-        """The layout in `rows` rows -> the scale it lets the pictures have, and per row its figures' left edges,
-        its width and its height (in the outlines' pixels)."""
-        cols = -(-len(cut) // rows)
-        lines = [(*_row_places(row, gap), max(shape.shape[0] for shape in row))
-                 for row in (shapes[i:i + cols] for i in range(0, len(shapes), cols))]
-        across = max(width for _lefts, width, _tall in lines)
-        down = sum(tall for _lefts, _width, tall in lines) + gap * (len(lines) - 1)
-        return side / ((max(across, down) + gap) * coarse), lines      # (half the gap at each edge)
-
-    scale, lines = max((laid(rows) for rows in range(1, len(cut) + 1)), key=lambda made: made[0])
-    unit = scale * coarse                                # the picture's pixels per pixel of an outline
+    layout = Rows([np.asarray(picture.getchannel("A").reduce(coarse)) > 0 for picture in cut],
+                  gap, gap // 2).pack(list(range(len(cut))))               # (half the gap at each edge)
+    scale = layout.scale * side / coarse                 # the picture's pixels per pixel of one cut out
     sheet = Image.new("RGB", (side, side), "white")
-    y = (side / unit - sum(tall for _lefts, _width, tall in lines) - gap * (len(lines) - 1)) / 2
-    todo = iter(zip(cut, shapes))
-    for lefts, width, tall in lines:
-        x = (side / unit - width) / 2
-        for left, (picture, shape) in zip(lefts, todo):
-            small = picture.resize((max(1, round(picture.width * scale)), max(1, round(picture.height * scale))),
-                                   Image.Resampling.LANCZOS)
-            sheet.paste(small, (round((x + left) * unit), round((y + (tall - shape.shape[0]) / 2) * unit)), small)
-        y += tall + gap
+    for picture, (x, y) in zip(cut, layout.places):
+        small = picture.resize((max(1, round(picture.width * scale)), max(1, round(picture.height * scale))),
+                               Image.Resampling.LANCZOS)
+        sheet.paste(small, (round(x * side), round(y * side)), small)
     sheet.save(out, compress_level=3)
     return str(out)
 

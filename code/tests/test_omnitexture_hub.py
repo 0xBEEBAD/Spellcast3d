@@ -1191,29 +1191,29 @@ def test_a_job_from_the_models_own_texture_asks_qwen_image_nothing(tmp_path: Pat
 def test_a_sheets_depth_map_reaches_qwen_image_large_and_its_example_small(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A figure in the depth map's copy must be large enough to paint detail from (512 px at least); the example
-    picture can be small. A sheet of several views asks for Qwen-Image's own copies by their sides: the depth map's so that every
-    view shows at VIEW_COPY or more - a larger share of a sheet whose views are smaller -, every other picture's
-    EXAMPLE_COPY. A view alone, and a job with the textured model as picture 2, leave the copies to the launcher."""
+    picture can be small. A sheet of several views asks for Qwen-Image's own copies by their sides: the depth map's
+    DEPTH_COPY of the sheet's - the larger the worker lays the views out, the larger they show in it, in a copy
+    that costs the same -, every other picture's EXAMPLE_COPY. A view alone, and a job with the textured model as
+    picture 2, leave the copies to the launcher."""
     sides = omnitexture.copy_sides
     four = [{}] * 4
-    assert sides({"size": 2048, "scale": 1.0, "views": four}, 2) == [1152, 512]
-    assert sides({"size": 2048, "scale": 0.93, "views": four}, 2) == [1248, 512], "smaller views: a larger copy"
-    assert sides({"size": 1792, "scale": 1.01, "views": four[:3]}, 2) == [1024, 512]
-    assert sides({"size": 1024, "scale": 0.5, "views": four}, 4) == [1024, 512, 512, 512], "no larger than the sheet"
+    assert sides({"size": 2048, "views": four}, 2) == [1280, 512]
+    assert sides({"size": 1792, "views": four[:3]}, 2) == [1120, 512]
+    assert sides({"size": 1664, "views": four[:2]}, 4) == [1056, 512, 512, 512], "in the launcher's steps"
     assert sides({"size": 1024, "views": four[:1]}, 2) is None and sides({"size": 1024}, 2) is None
-    assert all(side % omnitexture.COPY_STEP == 0 for scale in (0.9, 0.95, 1.0, 1.06)
-               for side in sides({"size": 2048, "scale": scale, "views": four}, 2))
+    assert all(sides({"size": size, "views": four}, 2)[0] % omnitexture.COPY_STEP == 0
+               for size in omnitexture.sheet_sides(None, omnitexture.SHEET_MOST))
     own = ("0_front.png", "1_back.png", "2_top.png")
-    for case, params, asked_for in (("stage", None, [[864, 512, 512], None]),
-                                    ("one", {"examples": 1}, [[864, 512], None]),
+    for case, params, asked_for in (("stage", None, [[960, 512, 512], None]),
+                                    ("one", {"examples": 1}, [[960, 512], None]),
                                     ("model", {"example": "model"}, [None, None]),
-                                    ("more", {"pictures": "full"}, [[864, 512, 512, 512], None])):      # (+ the top)
+                                    ("more", {"pictures": "full"}, [[960, 512, 512, 512], None])):      # (+ the top)
         asked: list[dict[str, Any]] = []
         patch, _worker, _ = _paint(tmp_path / case, monkeypatch, FakeAlbedo(), params=params, asked=asked, own=own,
                                    worker=FakeSheetWorker([[0, 2], [1]], side=1536), card_side=2048)
         assert [body["ref_sides"] for body in asked] == asked_for, case
     kept = tmp_path / "more" / "prop" / "omnitexture" / "ot_001" / "sheets" / "1" / "request.json"
-    assert json.loads(kept.read_text(encoding="utf-8"))["ref_sides"] == [864, 512, 512, 512], "kept for the page"
+    assert json.loads(kept.read_text(encoding="utf-8"))["ref_sides"] == [960, 512, 512, 512], "kept for the page"
 
 
 def test_a_repaints_example_is_the_props_picture_of_the_side_the_page_looks_from(tmp_path: Path) -> None:
@@ -2749,6 +2749,23 @@ def test_a_view_taken_off_is_laid_out_with_every_side_the_job_could_take(
     stats = {key: value for key, value in patch["stats"].items() if key != "sheet_side"}
     omnitexture.take_off(tmp_path / "prop", {**prop, "omnitexture": {**prop["omnitexture"], "stats": stats}}, view=front)
     assert workers[-1].calls[0]["together"] == list(range(1024, 1537, 128))
+
+
+def test_a_view_taken_off_is_laid_out_as_the_job_laid_its_views_out(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker names the layout it painted a result's views in (the finished model's stats), and the result
+    composed again asks for that one. A result that names none was painted before results did: on the grid."""
+    patch, worker, _ = _paint(tmp_path, monkeypatch, FakeAlbedo(), worker=FakeLayout([[0, 2], [1]], side=1024))
+    assert "layout" not in worker.calls[0], "a new painting: the worker's own layout"
+    workers: list[FakeLayout] = []
+    monkeypatch.setattr(omnitexture, "Worker",
+                        lambda: workers.append(FakeLayout([[0, 2], [1]], side=1024)) or workers[-1])
+    prop = {"mesh": {"glb": "mesh/mesh.glb"}, "omnitexture": {**patch, "stale": False}}
+    front = patch["views"][0].rsplit("/", 1)[0]
+    for named, asked in (("rows", "rows"), (None, "grid")):
+        stats = {**patch["stats"], "layout": named}
+        omnitexture.take_off(tmp_path / "prop", {**prop, "omnitexture": {**prop["omnitexture"], "stats": stats}}, view=front)
+        assert workers[-1].calls[0]["layout"] == asked
 
 
 def test_the_repaints_go_on_again_onto_the_result_composed_without_the_view(

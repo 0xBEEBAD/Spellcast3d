@@ -7,8 +7,8 @@ a job's "views" asks for another count.
 
 The views are painted together, so that they agree with each other: the worker lays them out by their outlines in
 one square picture, a sheet, all at one scale, and Qwen-Image paints that picture once. A sheet is up to SHEET_MOST
-a side and holds the views that each keep most of the size they have alone in a SIZE picture (the worker's FLOOR):
-usually four or five, so a prop's eight views take two pictures. A job's "sheet_side" asks for another largest
+a side and holds the views that each keep the size they have alone in a SIZE picture, or nearly (the worker's
+layout): usually four to six, so a prop's eight views take two pictures. A job's "sheet_side" asks for another largest
 side and its "together": false has every view painted alone (both the settings' test's).
 
 For each picture - a view, or a sheet of several - Qwen-Image is given:
@@ -171,12 +171,12 @@ EXAMPLES_SHARED = "3-examples.png"      # the examples after it, together in one
 # How large Qwen-Image's own copies of a sheet's pictures are (the launcher's ref_sides). Left to the launcher they
 # are alike, 427 px for a 2048 sheet: a figure of 200 px in the depth map's, too small to paint detail from, while
 # the example can be small.
-# So the depth map's copy shows every view at VIEW_COPY or more (a figure fills 0.95 of its view: ~547 px) and
-# every other picture's is EXAMPLE_COPY. The robot's four-view 2048 sheet sat on the model's outline 0.935 with
-# the launcher's copies and 0.957 with a 1152 px depth map (painted outside it 2.4 -> 1.6 %). The price: on an
-# 8 GB card's budget the prefix cache no longer fits and the sheet takes 118 s instead of 85, in the same video
-# memory.
-VIEW_COPY = 576
+# So the depth map's copy is DEPTH_COPY of its sheet's side - 1280 px of a 2048 sheet; a view as large in the sheet
+# as alone in a SIZE picture shows in it at 640 px, and the worker's layout lets none be much smaller - and every
+# other picture's is EXAMPLE_COPY. The robot's four-view 2048 sheet sat on the model's outline 0.935 with the
+# launcher's copies and 0.957 with a 1152 px depth map (painted outside it 2.4 -> 1.6 %). The price: on an 8 GB
+# card's budget the prefix cache no longer fits and the sheet takes 118 s instead of 85, in the same video memory.
+DEPTH_COPY = 5 / 8
 EXAMPLE_COPY = 512
 COPY_STEP = 32                  # a copy's sides are multiples of this (the launcher's REFERENCE_STEP), and so are
                                 # the sides the lighting pass takes of an example
@@ -188,6 +188,9 @@ COPY_STEP = 32                  # a copy's sides are multiples of this (the laun
 # less closely than in a picture of one view.
 SHEET_STEP = 128
 SHEET_MOST = 2048
+# How a result's views lie in their sheets is the worker's word (its "layout", kept in the result's stats): the
+# result is composed again with the same. One that names none was painted on the worker's grid, before results did.
+LAID_OUT_BEFORE = "grid"
 NOT_THERE = "The 3D model of this prop is missing. Make it again in the 3D stage, then Omni-Texture it."
 # A job's "from_model": true has no view painted by Qwen-Image: the 3D model's own texture, as each camera sees it,
 # is the painting, for the detail pass after the job to draw finer (omnitexture_detail.py) - the 3D stage's
@@ -576,10 +579,14 @@ def sheet_sides(params: Mapping[str, Any] | None, most: int | None) -> list[int]
     return list(range(SIZE, max(SIZE, top) + 1, SHEET_STEP))
 
 
-def _load(src: Path, work: Path, views: int, together: list[int] | None = None) -> dict[str, Any]:
+def _load(src: Path, work: Path, views: int, together: list[int] | None = None,
+          layout: str | None = None) -> dict[str, Any]:
+    """The worker's "load". layout: how the views lie in their sheets (None: the worker's own, for a new painting)."""
     load = {"cmd": "load", "glb": str(src), "work": str(work / "views"), "size": SIZE, "views": views}
     if together:
         load["together"] = together
+    if layout:
+        load["layout"] = layout
     return load
 
 
@@ -818,13 +825,12 @@ def own_pictures(params: Mapping[str, Any] | None) -> tuple[bool, int | None]:
 
 
 def copy_sides(view: Mapping[str, Any], pictures: int) -> list[int] | None:
-    """The side of Qwen-Image's own copy of each of a sheet's `pictures`: the depth map's so that every view shows
-    at VIEW_COPY or more, the others' EXAMPLE_COPY. None for a view alone: the launcher's own copies are larger."""
+    """The side of Qwen-Image's own copy of each of a sheet's `pictures`: the depth map's DEPTH_COPY of the sheet's
+    side, the others' EXAMPLE_COPY. None for a view alone: the launcher's own copies are larger."""
     if len(view.get("views") or []) < 2:
         return None
-    size = int(view["size"])
-    depth = math.ceil(size * VIEW_COPY / (SIZE * float(view.get("scale") or 1.0)) / COPY_STEP) * COPY_STEP
-    return [min(depth, size), *[EXAMPLE_COPY] * (pictures - 1)]
+    depth = math.ceil(int(view["size"]) * DEPTH_COPY / COPY_STEP) * COPY_STEP
+    return [depth, *[EXAMPLE_COPY] * (pictures - 1)]
 
 
 def _body(prompt: str, pictures: list[str], start: str, size: int, out_dir: Path, model: str, seed: int,
@@ -1981,7 +1987,8 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
         return (folder / path.relative_to(work)).relative_to(prop_dir).as_posix()
 
     load = _load(prop_dir / str((prop.get("mesh") or {}).get("glb")), work,
-                 sum(len(sheet.get("views") or []) for sheet in sheets), together)
+                 sum(len(sheet.get("views") or []) for sheet in sheets), together,
+                 stats.get("layout") or LAID_OUT_BEFORE)
     paintings = {source: _painted_with(source, stats.get("albedo"), detail, stats.get(FROM_MODEL) is True)
                  for source in painted_folders(prop_dir, block, views)}
     # Every view of the job, each from a larger picture that goes on as it comes: the job's own plan serves.

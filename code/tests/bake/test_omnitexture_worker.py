@@ -34,6 +34,7 @@ from omnitexture_blend import blend
 RES = 128          # the box's texture
 SIZE = 128         # the views' pictures
 GREY = (128, 128, 128)
+FLOOR = ot_sheets.LAYOUTS[ot_sheets.IN_ROWS].floor     # of its size alone: what a view keeps in a sheet
 # (normal, a, b): a x b = normal, so (-a-b, a-b, a+b, -a+b) winds counter-clockwise seen from outside
 FACES = {
     "+Z": ((0, 0, 1), (1, 0, 0), (0, 1, 0)),
@@ -906,16 +907,18 @@ def test_two_views_painted_together_lie_in_one_sheet_and_each_takes_its_own_part
     try:
         assert len(prop.sheets) == 1 and prop.sheets[0].views == [0, 1]
         side = prop.sheets[0].side
-        assert side == 2 * SIZE and ot_sheets.FIT <= prop.sheets[0].scale < 1.2, "no larger a sheet than the views need"
+        assert side == 2 * SIZE and 1.0 <= prop.sheets[0].scale < 1.2, "no larger a sheet than the views need"
         alone = ot_views.camera_alone(prop.mesh.positions, 0.0, 0.0, SIZE)
         assert abs(prop.cameras[0].ppu / alone.ppu - prop.sheets[0].scale) < 1e-6
         assert prop.cameras[0].ppu == prop.cameras[1].ppu, "one scale for all of a sheet's views"
         made = prop.sheet(0)
         assert made["size"] == side and [view["name"] for view in made["views"]] == ["front", "back"]
         (fx, fy, fw, fh), (bx, by, bw, bh) = (view["window"] for view in made["views"])
-        room = ot_sheets.GAP * side - 2 * ot_sheets.PAD - side / 128     # (the windows' padding, a cell of the layout's grid)
-        assert max(bx - (fx + fw), by - (fy + fh)) >= room, "the gap apart: beside each other, or one above the other"
-        assert min(fx, fy, bx, by, side - fx - fw, side - fy - fh, side - bx - bw, side - by - bh) >= room
+        outline_px = prop.cameras[0].ppu * outline_unit(prop)       # a pixel of the layout's outlines, in the sheet
+        assert max(bx - (fx + fw), by - (fy + fh)) >= ot_sheets.BETWEEN * outline_px - 2 * ot_sheets.PAD - 1, \
+            "the gap apart (but the windows' padding): beside each other, or one above the other"
+        assert min(fx, fy, bx, by, side - fx - fw, side - fy - fh, side - bx - bw, side - by - bh) \
+            >= ot_sheets.EDGE * outline_px - ot_sheets.PAD - 1
         for key in ("render", "model", "mask"):
             picture = np.asarray(Image.open(made[key]).convert("L"))
             assert picture.shape == (side, side)
@@ -936,6 +939,7 @@ def test_two_views_painted_together_lie_in_one_sheet_and_each_takes_its_own_part
         result = prop.finish(tmp_path / "out.glb")
         assert result["stats"]["sheets"] == [{"side": side, "views": ["front", "back"],
                                               "scale": round(prop.sheets[0].scale, 3), "matched": 0}]
+        assert result["stats"]["layout"] == prop.loaded()["layout"] == ot_sheets.IN_ROWS, "what composes it again asks for"
         assert [view["name"] for view in result["stats"]["views"]] == ["front", "back"]
         with Image.open(work / "whole.png") as whole:
             assert whole.size == (side, side)
@@ -1094,11 +1098,37 @@ def test_six_views_together_paint_each_face_from_its_best_camera_as_alone(tmp_pa
         prop.close()
 
 
+def outline_unit(prop: w.Prop) -> float:
+    """What a pixel of the outlines the prop's layout is found from spans, in the model's units."""
+    return max(max(x1 - x0, y1 - y0) for _, (x0, x1, y0, y1) in (
+        ot_views.frame(prop.mesh.positions, azimuth, elevation) for _, _, azimuth, elevation in prop.sides)) / ot_sheets.OUTLINE
+
+
+def test_a_result_painted_on_the_grid_is_laid_out_again_as_it_was(tmp_path: Path) -> None:
+    """A result is composed again from its paintings, so its views must lie where they were painted: asked for the
+    layout of results from before the views stood in rows, the worker gives the box's front and back the windows
+    it gave them then - 3 % of the sheet apart, so a little smaller - and says so."""
+    work = tmp_path / "work"
+    work.mkdir()
+    glb = box(tmp_path / "box.glb")
+    sides = [SIZE, 2 * SIZE, 4 * SIZE]
+    then, now = w.Prop(glb, work, SIZE, 2, together=sides, layout=ot_sheets.ON_GRID), w.Prop(glb, work, SIZE, 2, together=sides)
+    try:
+        loaded = then.loaded()
+        assert (loaded["layout"], now.loaded()["layout"]) == (ot_sheets.ON_GRID, ot_sheets.IN_ROWS)
+        assert loaded["sheets"] == [{"size": 2 * SIZE, "views": [0, 1], "scale": 1.132}]
+        assert loaded["windows"] == [[58, 6, 140, 120], [58, 130, 140, 120]]
+        assert then.sheets[0].scale < now.sheets[0].scale
+    finally:
+        then.close()
+        now.close()
+
+
 def test_every_view_of_a_sheet_keeps_its_own_size_and_the_sheets_come_in_the_views_order(tmp_path: Path) -> None:
     """A pillar from all eight cameras, in sheets no larger than a single view's picture: from above and below it
     is far larger alone than from the side, so those two never share a sheet with the cameras around it (there
-    they would be shrunk to the others' scale); every view keeps FLOOR of its own size alone; and the sheets are
-    painted in the views' order - the front's first - whatever order the layout looked through them in."""
+    they would be shrunk to the others' scale); every view keeps the layout's floor of its own size alone; and the
+    sheets are painted in the views' order - the front's first - whatever order the layout looked through them in."""
     work = tmp_path / "work"
     work.mkdir()
     prop = w.Prop(box(tmp_path / "pillar.glb", (1.0, 4.0, 1.0)), work, SIZE, 8, together=[SIZE])
@@ -1113,9 +1143,9 @@ def test_every_view_of_a_sheet_keeps_its_own_size_and_the_sheets_come_in_the_vie
                 _, _, azimuth, elevation = ot_views.VIEWS[k]
                 alone = ot_views.camera_alone(prop.mesh.positions, azimuth, elevation, SIZE)
                 kept.append(prop.cameras[k].ppu / alone.ppu)
-            assert min(kept) >= ot_sheets.FLOOR - 1e-9 and abs(sheet.scale - min(kept)) < 1e-6, (sheet.views, kept)
+            assert min(kept) >= FLOOR - 1e-9 and abs(sheet.scale - min(kept)) < 1e-6, (sheet.views, kept)
             assert len(sheet.views) == 1 or not {6, 7} & set(sheet.views) or set(sheet.views) <= {6, 7}
-        assert ot_sheets.FLOOR == 0.9
+        assert FLOOR == 0.9
     finally:
         prop.close()
 
@@ -1132,7 +1162,7 @@ def test_the_views_that_fit_together_are_found_whatever_their_order(tmp_path: Pa
     prop = w.Prop(box(tmp_path / "beam.glb", (0.3, 0.3, 3.0)), work, SIZE, 6, together=[SIZE])
     try:
         assert sorted(sorted(sheet.views) for sheet in prop.sheets) == [[0, 1], [2, 5], [3, 4]]
-        assert all(sheet.scale >= ot_sheets.FLOOR - 1e-9 for sheet in prop.sheets)
+        assert all(sheet.scale >= FLOOR - 1e-9 for sheet in prop.sheets)
         assert [min(sheet.views) for sheet in prop.sheets] == [0, 2, 3], "the sheets in the views' order"
     finally:
         prop.close()
@@ -2560,16 +2590,18 @@ def test_the_props_other_pictures_stand_together_in_one_without_a_model(tmp_path
         assert max(wide, high) > 950 and abs(wide / high - width / height) < 0.02, "as large as the picture lets"
         along = 0 if case == "tall" else 1                      # tall ones in a row, wide ones in a column
         starts = sorted(box[along] for box in boxes)
-        between = w.TOGETHER_GAP * max(wide, high)              # the white left between two of them
-        assert all(abs(b - a - (wide, high)[along] - between) < 6 for a, b in zip(starts, starts[1:])), "that far apart"
+        between = w.TOGETHER_GAP * max(wide, high)              # the white left between two of them, at the least
+        apart = [b - a - (wide, high)[along] for a, b in zip(starts, starts[1:])]
+        assert min(apart) > between - 6 and abs(apart[0] - apart[1]) < 6, "apart, the room left shared out evenly"
+        assert abs(starts[0] - (1024 - starts[-1] - (wide, high)[along])) < 6
         assert tuple(sheet[2, 2]) == (255, 255, 255)
 
 
 def test_examples_are_moved_together_by_their_outlines_and_one_alone_fills_its_picture(tmp_path: Path) -> None:
     """Two figures whose boxes would keep them far apart - one's arm high on its right, the other's low on its
-    left - stand as near as their outlines allow: the arm over the room the other leaves, TOGETHER_GAP of white
-    between them everywhere (also aslant), so they still read as two. One picture alone: its figure as large as
-    the picture lets it."""
+    left - stand by their outlines: the arm over the room the other leaves, TOGETHER_GAP of white between them
+    everywhere (also aslant), so they still read as two. One picture alone: its figure as large as the picture
+    lets it."""
     def figure(name: str, arm_rows: slice, arm_cols: slice, body_cols: slice, colour: tuple[int, int, int],
                rows: slice = slice(40, 360)) -> Path:
         pixels = np.zeros((400, 300, 4), np.uint8)
@@ -2579,8 +2611,8 @@ def test_examples_are_moved_together_by_their_outlines_and_one_alone_fills_its_p
         return tmp_path / name
 
     red = figure("red.png", slice(40, 100), slice(40, 240), slice(40, 100), (255, 0, 0))       # its arm high, to the right
-    # (shorter, its arm low and to the left: standing middled beside the red one, its top lies 10 px under the red
-    # arm - moved under it, the two would be far nearer than the gap, though no line of the row holds both there)
+    # (shorter, its arm low and to the left: beside the red one its top lies under the red arm - moved under it, the
+    # two would be far nearer than the gap, though no line of the row holds both there)
     green = figure("green.png", slice(260, 320), slice(150, 260), slice(200, 260), (0, 255, 0), rows=slice(140, 320))
     sheet = np.asarray(Image.open(w.together([red, green], tmp_path / "two.png"))).astype(int)
     reds, greens = (np.abs(sheet - colour).sum(2) < 60 for colour in ((255, 0, 0), (0, 255, 0)))
@@ -2591,7 +2623,6 @@ def test_examples_are_moved_together_by_their_outlines_and_one_alone_fills_its_p
     assert green_x[0] < red_x[1], "the one's arm reaches over the room the other leaves: their boxes overlap"
     gap = w.TOGETHER_GAP * tall                             # (the figures are taller than wide)
     assert not (ot_masks.grow(reds, int(gap) - 4) & greens).any(), "white between their outlines everywhere"
-    assert (ot_masks.grow(reds, int(gap) + 6) & greens).any(), "and no more of it than that"
     alone = np.asarray(Image.open(w.together([red], tmp_path / "one.png"))).astype(int)
     (x0, x1), (y0, y1) = box(np.abs(alone - (255, 0, 0)).sum(2) < 60)
     assert y1 + 1 - y0 > 0.93 * 1024 and abs((x0 + x1) / 2 - 512) < 4 and tuple(alone[2, 2]) == (255, 255, 255)
