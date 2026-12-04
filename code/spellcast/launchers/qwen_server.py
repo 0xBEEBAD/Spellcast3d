@@ -166,6 +166,7 @@ _CODE = str(Path(__file__).resolve().parents[2])
 if _CODE not in sys.path:
     sys.path.append(_CODE)
 from spellcast import config  # noqa: E402
+from spellcast.ram import free_mb as free_ram_mb, total_mb as total_ram_mb  # noqa: E402
 from spellcast.install import models as manifest  # noqa: E402
 from spellcast.install import sdcpp as engine_pin  # noqa: E402
 
@@ -1280,73 +1281,6 @@ def device_name(index: int) -> str:
     except OSError:
         pass
     return f"CUDA device {index}"
-
-
-class MemoryStatus(ctypes.Structure):
-    """Windows' MEMORYSTATUSEX."""
-    _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-
-
-def memory_status() -> MemoryStatus | None:
-    """GlobalMemoryStatusEx's answer, or None (the call failed). Elsewhere (a Linux test pod) the same two numbers from
-    /proc/meminfo, capped by the container's cgroup memory limit: linux_memory_status."""
-    if os.name != "nt":
-        return linux_memory_status()
-    status = MemoryStatus()
-    status.dwLength = ctypes.sizeof(MemoryStatus)
-    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-        return None
-    return status
-
-
-def linux_memory_status() -> MemoryStatus | None:
-    """MemTotal / MemAvailable of /proc/meminfo as ullTotalPhys / ullAvailPhys, each no more than the cgroup's limit
-    (v2 memory.max, v1 memory.limit_in_bytes) and its headroom (the limit less what the cgroup uses besides its file
-    cache, which the kernel gives back on demand - as Windows counts its standby list as available): what a container
-    on a big host may really use. None when /proc/meminfo cannot be read."""
-    try:
-        info = {k: int(v.split()[0]) * 1024 for k, v in
-                (line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines() if ":" in line)}
-    except (OSError, ValueError):
-        return None
-    total, avail = info.get("MemTotal", 0), info.get("MemAvailable", info.get("MemFree", 0))
-    for limit_file, usage_file in (("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
-                                   ("/sys/fs/cgroup/memory/memory.limit_in_bytes",
-                                    "/sys/fs/cgroup/memory/memory.usage_in_bytes")):
-        try:
-            limit = Path(limit_file).read_text().strip()
-        except OSError:
-            continue
-        if limit.isdigit() and int(limit) < total:
-            total = int(limit)
-            try:
-                used = int(Path(usage_file).read_text().strip())
-                stat = dict(line.split() for line in Path(Path(limit_file).parent, "memory.stat").read_text().splitlines()
-                            if len(line.split()) == 2)
-                used -= int(stat.get("file", stat.get("total_cache", 0)))       # v2 "file", v1 "total_cache"
-                avail = min(avail, max(0, total - used))
-            except (OSError, ValueError):
-                avail = min(avail, total)
-        break
-    status = MemoryStatus()
-    status.ullTotalPhys, status.ullAvailPhys = total, avail
-    return status
-
-
-def free_ram_mb() -> int | None:
-    status = memory_status()
-    return None if status is None else int(status.ullAvailPhys // 2 ** 20)
-
-
-def total_ram_mb() -> int | None:
-    """The PC's RAM as Windows counts it (ullTotalPhys): what is installed less what the hardware keeps for itself,
-    so a little under the 16 / 24 / 32 GB on the box. None when unknown."""
-    status = memory_status()
-    return None if status is None else int(status.ullTotalPhys // 2 ** 20)
 
 
 def set_pinning(asked: str, in_ram: bool = True, environ: MutableMapping[str, str] | None = None) -> str:

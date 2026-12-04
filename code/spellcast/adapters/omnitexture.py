@@ -102,7 +102,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ctypes
 import dataclasses
 import json
 import logging
@@ -120,6 +119,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .. import paths, procman, projects
+from ..ram import free_mb as free_ram_mb
 from .base import StageContext, StageError, ToolNeedsRestart
 
 log = logging.getLogger(__name__)
@@ -467,31 +467,6 @@ def _expire_spare(spare: Spare) -> None:
 def _quiet(future: asyncio.Future[Any]) -> None:
     if not future.cancelled():
         future.exception()                  # read: an error shows to the run that takes the spare
-
-
-def free_ram_mb() -> int | None:
-    """The RAM the system has free for a new process (Windows' available physical memory, Linux's MemAvailable),
-    or None when it cannot tell."""
-    try:
-        if os.name == "nt":
-            class Status(ctypes.Structure):
-                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
-                            ("available", ctypes.c_ulonglong), ("page_total", ctypes.c_ulonglong),
-                            ("page_available", ctypes.c_ulonglong), ("virtual_total", ctypes.c_ulonglong),
-                            ("virtual_available", ctypes.c_ulonglong), ("extended", ctypes.c_ulonglong)]
-
-            status = Status()
-            status.length = ctypes.sizeof(Status)
-            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return None
-            return int(status.available // 2 ** 20)
-        with open("/proc/meminfo", encoding="ascii") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) // 1024
-    except (OSError, ValueError, AttributeError):
-        return None
-    return None
 
 
 def _picture_width(start: bytes) -> int | None:
