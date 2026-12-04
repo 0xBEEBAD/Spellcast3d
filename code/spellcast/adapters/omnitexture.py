@@ -13,9 +13,9 @@ side and its "together": false has every view painted alone (both the settings' 
 
 For each picture - a view, or a sheet of several - Qwen-Image is given:
 
-- picture 1, the model's depth map from there (white near) on black, also the picture a view alone starts from
-  (strength STRENGTH over all of it) - raised to a power and shaded by the model's ambient occlusion where the
-  project's settings say so (depth_drawn);
+- picture 1, the model's depth map from there (white near) on black, its creases shaded by the model's ambient
+  occlusion (the worker's): by the depth alone Qwen-Image placed a chest's lines by eye. Also the picture a view
+  alone starts from (strength STRENGTH over all of it);
 - picture 2, the example: the prop's own picture of its front, one of those its 3D model was made from, and as
   picture 3 its pictures of its back, left and right, as far as it has them (examples_of: EXAMPLES_MOST in all; a
   job's "examples" - the settings' test - shows fewer) - together in one picture (EXAMPLES_SHARED): every picture
@@ -811,16 +811,6 @@ def shown(params: Mapping[str, Any] | None) -> str:
     return asked if asked in SHOWN else SHOWN[0]
 
 
-def depth_drawn(params: Mapping[str, Any] | None) -> dict[str, Any]:
-    """How the worker is to draw the depth map, as its "view" and "sheet" take it: the "power" it is raised to and
-    its shading by ambient "occlusion" - the project's (a job's "depth_power" and "depth_occlusion", from the
-    prop's settings). Nothing for the depth map as it is."""
-    power = (params or {}).get("depth_power")
-    raised = isinstance(power, (int, float)) and not isinstance(power, bool) and power != 1
-    return {**({"power": float(power)} if raised else {}),
-            **({"occlusion": True} if (params or {}).get("depth_occlusion") is True else {})}
-
-
 def own_pictures(params: Mapping[str, Any] | None) -> tuple[bool, int | None]:
     """Whether a job sends the prop's other pictures after picture 2, and the longest side they are blurred to: its
     "pictures" (the settings' Omni-Texture test) - "full" (as they are) or one of PICTURE_SIZES; else none are sent
@@ -888,7 +878,6 @@ class _Asked:
     seed: int
     prompt: str | None                  # the job's own words (the settings' test), else the stage's
     show: str                           # what picture 1 shows (SHOWN)
-    depth: dict[str, Any]               # ... and how its depth map is drawn (depth_drawn)
     strength: float | None              # the job's own (the settings' test), else the stage's (_request)
     example: tuple[str, Path] | None    # picture 2: the prop's own picture and its side (None: the textured model)
     more: list[tuple[str, Path]]        # ... and after it the prop's pictures of its other sides (examples_of)
@@ -913,16 +902,15 @@ class _Painted:
 
 
 def _pictures_for(line: _Line, j: int, sheet: Mapping[str, Any],
-                  asked: _Asked) -> tuple[asyncio.Future[dict[str, Any]], asyncio.Future[dict[str, Any]]]:
+                  show: str) -> tuple[asyncio.Future[dict[str, Any]], asyncio.Future[dict[str, Any]]]:
     """The worker asked for the job's j-th picture, a view alone or a sheet of several: for what Qwen-Image is
     given (as a sheet's answer: "render", "model", "size", "views"), then for its mask ("mask", and per view its
     "paint"), which waits for the worker's plan."""
-    shown_so = {"show": asked.show, **asked.depth, "mask": False}
     if len(sheet["views"]) > 1:
-        given = line.ask({"cmd": "sheet", "index": j, **shown_so})
+        given = line.ask({"cmd": "sheet", "index": j, "show": show, "mask": False})
     else:
         k = int(sheet["views"][0])
-        given = line.then(line.ask({"cmd": "view", "index": k, **shown_so}),
+        given = line.then(line.ask({"cmd": "view", "index": k, "show": show, "mask": False}),
                           lambda made: {**made, "size": SIZE, "views": [{**made, "index": k}]})
     return given, line.ask({"cmd": "mask", "index": j})
 
@@ -1009,8 +997,7 @@ async def _draw(ctx: StageContext, line: _Line, work: Path, j: int, total: int, 
                         asked.preview, asked.strength, asked.prompt, asked.show, example[1], asked.own_texture)
         # (the page's captions follow "shown", "example" - the side picture 2 shows -, "examples" - the sides the
         # pictures after it show - and "pictures_size")
-        record = {**_record(body, inputs, ctx.prop_dir), "shown": asked.show, "depth": asked.depth,
-                  "example": example[0],
+        record = {**_record(body, inputs, ctx.prop_dir), "shown": asked.show, "example": example[0],
                   "examples": [side for side, _path in asked.more],
                   "pictures_size": asked.blur, "painted_where": "2-mask.png"}
     if not alone:                           # where each view lies in the sheet
@@ -1067,7 +1054,6 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         others = [path for path in references(ctx, prop) if path not in [shown_ for _side, shown_ in examples]]
         asked = _Asked(model=model_of(prop), seed=int((params or {}).get("seed") or 0) or 1234,
                        prompt=str((params or {}).get("prompt") or "").strip() or None, show=shown(params),
-                       depth=depth_drawn(params),
                        strength=float((params or {}).get("strength") or 0) or None,
                        example=examples[0] if examples else None, more=examples[1:],
                        refs=others if send else [], blur=blur, preview=ctx.preview is not None,
@@ -1126,7 +1112,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         # The worker beside Qwen-Image (the module doc): while a picture is drawn it makes that picture's mask
         # (which waits for its plan) and the next picture's inputs and mask, then puts the picture before onto
         # the model.
-        ahead = _pictures_for(line, 0, sheets[0], asked) if sheets else None
+        ahead = _pictures_for(line, 0, sheets[0], asked.show) if sheets else None
         masks: list[tuple[asyncio.Future[dict[str, Any]], Path]] = []       # each kept picture's, and where
         # A picture that cannot go onto the model stops the one drawn behind it, as a cancel would.
         drawing = dataclasses.replace(ctx, cancelled=lambda: ctx.cancelled() or line.failed is not None)
@@ -1136,7 +1122,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
             last = j == total - 1
             given, mask = ahead
             made = await given
-            ahead = None if last else _pictures_for(line, j + 1, sheets[j + 1], asked)
+            ahead = None if last else _pictures_for(line, j + 1, sheets[j + 1], asked.show)
             if last:                    # the next prop's 3D model is read while this is painted
                 reading = _start_spare(ctx, count, together, after=mask)
                 if j:                   # (this prop's plan was made a whole drawing ago)

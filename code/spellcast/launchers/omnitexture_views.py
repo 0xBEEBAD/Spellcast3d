@@ -41,8 +41,8 @@ VIEWS = (
 )
 AROUND = 6                   # the first of VIEWS are the cameras around the model
 DEPTH_FAR = 0.1              # the farthest surface's grey in the depth map (the nearest is white, the background black)
-# The depth map shaded by ambient occlusion (a job's "occlusion"): in the depth map alone a crease is a grey level or
-# three, and Qwen-Image places its lines by eye; shaded, it is a dark line.
+# A view's depth map is shaded by the model's ambient occlusion: in the depth alone a crease is a grey level or three
+# and Qwen-Image places its lines by eye; shaded, it is a dark line, and the painting follows the shape far closer.
 OCCLUSION_REACH = 0.04       # of the model's diagonal: how far around a surface what closes it in is looked for
 OCCLUSION_DEPTH = 2.0        # the open share of a surface's surroundings is raised to this: a deeper shade
 # A repaint's "No Facets" (smooth_depth): the depth map blurred so far that the model's facets and the creases
@@ -272,13 +272,12 @@ def normal_map(normal: np.ndarray, cam: Camera) -> np.ndarray:
     return np.round(127.5 + 127.5 * np.clip(seen, -1.0, 1.0)).astype(np.uint8)
 
 
-def depth_grey(depth: np.ndarray, power: float = 1.0, open_: np.ndarray | None = None) -> np.ndarray:
+def depth_grey(depth: np.ndarray, open_: np.ndarray | None = None) -> np.ndarray:
     """The depth map's grey of each depth a camera sees: white the nearest, DEPTH_FAR the farthest (the background
-    stays black, so the model never sinks into it), whatever lies between in a straight line - or bent by
-    `power`: above 1 the near surfaces lie further apart in grey and the far ones closer together. `open_`: per
-    depth how open its surface lies (openness()), which darkens it towards DEPTH_FAR."""
+    stays black, so the model never sinks into it), whatever lies between in a straight line. `open_`: per depth
+    how open its surface lies (openness()), which darkens it towards DEPTH_FAR."""
     near, far = (float(depth.min()), float(depth.max())) if depth.size else (0.0, 0.0)
-    nearness = (1.0 - (depth - near) / max(far - near, 1e-9)) ** power
+    nearness = 1.0 - (depth - near) / max(far - near, 1e-9)
     if open_ is not None:
         nearness = nearness * open_
     return np.round(255.0 * DEPTH_FAR + (255.0 - 255.0 * DEPTH_FAR) * nearness).astype(np.uint8)
@@ -355,13 +354,12 @@ def cast(scene: Any, faces: np.ndarray, origins: np.ndarray, directions: np.ndar
 @dataclass
 class Sight:
     """What a camera sees of the model, whatever is painted: per pixel whether it meets the model, per such pixel
-    (`ids`, in order) its texel, whether its surface faces the camera at FACING or more, its depth map grey, its
-    lit clay colour and its normal map colour, and the depth each pixel sees (inf: no model)."""
+    (`ids`, in order) its texel, whether its surface faces the camera at FACING or more, its lit clay colour and
+    its normal map colour, and the depth each pixel sees (inf: no model)."""
     hit: np.ndarray
     ids: np.ndarray
     texel: np.ndarray
     facing: np.ndarray
-    grey: np.ndarray
     clay: np.ndarray
     normal: np.ndarray
     depth: np.ndarray
@@ -380,5 +378,5 @@ def see(cam: Camera, scene: Any, mesh: Any, smooth: np.ndarray, res: int) -> Sig
     buffer[met.hit] = depth
     facing = faced(cam, met.unit(smooth) @ -cam.forward, depth)
     own = met.unit(mesh.normals)
-    return Sight(met.hit, np.flatnonzero(met.hit), row * res + col, facing, depth_grey(depth), lit_clay(own, cam),
+    return Sight(met.hit, np.flatnonzero(met.hit), row * res + col, facing, lit_clay(own, cam),
                  normal_map(own, cam), buffer.reshape(cam.height, cam.width))

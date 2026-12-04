@@ -93,7 +93,7 @@ def test_projects_saved_before_omnitexture_open_on_the_stage_they_had(tmp_path: 
                       "Retopo": "retopo", "Placing": "pivots", "Saving": "export"}
     # A block that is not right is repaired: chosen is True or False, views a list of paths.
     block = store.get_prop("Row2", "p_025d38")["omnitexture"]
-    assert block == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25, "depth_power": 1.0, "depth_occlusion": False}, "views": [], "projected": [],
+    assert block == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25}, "views": [], "projected": [],
                      "layers": [], "sheets": [],
                      "steps": [], "repaints": [], "bases": [], "glb": None, "source_mesh": None,
                      "stale": False, "stats": None, "painted": False}
@@ -105,13 +105,13 @@ def test_the_choice_is_a_setting_a_new_prop_never_inherits(tmp_path: Path) -> No
     store = ProjectStore(tmp_path / "projects")
     store.create_project("P")
     prop = store.add_prop("P", "Barrel")
-    assert prop["omnitexture"] == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25, "depth_power": 1.0, "depth_occlusion": False},
+    assert prop["omnitexture"] == {"settings": {"chosen": False, "detail": "detailed", "detail_boldness": 0.25},
                                     "glb": None, "source_mesh": None, "views": [],
                                     "projected": [], "layers": [], "sheets": [], "steps": [], "repaints": [],
                                     "bases": [], "stale": False, "stats": None, "painted": False}
     pid = prop["id"]
     assert store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": True}}})["omnitexture"]["settings"] == {
-        "chosen": True, "detail": "detailed", "detail_boldness": 0.25, "depth_power": 1.0, "depth_occlusion": False}
+        "chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     with pytest.raises(ProjectError, match="either chosen for Omni-Texture or not"):
         store.patch_prop("P", pid, {"omnitexture": {"settings": {"chosen": "yes"}}})
     with pytest.raises(ProjectError):
@@ -378,12 +378,12 @@ def test_a_omnitexture_job_runs_on_qwen_for_the_chosen_props(api: Any, paint: Fa
     assert [(c["prop"], c["stage"]) for c in paint.calls] == [(crate, "omnitexture"), (barrel, "omnitexture")]
     port = client.get("/api/status").json()["tools"][paths.QWEN]["port"]
     assert all(c["base_url"] == f"http://127.0.0.1:{port}" for c in paint.calls), "Qwen-Image's own server"
-    assert paint.calls[0]["params"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25, "depth_power": 1.0, "depth_occlusion": False}
+    assert paint.calls[0]["params"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     prop = next(p for p in client.get("/api/projects/Demo").json()["props"] if p["id"] == barrel)
     assert prop["omnitexture"]["glb"] == "omnitexture/ot_002/omnitexture.glb"
     assert prop["omnitexture"]["views"] == ["omnitexture/ot_002/view_1.png"]
     assert (prop["omnitexture"]["stale"], prop["omnitexture"]["source_mesh"]) == (False, "mesh/mesh.glb")
-    assert prop["omnitexture"]["settings"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25, "depth_power": 1.0, "depth_occlusion": False}
+    assert prop["omnitexture"]["settings"] == {"chosen": True, "detail": "detailed", "detail_boldness": 0.25}
     assert omnitexture_used(prop)
     assert client.get("/api/status").json()["stage_tools"]["omnitexture"] == [paths.QWEN]
 
@@ -1312,25 +1312,6 @@ def test_the_settings_test_may_send_the_props_own_pictures_as_they_are_or_blurre
     assert [omnitexture.own_pictures(p) for p in asks] == [
         (False, None), (False, None), (False, None), (False, None), (True, None), (True, 256), (False, None),
         (False, None), (True, 128), (True, 512)]
-
-
-def test_the_depth_map_is_drawn_as_the_projects_settings_say(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The project's depth power and ambient occlusion (in the prop's settings, so in the job's params) reach the
-    worker with every picture it draws for Qwen-Image, a view alone or a sheet, and the picture's record says how
-    its depth map was drawn. As it is, the worker is told nothing."""
-    assert omnitexture.depth_drawn(None) == omnitexture.depth_drawn({"depth_power": 1.0, "depth_occlusion": False}) == {}
-    _patch, worker, _ = _paint(tmp_path / "plain", monkeypatch, FakeAlbedo())
-    drawn = [call for call in worker.calls if call["cmd"] == "view"]
-    assert len(drawn) == 2 and not any({"power", "occlusion"} & set(call) for call in drawn)
-    patch, worker, _ = _paint(tmp_path / "views", monkeypatch, FakeAlbedo(),
-                              params={"depth_power": 2.5, "depth_occlusion": True})
-    assert [(call["power"], call["occlusion"]) for call in worker.calls if call["cmd"] == "view"] == [(2.5, True)] * 2
-    kept = tmp_path / "views" / "prop" / Path(patch["views"][0]).parent / "request.json"
-    assert json.loads(kept.read_text(encoding="utf-8"))["depth"] == {"power": 2.5, "occlusion": True}
-    _patch, worker, _ = _paint(tmp_path / "sheet", monkeypatch, FakeAlbedo(), params={"depth_power": 3},
-                               worker=FakeSheetWorker([[0, 1]]), card_side=2048)
-    (sheet,) = [call for call in worker.calls if call["cmd"] == "sheet"]
-    assert sheet["power"] == 3.0 and "occlusion" not in sheet
 
 
 def test_the_words_name_the_view_and_speak_of_a_mask_only_while_qwen_image_sees_one() -> None:

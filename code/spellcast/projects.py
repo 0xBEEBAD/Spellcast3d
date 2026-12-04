@@ -765,19 +765,17 @@ def _step_before(steps: list[str], step: str) -> str | None:
 # its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
 OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
 OMNITEXTURE_DETAIL = "detailed"         # ... until the artist picks another (rules.js OMNI_DETAIL_UNSET)
-# The detail, its boldness and how the depth map is drawn are the project's, one for all its props (the page's
-# "Global Render Settings"): kept in the project's "omnitexture" and in every prop's settings, which the jobs read.
-# Set on one prop, they are set on all (patch_prop).
-OMNITEXTURE_SHARED = ("detail", "detail_boldness", "depth_power", "depth_occlusion")
+# The detail and its boldness are the project's, one for all its props (the page's "Global Render Settings"): kept
+# in the project's "omnitexture" and in every prop's settings, which the jobs read. Set on one prop, they are set
+# on all (patch_prop).
+OMNITEXTURE_SHARED = ("detail", "detail_boldness")
 # omnitexture.settings.detail_boldness: how freely the "detailed" kind redraws the views (launchers/detail_worker.py
 # lessened), up to OMNITEXTURE_BOLDEST - bolder redraws faces - and OMNITEXTURE_BOLDNESS unless set. rules.js
 # OMNI_BOLDNESS says the same.
 OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST = 0.25, 0.5
-# omnitexture.settings.depth_power: what the depth map Qwen-Image is shown is raised to, from OMNITEXTURE_DEPTH_POWER
-# (as it is) to OMNITEXTURE_DEPTH_POWER_MOST - the model's near surfaces further apart in grey; depth_occlusion:
-# whether its creases are shaded into it (launchers/omnitexture_views.py depth_grey, openness). rules.js
-# OMNI_DEPTH_POWER says the same.
-OMNITEXTURE_DEPTH_POWER, OMNITEXTURE_DEPTH_POWER_MOST = 1.0, 4.0
+# Settings a page once offered and a project's file may still hold: what Qwen-Image was shown in the depth map's
+# place, and how the depth map was drawn. Dropped when the file is read - a job takes its params from these.
+OMNITEXTURE_RETIRED = ("show", "depth_power", "depth_occlusion")
 
 
 def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
@@ -795,18 +793,7 @@ def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
         if isinstance(bold, bool) or not isinstance(bold, (int, float)) or not 0 <= bold <= 1:
             raise ProjectError("That is not a boldness Omni-Texture knows. Reload the page and set it again.")
         out["detail_boldness"] = round(min(float(bold), OMNITEXTURE_BOLDEST), 2)
-    if "depth_power" in out:
-        if not _depth_power(out["depth_power"]):
-            raise ProjectError("That is not a depth power Omni-Texture knows. Reload the page and set it again.")
-        out["depth_power"] = round(float(out["depth_power"]), 2)
-    if "depth_occlusion" in out and not isinstance(out["depth_occlusion"], bool):
-        raise ProjectError("The depth map is either shaded or not. Reload the page and set it again.")
     return out
-
-
-def _depth_power(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) \
-        and OMNITEXTURE_DEPTH_POWER <= value <= OMNITEXTURE_DEPTH_POWER_MOST
 
 
 def omnitexture_given(prop: Mapping[str, Any]) -> dict[str, str]:
@@ -828,9 +815,8 @@ def front_given(prop: Mapping[str, Any]) -> str | None:
 
 
 def _omnitexture_shared(data: dict[str, Any]) -> dict[str, Any]:
-    """The project's detail, boldness and depth map (OMNITEXTURE_SHARED): as its file has them; for a file from
-    before they were the project's, what its props that name one agree on; else OMNITEXTURE_DETAIL at
-    OMNITEXTURE_BOLDNESS, by the depth map as it is."""
+    """The project's detail and boldness (OMNITEXTURE_SHARED): as its file has them; for a file from before they
+    were the project's, what its props that name one agree on; else OMNITEXTURE_DETAIL at OMNITEXTURE_BOLDNESS."""
     kept = data.get("omnitexture") if isinstance(data.get("omnitexture"), dict) else {}
     named = [(prop.get("omnitexture") or {}).get("settings") or {} for prop in data["props"]]
 
@@ -845,9 +831,7 @@ def _omnitexture_shared(data: dict[str, Any]) -> dict[str, Any]:
 
     return {"detail": one("detail", lambda value: isinstance(value, str) and value in OMNITEXTURE_DETAILS,
                           OMNITEXTURE_DETAIL),
-            "detail_boldness": one("detail_boldness", boldness, OMNITEXTURE_BOLDNESS),
-            "depth_power": one("depth_power", _depth_power, OMNITEXTURE_DEPTH_POWER),
-            "depth_occlusion": one("depth_occlusion", lambda value: isinstance(value, bool), False)}
+            "detail_boldness": one("detail_boldness", boldness, OMNITEXTURE_BOLDNESS)}
 
 
 def omnitexture_fresh(prop: dict[str, Any]) -> bool:
@@ -1620,8 +1604,8 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
     data["omnitexture"] = _omnitexture_shared(data)
     for prop in data["props"]:
         prop["omnitexture"]["settings"].update(data["omnitexture"])
-        # (a job reads these, and a page once let the artist have Qwen-Image shown the model's normal map)
-        prop["omnitexture"]["settings"].pop("show", None)
+        for once_set in OMNITEXTURE_RETIRED:
+            prop["omnitexture"]["settings"].pop(once_set, None)
     return data
 
 
