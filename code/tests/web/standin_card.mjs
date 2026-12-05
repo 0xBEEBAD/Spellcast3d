@@ -15,10 +15,10 @@ export const THREE = await import(THREE_URL);
  * (a fill), tiles written (undo, a kept painting put on), reads. Like three.js on a real card it draws nothing while
  * the context is lost; once it is back every render target is empty, and a read that spanned the loss hands back
  * zeros without a word. An async read takes the pixels as they are when it is asked for (three.js reads them into a
- * buffer on the card at once) and hands them over later (`slowRead`: a promise it waits for). Of the passes it counts
+// buffer on the card at once) and hands them over later (`slowRead`: a promise it waits for). Of the passes it counts
  * them all, and draws two as the card would: a stroke's (it paints the texels of `brush` in its layer - the marker
- * its colour, the clone stamp what is 4 texels to the left, the overlay full coverage) and the composite of the base
- * with the overlay.
+ * its colour, the clone stamp what is 4 texels to the left, both into the stroke's channels alone; the overlay full
+ * coverage) and the composite of the base with the overlay.
  */
 export class StandInRenderer {
   constructor() {
@@ -65,13 +65,16 @@ export class StandInRenderer {
     const before = this.memory.get(u.before.value);
     const size = this.target.width;
     const rgb = [u.colour.value.r, u.colour.value.g, u.colour.value.b].map((c) => Math.round(c * 255));
+    const channels = u.channels.value.toArray();
     const { x, y, w, h } = this.brush;
     for (let row = y; row < y + h; row++) {
       for (let col = x; col < x + w; col++) {
         const i = (row * size + col) * 4;
         if ('OVERLAY' in defines) into.fill(255, i, i + 4);
-        else if ('CLONE' in defines) into.set(before.subarray(i - 16, i - 13), i);
-        else into.set(rgb, i);
+        else {
+          const paint = 'CLONE' in defines ? before.subarray(i - 16, i - 13) : rgb;
+          for (let k = 0; k < 3; k++) if (channels[k]) into[i + k] = paint[k];
+        }
       }
     }
   }
@@ -130,26 +133,31 @@ export class StandInRenderer {
 
 /**
  * A model as the viewer shows one (its pivot, with viewer3d.js's ModelViews as far as paint3d.js uses them): a square
- * of `size` texels with a base colour picture (opaque, every texel its own colour) -> {pivot, own (its material),
- * picture (the picture's RGBA bytes)}.
+ * of `size` texels with a base colour picture and a roughness and metallic one (glTF's: one texture in both slots,
+ * and the occlusion's), opaque, every texel its own colour -> {pivot, own (its material), picture and orm (the
+ * pictures' RGBA bytes)}.
  */
 export function standInModel(size) {
-  const picture = { width: size, height: size, pixels: Uint8Array.from({ length: size * size * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i * 7) % 256)) };
+  const pixels = (seed) => Uint8Array.from({ length: size * size * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i * seed) % 256));
+  const picture = { width: size, height: size, pixels: pixels(7) };
+  const ormPicture = { width: size, height: size, pixels: pixels(5) };
   const map = new THREE.Texture(picture);
-  map.flipY = false;
-  const own = new THREE.MeshStandardMaterial({ map });
+  const orm = new THREE.Texture(ormPicture);
+  map.flipY = orm.flipY = false;
+  const own = new THREE.MeshStandardMaterial({ map, roughnessMap: orm, metalnessMap: orm, aoMap: orm });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), own);
   const pivot = new THREE.Group().add(mesh);
   pivot.userData.views = {
     meshes: [{ mesh, own }],
     replaceMap(from, to, patch) {
-      if (own.map !== from) return;
-      own.map = to;
+      const slots = ['map', 'roughnessMap', 'metalnessMap', 'aoMap'].filter((slot) => own[slot] === from);
+      if (!slots.length) return;
+      for (const slot of slots) own[slot] = to;
       patch?.(own);
     },
     apply() {},
   };
-  return { pivot, own, picture: picture.pixels };
+  return { pivot, own, picture: picture.pixels, orm: ormPicture.pixels };
 }
 
 /**
@@ -168,13 +176,13 @@ export function standInCamera() {
   return camera;
 }
 
-/** A viewer showing a standInModel of `size` texels -> {viewer, renderer, picture, own}. */
+/** A viewer showing a standInModel of `size` texels -> {viewer, renderer, picture, orm, own}. */
 export function standInViewer(size) {
   const renderer = new StandInRenderer();
-  const { pivot, own, picture } = standInModel(size);
+  const { pivot, own, picture, orm } = standInModel(size);
   const viewer = { renderer, camera: standInCamera(), controls: { update() {} }, current: pivot, view: 'all', redraw() {},
     holdStill() { this.camera.updateMatrixWorld?.(); } };
-  return { viewer, renderer, picture, own };
+  return { viewer, renderer, picture, orm, own };
 }
 
 /** The left button pressed with a mouse (a pointer event as far as the painter reads one). */

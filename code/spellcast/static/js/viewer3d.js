@@ -95,6 +95,7 @@ const MAP_VIEWS = {
   height: { texture: null, swizzle: 'vec3( texel.r )', constant: () => grey(0) },
 };
 const MAP_MODES = Object.keys(MAP_VIEWS);
+const MAP_SLOTS = [...new Set(MAP_MODES.map((mode) => MAP_VIEWS[mode].texture).filter(Boolean))];
 
 const grey = (v) => new THREE.Color(v, v, v);
 
@@ -362,16 +363,18 @@ class ModelViews {
   }
 
   /**
-   * The base colour texture `from` becomes `to` on every material of the model that has it (paint3d.js: the painted
-   * copy), patch(material) adapting each; the views made from the old texture are made again when next shown.
+   * The texture `from` becomes `to` in every slot of the model's materials that shows it (paint3d.js: the painted
+   * copy of the base colour, or of the roughness and metallic map), patch(material) adapting each material; the views
+   * made from the old texture are made again when next shown.
    */
   replaceMap(from, to, patch) {
     for (const { own } of this.meshes) {
       for (const m of [own].flat()) {
-        if (m.map !== from) continue;
-        m.map = to;
+        const slots = MAP_SLOTS.filter((slot) => m[slot] === from);
+        if (!slots.length) continue;
+        for (const slot of slots) m[slot] = to;
         patch?.(m);
-        for (const mode of ['basecolor', 'opacity']) {
+        for (const mode of MAP_MODES.filter((one) => slots.includes(MAP_VIEWS[one].texture))) {
           const made = this.made.get(mode)?.get(m);
           if (!made) continue;
           made.dispose();
@@ -469,7 +472,7 @@ class Viewer {
     this.token = 0;
     this.loading = null;   // LoadingManager of the download in progress (aborted when superseded)
     this.dirty = true;
-    this.paintHook = null; // paint3d.js while a brush is up: it takes the presses it paints with
+    this.paintHook = null; // paint3d.js while a brush is up: it takes the presses it paints with, hears of each view
     this.orbiting = false; // a model's "all" view is on screen: OrbitLights light it (orbitLight)
     this.lit = false;      // a model's "all" view is on screen (orbitLight's `on`), lit by OrbitLights or GROUND_LIGHTS
     this.grounded = false; // ... the latter (setGroundLights)
@@ -967,6 +970,7 @@ class Viewer {
     this.layerUrl = null;
     this.orbitLight(mode === 'all');
     this.dirty = true;
+    this.paintHook?.viewChanged?.();
     return true;
   }
 

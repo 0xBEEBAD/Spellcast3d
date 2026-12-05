@@ -21,7 +21,7 @@ from typing import IO, Any, AsyncIterator, Callable, Iterator
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import httpx
-from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -1091,28 +1091,29 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
 
     @app.put("/api/projects/{project}/props/{prop_id}/projection/paint")
     async def put_paint(project: str, prop_id: str, request: Request, width: int, height: int,
-                        glb: str) -> dict[str, Any]:
-        """Body: the bake's base colour map as the artist painted it, raw RGBA8 (width x height x 4 bytes, row 0 =
-        the first row of maps/basecolor.png); its alpha is the map's own (painting never changes it). ?glb=: the bake
-        it was painted on (the prop's projection.glb). The colour goes into the bake's basecolor.png, GLB and FBX
-        (exports.run_repaint_worker; the first painting of a bake keeps the bake's own map beside it,
-        projects.UNPAINTED_BASECOLOR) -> the prop, with projection.painted a new stamp and no projection thumbnail.
-        404 not baked, 409 baked again meanwhile or a bake of the prop waiting or running, 413 too big, 422 not the
-        map's size, or an alpha that is not the map's (not painted on this bake's colours: the page lost them)."""
-        await asyncio.to_thread(hub.store.paint_target, project, prop_id, glb, width, height)
+                        glb: str, kind: str = Query("basecolor", alias="map")) -> dict[str, Any]:
+        """Body: the bake's map ?map= (projects.PAINTED_MAPS: "basecolor", or "orm" - roughness in G, metallic in
+        B) as the artist painted it, raw RGBA8 (width x height x 4 bytes, row 0 = the first row of maps/<map>.png);
+        its alpha is the map's own (painting never changes it). ?glb=: the bake it was painted on (the prop's
+        projection.glb). It goes into the bake's map files, GLB and FBX (exports.run_repaint_worker; the first
+        painting of a map keeps the bake's own beside it, maps/<map>.unpainted.png) -> the prop, with
+        projection.painted a new stamp and no projection thumbnail. 404 not baked, 409 baked again meanwhile or a
+        bake of the prop waiting or running, 413 too big, 422 no map to paint, not the map's size, or an alpha that
+        is not the map's (not painted on this bake's maps: the page lost them)."""
+        await asyncio.to_thread(hub.store.paint_target, project, prop_id, glb, width, height, kind)
         hub.check_paint(project, prop_id)           # both before the body is read
         data = await _read_painting(request, width, height)
         async with hub.export_lock:                 # an export never copies half-written bake files
             with hub.importing_into(project):       # nor is the project renamed meanwhile
-                folder = await asyncio.to_thread(hub.store.paint_target, project, prop_id, glb, width, height)
+                folder = await asyncio.to_thread(hub.store.paint_target, project, prop_id, glb, width, height, kind)
                 hub.check_paint(project, prop_id)
-                unpainted = await asyncio.to_thread(hub.store.unpainted_copy, project, prop_id)
+                unpainted = await asyncio.to_thread(hub.store.unpainted_copy, project, prop_id, kind)
                 prop_dir = hub.store.prop_dir(project, prop_id)
                 raw = prop_dir / f"{PAINT_TEMP}{secrets.token_hex(6)}.rgba"
                 try:
                     await asyncio.to_thread(_write_paint, prop_dir, raw, data)
                     del data
-                    await asyncio.to_thread(hub.repaint, folder, raw, width, height, unpainted)
+                    await asyncio.to_thread(hub.repaint, folder, raw, width, height, unpainted, kind)
                 finally:
                     await asyncio.to_thread(raw.unlink, missing_ok=True)
                 return await asyncio.to_thread(hub.store.set_painted, project, prop_id, glb)

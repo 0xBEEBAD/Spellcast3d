@@ -361,6 +361,40 @@ def test_the_first_painting_keeps_the_bakes_own_map_once(tmp_path: Path) -> None
     assert not [p for p in bake_dir.rglob("*.tmp")]
 
 
+def test_the_worker_paints_roughness_and_metallic_and_keeps_the_occlusion(tmp_path: Path) -> None:
+    bake_dir = _bake_box(tmp_path, alpha=False)
+    before = _files(bake_dir)
+    _, orm = _read_map(bake_dir / "maps" / "orm.png")
+    painted = np.random.default_rng(7).integers(0, 256, (512, 512, 4), np.uint8)
+    painted[..., 3] = 255                                    # the page holds the RGB map opaque
+    unpainted = bake_dir / "maps" / "orm.unpainted.png"
+    code, lines = _repaint(bake_dir, painted, map="orm", unpainted=str(unpainted))
+    assert code == 0, lines
+    changed = ["maps/orm.unpainted.png", "maps/orm.png", "maps/roughness.png", "maps/metallic.png", "projection.glb",
+               "projection.fbx"]
+    assert lines[-1]["result"] == {"files": changed}
+    after = _files(bake_dir)
+    assert {name for name in after if after[name] != before.get(name)} == set(changed)
+    assert after["maps/orm.unpainted.png"] == before["maps/orm.png"]
+    mode, pixels = _read_map(bake_dir / "maps" / "orm.png")
+    assert mode == "RGB" and np.array_equal(pixels[..., 0], orm[..., 0])           # the occlusion stays the bake's
+    assert np.array_equal(pixels[..., 1:], painted[..., 1:3])
+    assert _read_map(bake_dir / "maps" / "roughness.png")[0] == "L"
+    assert np.array_equal(_read_map(bake_dir / "maps" / "roughness.png")[1], painted[..., 1])
+    assert np.array_equal(_read_map(bake_dir / "maps" / "metallic.png")[1], painted[..., 2])
+    document, binary = parse(bake_dir / "projection.glb")
+    pbr = document["materials"][0]["pbrMetallicRoughness"]
+    assert image_bytes(document, binary, pbr["metallicRoughnessTexture"]["index"]) == after["maps/orm.png"]
+    assert image_bytes(document, binary, pbr["baseColorTexture"]["index"]) == before["maps/basecolor.png"]
+    embedded = _contents(bake_dir / "projection.fbx")
+    assert embedded["roughness"] == after["maps/roughness.png"] and embedded["metallic"] == after["maps/metallic.png"]
+    assert embedded["basecolor"] == before["maps/basecolor.png"]
+    validate(bake_dir / "projection.glb")
+    # A lost texture (transparent black) is refused here too, and nothing is written.
+    code, lines = _repaint(bake_dir, np.zeros((512, 512, 4)), map="orm")
+    assert code == 1 and "not painted on this bake's maps" in lines[-1]["error"] and _files(bake_dir) == after
+
+
 def test_the_worker_refuses_a_painting_that_does_not_fit(tmp_path: Path) -> None:
     bake_dir = _bake_box(tmp_path, alpha=False)
     before = _files(bake_dir)

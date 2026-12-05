@@ -64,9 +64,9 @@ NO_EXPLORER_ENV = "SPELLCAST_NO_EXPLORER"
 # convert(src GLB, {format: cache folder}, file name without extension, the prop's placement or None) ->
 # export_worker.py's result.
 Converter = Callable[[Path, dict[str, Path], str, "dict[str, Any] | None"], dict[str, Any]]
-# repaint(bake folder, raw RGBA file, width, height, where to keep the bake's own base colour map first or None)
-# -> export_worker.py's result: {"files": [...]}.
-Repainter = Callable[[Path, Path, int, int, Path | None], dict[str, Any]]
+# repaint(bake folder, raw RGBA file, width, height, where to keep the bake's own map first or None, the map:
+# "basecolor" or "orm") -> export_worker.py's result: {"files": [...]}.
+Repainter = Callable[[Path, Path, int, int, Path | None, str], dict[str, Any]]
 
 
 # ---- names ----------------------------------------------------------------------------------------
@@ -169,12 +169,13 @@ def run_export_worker(src: Path, outputs: dict[str, Path], name: str,
 
 
 def run_repaint_worker(bake_dir: Path, rgba: Path, width: int, height: int,
-                       unpainted: Path | None = None) -> dict[str, Any]:
-    """Save the painting in the raw RGBA file `rgba` (width x height) into the bake in `bake_dir` with
-    launchers/export_worker.py -> its result. With `unpainted`, the bake's own base colour map is kept there first
-    (unless a file is there already). Blocking (run it in a thread). Raises ProjectError."""
+                       unpainted: Path | None = None, kind: str = "basecolor") -> dict[str, Any]:
+    """Save the painting in the raw RGBA file `rgba` (width x height) of the bake's map `kind` ("basecolor", or
+    "orm": roughness and metallic) into the bake in `bake_dir` with launchers/export_worker.py -> its result. With
+    `unpainted`, the bake's own map is kept there first (unless a file is there already). Blocking (run it in a
+    thread). Raises ProjectError."""
     request: dict[str, Any] = {"cmd": "repaint", "dir": str(bake_dir), "rgba": str(rgba), "width": width,
-                               "height": height}
+                               "height": height, "map": kind}
     if unpainted is not None:
         request["unpainted"] = str(unpainted)
     return _run_worker(request, rgba.with_name(f"{rgba.name}.json"), "Saving the painting",

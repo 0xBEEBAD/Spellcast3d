@@ -13,7 +13,7 @@ and instant_meshes_brush, never the hub. The request is one of
      prop (spellbake.convert.placement_of): every file holds the model moved and turned so, and "outputs"
      may then ask for "glb" too - the model's own GLB with the placement in it
     {"cmd": "repaint", "dir": <bake folder>, "rgba": <raw file>, "width": W, "height": H,
-     "unpainted": <file> (optional)}
+     "map": "basecolor" (default) | "orm", "unpainted": <file> (optional)}
 
 convert: each output folder is written as <folder>.tmp and renamed to <folder> once every file of it
 is written (an older <folder> is replaced), so a folder with that name is always complete.
@@ -28,6 +28,9 @@ is there already (the hub asks for it before the bake's first painting). The one
 maps/basecolor.png, projection.glb and projection.fbx (when that embeds its maps): every file is
 written beside itself first, then they are replaced one right after the other. The result is
 {"files": [the files changed, relative to the bake folder]}.
+With "map": "orm" the raw file holds maps/orm.png as painted, the same way: its roughness (G) and metallic
+(B) go into maps/orm.png - its occlusion (R) and alpha stay the bake's -, maps/roughness.png and
+maps/metallic.png (grey), the GLB's metallic-roughness image and the FBX's roughness and metallic maps.
 
 It prints JSON lines on stdout, as bake_worker.py does: {"progress": 0..1, "message": str} while it
 works, then {"result": {...}} (convert: spellbake.convert.convert's answer) and exit code 0, or
@@ -126,68 +129,97 @@ def run_convert(request: dict[str, Any], out: Output) -> dict[str, Any]:
     return result
 
 
+# The maps a painting is saved into (the request's "map"), as the messages name them.
+PAINTED_MAPS = {"basecolor": "base colour", "orm": "roughness and metallic"}
+
+
 def run_repaint(request: dict[str, Any], out: Output) -> dict[str, Any]:
     folder, raw = request.get("dir"), request.get("rgba")
     width, height = request.get("width"), request.get("height")
     unpainted = request.get("unpainted")
+    kind = request.get("map", "basecolor")
     if not isinstance(folder, str) or not folder or not isinstance(raw, str) or not raw:
         raise RequestError("the request needs the 'dir' and 'rgba' paths")
     if not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (width, height)):
         raise RequestError("'width' and 'height' must be positive whole numbers")
     if unpainted is not None and (not isinstance(unpainted, str) or not unpainted):
         raise RequestError("'unpainted' must be a path")
+    if kind not in PAINTED_MAPS:
+        raise RequestError(f"'map' must be one of {', '.join(PAINTED_MAPS)}")
+    words = PAINTED_MAPS[kind]
     bake_dir = Path(folder)
-    basecolor, model, fbx_file = bake_dir / "maps" / "basecolor.png", bake_dir / "projection.glb", \
+    source, model, fbx_file = bake_dir / "maps" / f"{kind}.png", bake_dir / "projection.glb", \
         bake_dir / "projection.fbx"
     out.progress(0.0, "Saving the painting…")
     try:
-        with Image.open(basecolor) as old:
+        with Image.open(source) as old:
             old.load()
             mode, size = old.mode, old.size
+            before = np.asarray(old)
             alpha = np.asarray(old.getchannel("A")) if mode == "RGBA" else None
             # The alpha the page holds: the map's own, an RGB map's colour key (a tRNS chunk), or opaque.
             keyed = mode == "RGB" and "transparency" in old.info
             shown = alpha if alpha is not None else np.asarray(old.convert("RGBA").getchannel("A")) if keyed else 255
     except FileNotFoundError:
-        raise BakeError("The bake's base colour map is missing, so the painting could not be saved. Bake the "
-                        "prop again.") from None
+        raise BakeError(f"The bake's {words} map is missing, so the painting could not be saved. Bake the "
+                        f"prop again.") from None
     except OSError as e:
-        raise BakeError(f"The bake's base colour map could not be read ({e}). Bake the prop again.") from e
+        raise BakeError(f"The bake's {words} map could not be read ({e}). Bake the prop again.") from e
     if size != (width, height):
-        raise BakeError(f"The painting is {width} x {height} pixels, but the bake's base colour map is "
+        raise BakeError(f"The painting is {width} x {height} pixels, but the bake's {words} map is "
                         f"{size[0]} x {size[1]}. Reload the page and paint again.")
     if mode not in ("RGB", "RGBA"):
-        raise BakeError("The bake's base colour map is not an RGB picture, so it cannot be painted. Bake the "
-                        "prop again.")
+        raise BakeError(f"The bake's {words} map is not an RGB picture, so it cannot be painted. Bake the "
+                        f"prop again.")
     pixels = np.fromfile(raw, np.uint8)
     if pixels.size != width * height * 4:
         raise BakeError("The painting arrived incomplete, so it was not saved. Save it again.")
     painting = pixels.reshape(height, width, 4)
     if not np.all(painting[..., 3] == shown):
-        raise BakeError("The painting was not saved: it was not painted on this bake's colours (the page lost its "
-                        "copy of them, as when the graphics card is reset), and saving it would have overwritten them. "
-                        "Reload the page (F5) and paint again.")
-    colour = painting[..., :3]
-    image = colour if alpha is None else np.concatenate([colour, alpha[..., None]], axis=-1)
-    buffer = io.BytesIO()
-    Image.fromarray(np.ascontiguousarray(image)).save(buffer, "PNG", compress_level=PNG_COMPRESS_LEVEL)
-    png = buffer.getvalue()
+        raise BakeError(f"The painting was not saved: it was not painted on this bake's "
+                        f"{'colours' if kind == 'basecolor' else 'maps'} (the page lost its copy of them, as when the "
+                        f"graphics card is reset), and saving it would have overwritten them. Reload the page (F5) and "
+                        f"paint again.")
+    if kind == "basecolor":
+        image = painting[..., :3] if alpha is None else np.concatenate([painting[..., :3], alpha[..., None]], axis=-1)
+    else:                       # roughness (G) and metallic (B) as painted; the occlusion (R) stays the bake's
+        image = before.copy()
+        image[..., 1:3] = painting[..., 1:3]
+    png = _png(image)
 
     out.progress(0.4, "Saving the painting…")
     files: dict[Path, bytes] = {}
     if unpainted and not Path(unpainted).exists():
-        files[Path(unpainted)] = basecolor.read_bytes()      # put in place before the map it keeps is replaced
-    files[basecolor] = png
-    files[model] = glb.set_base_color_image(model.read_bytes(), png)
+        files[Path(unpainted)] = source.read_bytes()      # put in place before the map it keeps is replaced
+    files[source] = png
+    if kind == "basecolor":
+        files[model] = glb.set_base_color_image(model.read_bytes(), png)
+        embedded = {"basecolor": png}
+    else:
+        grey = {"roughness": _png(image[..., 1]), "metallic": _png(image[..., 2])}
+        files |= {source.with_name(f"{name}.png"): data for name, data in grey.items()
+                  if source.with_name(f"{name}.png").is_file()}
+        files[model] = glb.set_texture_image(model.read_bytes(), png, "metallicRoughnessTexture")
+        embedded = grey
     if fbx_file.is_file():
         out.progress(0.6, "Saving the painting…")
-        embedded = fbx.set_embedded_map(fbx_file.read_bytes(), png)
-        if embedded is not None:
-            files[fbx_file] = embedded
+        data: bytes | None = fbx_file.read_bytes()
+        for key, map_png in embedded.items():
+            data = fbx.set_embedded_map(data, map_png, key)
+            if data is None:      # its maps are files beside it, not embedded
+                break
+        if data is not None:
+            files[fbx_file] = data
     out.progress(0.9, "Saving the painting…")
     replace_files(files)
     out.progress(1.0, "Saved.")
     return {"files": [path.relative_to(bake_dir).as_posix() for path in files]}
+
+
+def _png(pixels: np.ndarray) -> bytes:
+    buffer = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(pixels)).save(buffer, "PNG", compress_level=PNG_COMPRESS_LEVEL)
+    return buffer.getvalue()
 
 
 COMMANDS = {"convert": run_convert, "repaint": run_repaint}

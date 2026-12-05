@@ -327,6 +327,36 @@ def test_another_writers_glb(tmp_path: Path) -> None:
     assert after["asset"] == {"version": "2.0", "generator": "someone else"}
 
 
+def test_a_painted_orm_map_gets_its_own_image_and_the_occlusion_keeps_the_bakes(tmp_path: Path) -> None:
+    path, images = baked_like(tmp_path)
+    painted = encoded(np.random.default_rng(13).integers(0, 256, (8, 8, 3), np.uint8), "PNG")
+    path.write_bytes(glb.set_texture_image(path.read_bytes(), painted, "metallicRoughnessTexture"))
+    document, binary = parse(path)
+    material = document["materials"][0]
+    assert image_bytes(document, binary, material["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"]) == painted
+    assert image_bytes(document, binary, material["occlusionTexture"]["index"]) == images["orm"]
+    assert image_bytes(document, binary, material["pbrMetallicRoughness"]["baseColorTexture"]["index"]) == \
+        images["basecolor"]
+    views_aligned(document, binary)
+    validate(path)
+    # Painted again: its image is its own by now, swapped in place.
+    again = encoded(np.random.default_rng(14).integers(0, 256, (8, 8, 3), np.uint8), "PNG")
+    size = len(binary)
+    path.write_bytes(glb.set_texture_image(path.read_bytes(), again, "metallicRoughnessTexture"))
+    document, binary = parse(path)
+    assert image_bytes(document, binary, material["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"]) == again
+    assert len(document["images"]) == 5 and abs(len(binary) - size) < 8
+    with pytest.raises(ValueError, match="no metallic-roughness image"):
+        glb.set_texture_image(glb_bytes_without_orm(tmp_path), again, "metallicRoughnessTexture")
+
+
+def glb_bytes_without_orm(tmp_path: Path) -> bytes:
+    material = glb.Material("plain", base_color=glb.Texture(encoded(np.zeros((4, 4, 3), np.uint8), "PNG"), "basecolor"))
+    path = tmp_path / "plain.glb"
+    glb.write_glb(path, [two_materials()[0][0]], [material], name="plain")
+    return path.read_bytes()
+
+
 def test_a_glb_without_a_base_colour_image_is_refused(tmp_path: Path) -> None:
     primitives, _, images = two_materials()
     path = tmp_path / "plain.glb"

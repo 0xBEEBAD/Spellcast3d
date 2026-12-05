@@ -186,6 +186,36 @@ export function texelHex(data) {
   return `#${sum.map((s) => Math.round(s / n).toString(16).padStart(2, '0')).join('')}`;
 }
 
+// The maps the brushes paint, by the view on screen: the paint3d.js layer each is painted into, the channels a stroke
+// writes there - roughness and metallic share one texture as glTF packs them (G and B), so painting one leaves the
+// other as it is - and whether the map holds grey values. The lit view paints the base colour; a view not listed
+// here cannot be painted.
+export const PAINTED_MAPS = {
+  basecolor: { layer: 'base', channels: [1, 1, 1], grey: false },
+  roughness: { layer: 'orm', channels: [0, 1, 0], grey: true },
+  metallic: { layer: 'orm', channels: [0, 0, 1], grey: true },
+};
+
+/** What a stroke paints in the view `view` of a stage that paints `maps` -> {name, layer, channels, grey}, or null. */
+export function paintedMap(view, maps = ['basecolor']) {
+  const name = view === 'all' ? 'basecolor' : view;
+  return maps.includes(name) && PAINTED_MAPS[name] ? { name, ...PAINTED_MAPS[name] } : null;
+}
+
+/** A colour picked for a grey map: its brightness (Rec. 709 weights on its bytes) as a grey '#gggggg'. */
+export function greyOf(hex) {
+  const n = parseInt(String(hex).slice(1), 16) || 0;
+  const g = Math.round(0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255));
+  return `#${g.toString(16).padStart(2, '0').repeat(3)}`;
+}
+
+/** What the eyedropper picks on `map` where its texels average `hex` (texelHex): a grey map's own channel, as grey. */
+export function pickedOn(map, hex) {
+  if (!map?.grey) return hex;
+  const c = map.channels.indexOf(1);
+  return `#${String(hex).slice(1 + 2 * c, 3 + 2 * c).repeat(3)}`;
+}
+
 export const DAB_REACH = 2;         // a dab changes the stroke's mask this many pixels past its radius, at most
 
 /** The screen box ({x0, y0, x1, y1}, px) of `dabs` ([{x, y, r}]) with their reach, joined to `box` when given. */

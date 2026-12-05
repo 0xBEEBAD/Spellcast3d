@@ -5,7 +5,8 @@
 // that save it into the project folder. Once a prop's bake is fresh, those lead and its settings fold
 // away. The Export stage saves every prop's best result into that folder.
 // The baked low poly can be painted in the viewport (paintbar.js): a marker and a clone stamp, saved into the
-// bake's base colour; baking again starts from new textures, so it asks first when the prop was painted.
+// bake's base colour, roughness or metallic, whichever the view shows; baking again starts from new textures, so it
+// asks first when the prop was painted.
 
 import { api } from '../api.js';
 import { h } from '../dom.js';
@@ -20,6 +21,7 @@ import {
 } from './common.js';
 import { bakeFresh, highPoly, omniChosen, omniOwn, omniTextured, omnitextureUsed, retopoSkipped } from './rules.js';
 import { createPaintBar } from './paintbar.js';
+import { PAINTED_MAPS } from './paintstroke.js';
 import { DEFAULT_VIEW, exportButtons, modelPane, rememberWireframe, wireframeOn } from './preview.js';
 
 // The ray distance slider, in % of the model's size (the hub takes 0.05-20: typed values stay valid).
@@ -110,7 +112,7 @@ function buildProp(prop) {
   });
   const pane = modelPane({ tools: [sides], onView: (mode) => { lastView = mode; }, discord: true });
   const busy = busyLayer('projection');
-  const paint = createPaintBar();
+  const paint = createPaintBar({ maps: Object.keys(PAINTED_MAPS) });
   pane.stage.append(busy, paint.el);
   const media = h('div', { class: 'sv-media' }, pane.el);
 
