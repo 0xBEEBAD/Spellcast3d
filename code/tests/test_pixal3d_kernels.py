@@ -33,8 +33,7 @@ try:
     from pixal3d.modules import fused, int8, int8mm, old_cards, precision  # noqa: E402
     from pixal3d.modules.sparse.transformer import modulated            # noqa: E402
     from pixal3d.modules.utils import convert_module_to                 # noqa: E402
-    from pixal3d.staged import hi3d, parts                              # noqa: E402
-    from pixal3d.staged.types import PropFailed                         # noqa: E402
+    from pixal3d.staged import hi3d                                     # noqa: E402
 finally:
     sys.path.remove(str(paths.PIXAL3D_DIR))
 
@@ -406,11 +405,10 @@ def test_the_dp4a_race_runs_in_a_child_and_a_child_that_fails_keeps_the_shipped_
     assert calls == {"shipped": 0, "q4": 0, "f5": 0}                                # nothing ran in this process
 
 
-def test_hi3ds_linears_stay_fp16_where_the_triton_gemm_does_not_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    """sparc3d's int8 layers call int8mm's Triton GEMM itself. On an RTX 20xx or a GTX 10xx the flows' int8 GEMMs are
-    other kernels, so int8.available says yes there - and Hi3D's transformers, converted on that word, failed at
-    their first step (Triton cannot compile the GEMM below sm_80; the older cards' kernel has no form for Hi3D's
-    width). They are converted only where the Triton GEMM serves."""
+def test_hi3ds_int8_layers_take_the_cards_own_gemms(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sparc3d's int8 layers take int8mm itself where its GEMM is Triton's (sm_80 on), and on an RTX 20xx or a GTX 10xx
+    hi3d.OldCardGemms: int8mm's dispatching entry with the rows quantised (pixal3d_kernels' tensor-core / dp4a GEMM, or
+    torch._int_mm), per-row scales and fp16 out only."""
     class OnTheCard(torch.nn.Module):
         def parameters(self, recurse: bool = True) -> Any:
             return iter([type("P", (), {"device": type("D", (), {"type": "cuda"})()})()])
@@ -427,23 +425,104 @@ def test_hi3ds_linears_stay_fp16_where_the_triton_gemm_does_not_run(monkeypatch:
     monkeypatch.setitem(sys.modules, "sparc3d.nn.int8_linear", fake)
     sys.modules["sparc3d.nn"].int8_linear = fake
     model = OnTheCard()
-    for path_ in ("cuda", "intmm"):                 # (pixal3d_kernels' GEMM, torch._int_mm: Turing and Pascal)
+    for path_, kernels in (("cuda", hi3d.OldCardGemms), ("intmm", hi3d.OldCardGemms), ("triton", int8mm)):
+        installed.clear()
         monkeypatch.setattr(int8mm, "gemm_path", lambda path_=path_: path_)
-        assert hi3d.int8_convert(model) is model and installed == [], path_
-    monkeypatch.setattr(int8mm, "gemm_path", lambda: "triton")
-    assert hi3d.int8_convert(model) is model and installed == [int8mm, "rows"]
+        assert hi3d.int8_convert(model) is model and installed == [kernels, "rows"], path_
+    monkeypatch.setenv("PIXAL3D_HI3D_INT8", "off")
+    installed.clear()
+    assert hi3d.int8_convert(model) is model and installed == []
+
+    calls: list = []
+    monkeypatch.setattr(int8mm, "int8_linear", lambda x, w_q, w_s, bias, **kw: calls.append((x, w_q, kw)) or "y")
+    xq, xs = torch.zeros((5, 64), dtype=torch.int8), torch.ones(5)
+    assert hi3d.OldCardGemms.gemm(xq, xs, "wq", "ws", None, gelu=True, out="fp16", group=0, cfg=(1, 2)) == "y"
+    assert calls == [((xq, xs), "wq", {"gelu": True, "out_dtype": torch.float16})]
+    for kw in ({"out": "int8"}, {"group": 128}):
+        with pytest.raises(ValueError):
+            hi3d.OldCardGemms.gemm(xq, xs, "wq", "ws", None, **kw)
+    with pytest.raises(ValueError):
+        hi3d.OldCardGemms.gemm(xq, torch.ones((5, 1)), "wq", "ws", None)
 
 
-def test_a_hi3d_prop_on_a_gtx_10xx_fails_at_once_with_words_for_the_artist(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hi3D's networks do not run on a GTX 10xx (fp16 networks; spconv has no kernels for the card): a prop asked
-    for with Hi3D's shape, or a model to refine, stopped half a minute in with spconv's run-time compiler's error.
-    It fails before anything is loaded for it, and says what it needs; the other cards go on."""
-    hi3d_prop = type("Prop", (), {"req": type("Req", (), {"geometry": "hi3d"})()})()
-    for name, problem in (("pascal", hi3d.NEEDS_NEWER_CARD), ("turing", None), ("ampere", None)):
+def test_hi3ds_convolutions_take_spconvs_native_algorithm_where_it_has_no_gemm_kernels(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """spconv's GEMM kernels are prebuilt for sm_75 / 86 / 89 and run from the wheel's PTX on sm_100 / sm_120; a GTX
+    10xx (sm_61) has neither. There alone conv_spconv's path is "products" (the Native algorithm with torch.mm
+    products, which then take spconv's ops.indice_conv's place) and every spconv convolution of a Hi3D network
+    switches to Native; every other card keeps the implicit GEMM and spconv's own ops. Through the real path(), the
+    card named by PIXAL3D_CARD_SM."""
+    spconv = pytest.importorskip("spconv.pytorch")
+    from pixal3d.modules.sparse.conv import conv_spconv
+
+    def network() -> torch.nn.Module:
+        return torch.nn.Sequential(spconv.SubMConv3d(4, 8, 3, algo=spconv.ConvAlgo.MaskImplicitGemm),
+                                   torch.nn.Linear(8, 8),
+                                   spconv.SubMConv3d(8, 4, 3, algo=spconv.ConvAlgo.MaskImplicitGemm))
+
+    spconv_own = conv_spconv.spconv_ops.indice_conv
+    monkeypatch.delenv("PIXAL3D_PRECISION", raising=False)
+    try:
+        for sm, products in (("61", True), ("75", False), ("86", False), ("89", False), ("100", False),
+                             ("120", False)):
+            monkeypatch.setenv("PIXAL3D_CARD_SM", sm)
+            monkeypatch.setattr(conv_spconv, "_torch_products", None)
+            monkeypatch.setattr(conv_spconv.spconv_ops, "indice_conv", spconv_own)
+            precision.reset()
+            model = network()
+            assert (conv_spconv.path() == "products") == products, sm
+            assert hi3d.native_convolutions(model) == (2 if products else 0), sm
+            want = spconv.ConvAlgo.Native if products else spconv.ConvAlgo.MaskImplicitGemm
+            assert [m.algo for m in model.modules() if hasattr(m, "algo")] == [want, want], sm
+            assert (conv_spconv.spconv_ops.indice_conv is conv_spconv.indice_conv_torch) == products, sm
+            assert hi3d.native_convolutions(model) == 0
+    finally:
+        precision.reset()
+
+
+def test_hi3ds_attention_in_fp32_on_a_gtx_10xx() -> None:
+    """hi3d.fp32_attention: one sequence's attention (q [1, N, H, D], k / v [1, L, H, D]) by SDPA on fp32 copies, the
+    answer in q's dtype and layout - self- and cross-attention alike."""
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn((1, 50, 3, 16), generator=g)
+    k, v = torch.randn((1, 20, 3, 16), generator=g), torch.randn((1, 20, 3, 16), generator=g)
+    want = torch.nn.functional.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2),
+                                                            v.transpose(1, 2)).transpose(1, 2)
+    got = hi3d.fp32_attention(q, k, v)
+    assert got.shape == q.shape and torch.allclose(got, want, atol=1e-6)
+    half = hi3d.fp32_attention(q.half(), k.half(), v.half())
+    assert half.dtype == torch.float16 and torch.allclose(half.float(), want, atol=2e-3)
+
+
+def test_hi3ds_attention_on_the_old_cards_pads_the_heads_for_sageattention(monkeypatch: pytest.MonkeyPatch) -> None:
+    """hi3d.old_card_attention: SageAttention's kernel takes heads of 128 channels and scales by 1 / sqrt(128); Hi3D's
+    heads of 96 go in padded with zeros and q times sqrt(128 / 96), which gives the 96-channel attention (here with
+    an exact stand-in for the kernel); where the kernel does not serve, fp32 SDPA on a GTX 10xx and the transformer's
+    own path (None) on an RTX 20xx."""
+    from pixal3d.modules import sage
+
+    def kernel(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, int8pv: bool = False) -> torch.Tensor:
+        assert q.shape[-1] == k.shape[-1] == v.shape[-1] == sage.HEAD_DIM
+        return torch.nn.functional.scaled_dot_product_attention(
+            q.double().transpose(1, 2), k.double().transpose(1, 2), v.double().transpose(1, 2),
+            scale=sage.HEAD_DIM ** -0.5).transpose(1, 2).to(q.dtype)
+
+    g = torch.Generator().manual_seed(1)
+    q = torch.randn((1, 100, 3, 96), generator=g, dtype=torch.float64)
+    k, v = torch.randn((1, 80, 3, 96), generator=g, dtype=torch.float64), torch.randn((1, 80, 3, 96), generator=g,
+                                                                                    dtype=torch.float64)
+    want = torch.nn.functional.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2),
+                                                            v.transpose(1, 2)).transpose(1, 2)
+    monkeypatch.setattr(sage, "from_env", lambda: True)
+    monkeypatch.setattr(sage, "ready", lambda device: True)
+    monkeypatch.setattr(sage, "attention", kernel)
+    got = hi3d.old_card_attention(q, k, v)
+    assert got.shape == q.shape and torch.allclose(got, want, rtol=0, atol=1e-12)
+    monkeypatch.setattr(sage, "ready", lambda device: False)
+    for name, answer in (("pascal", "fp32"), ("turing", None)):
         monkeypatch.setattr(precision, "profile", lambda name=name: type("Profile", (), {"name": name})())
-        assert hi3d.card_problem() == problem, name
-    monkeypatch.setattr(precision, "profile", lambda: type("Profile", (), {"name": "pascal"})())
-    with pytest.raises(PropFailed) as failed:
-        parts.cutout(None, hi3d_prop, "normal")
-    assert (failed.value.detail, failed.value.kind) == (hi3d.NEEDS_NEWER_CARD, "input")
-    assert "RTX 20xx" in hi3d.NEEDS_NEWER_CARD and "GTX 10xx" in hi3d.NEEDS_NEWER_CARD
+        got = hi3d.old_card_attention(q.half(), k.half(), v.half())
+        if answer is None:
+            assert got is None
+        else:
+            assert got.dtype == torch.float16 and torch.allclose(got.double(), want, atol=2e-3)

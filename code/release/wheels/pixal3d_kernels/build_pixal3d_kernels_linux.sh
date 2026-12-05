@@ -1,5 +1,5 @@
 #!/bin/bash
-# pixal3d_kernels 0.2.1 as a Linux wheel (cp39-abi3, x86_64) for torch 2.8.0+cu128: the folder pixal3d_kernels of
+# pixal3d_kernels 0.2.2 as a Linux wheel (cp39-abi3, x86_64) for torch 2.8.0+cu128: the folder pixal3d_kernels of
 # the Pixal3D fork, CUDA kernels for sm_61..sm_120 + PTX, host code for any x86-64 CPU.
 #
 #   CUDA_HOME=/usr/local/cuda-12.8 PYTHON=/workspace/venv/bin/python \
@@ -12,9 +12,9 @@
 set -euo pipefail
 
 REPO=https://github.com/IgorAherne/Pixal3D.git          # branch spellcast3d
-REV=e88351469e62175db6c14b864d3dea72a3111f2c
+REV=f06edeac7b9cc9cccbf2b97e989e272db6e4db2a
 FOLDER=pixal3d_kernels
-WHEEL=pixal3d_kernels-0.2.1-cp39-abi3-linux_x86_64.whl
+WHEEL=pixal3d_kernels-0.2.2-cp39-abi3-linux_x86_64.whl
 ARCH_LIST="6.1;7.0;7.5;8.0;8.6;8.9;9.0;12.0+PTX"        # the Windows wheel's
 
 OUT=$(mkdir -p "${1:?usage: $0 <output folder> [work folder]}" && cd "$1" && pwd)
@@ -56,6 +56,11 @@ echo "building $WHEEL (log: $WORK/build.log)"
 if grep -E -q -e '-m(arch|tune|avx|fma|bmi)' "$WORK/build.log"; then
     echo "a compile command names a CPU flag (see $WORK/build.log)" >&2; exit 1
 fi
+# the host code's debug information out (a Python whose own build compiled with -g hands that flag to every
+# compile: 5.2 MB of wheel instead of 3.4); the code itself is left as it is
+rm -rf "$WORK/strip" && "$PYTHON" -m wheel unpack "$WORK/wheel/$WHEEL" -d "$WORK/strip" > /dev/null
+find "$WORK/strip" -name '*.so' -exec strip --strip-debug {} +
+rm "$WORK/wheel/$WHEEL" && "$PYTHON" -m wheel pack "$WORK/strip"/pixal3d_kernels-* -d "$WORK/wheel" > /dev/null
 
 # what was built: the SASS and PTX architectures of the extension
 rm -rf "$WORK/check" && "$PYTHON" -m zipfile -e "$WORK/wheel/$WHEEL" "$WORK/check"

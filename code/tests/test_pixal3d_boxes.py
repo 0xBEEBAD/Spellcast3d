@@ -45,7 +45,7 @@ try:
     from pixal3d.modules.sparse.conv import config as conv_config         # noqa: E402
     from pixal3d.modules.sparse.conv import conv_spconv as cs             # noqa: E402
     from pixal3d.modules.sparse.conv import products_floor as pf          # noqa: E402
-    from pixal3d.staged import parts                                      # noqa: E402
+    from pixal3d.staged import hi3d, parts                                # noqa: E402
 finally:
     sys.path.remove(str(paths.PIXAL3D_DIR))
 
@@ -1059,3 +1059,100 @@ def test_park_mesh_and_the_decodes_ram(monkeypatch: pytest.MonkeyPatch) -> None:
     _planner(monkeypatch)
     monkeypatch.setattr(parts, "decode_backend", lambda: "flex_gemm")
     assert not parts.park_mesh(mesh(), 2_000_000) and parts.decode_ram_mib(tree, 2_000_000) == 0
+
+
+def _encoder_on_products(level: dict, monkeypatch: pytest.MonkeyPatch, floor: int, window: int) -> tuple:
+    """A convolution of the level on spconv's products (a card without spconv's GEMM kernels), the shape's floor
+    `floor` and the encoder's window `window` rows: (conv, x, the products' torch.mm calls' rows as they come)."""
+    conv = type("Conv", (), {"weight": level["filters"], "bias": level["bias"], "out_channels": 5})()
+    x = type("X", (), {"feats": level["features"], "device": "cpu"})()
+    monkeypatch.setattr(chunked, "backend", lambda: "spconv")
+    monkeypatch.setattr(cs, "path", lambda: "products")
+    monkeypatch.setattr(cs, "level_pairs", lambda conv_, x_: level["pairs"])
+    monkeypatch.setattr(cs.spconv_choices, "restore", lambda device=None: 0)
+    monkeypatch.setattr(cs, "_note_choices", lambda: None)
+    monkeypatch.setattr(cs, "_window", lambda: None)
+    monkeypatch.setattr(pf, "floor_for", lambda kind, ci, co, device=None: floor)
+    monkeypatch.setattr(lean_encode, "CONV_WINDOW", window)
+    calls: list = []
+    real_mm = torch.mm
+
+    def mm(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        calls.append(a.shape[0])
+        return real_mm(a, b)
+
+    monkeypatch.setattr(torch, "mm", mm)
+    return conv, x, calls
+
+
+def test_the_encoders_level_convolutions_on_the_products_go_a_window_at_a_time(level: dict,
+                                                                              monkeypatch: pytest.MonkeyPatch):
+    """lean_encode.level_conv and conv_into on spconv's products: a level larger than a window is convolved a window
+    of rows at a time, no call under the shape's floor (chunked.conv_window: the floor where it is the larger), the
+    rows the whole table's (exact integers here: the same sums); a level of one window, and every level on spconv's
+    implicit GEMM, is the reference's own call (unpadded)."""
+    n = level["n"]
+    reference = cs.products(level["features"], level["filters"], level["pairs"], None, level["bias"], floor=1)
+    sizes = [n] + [pair[0].shape[0] for pair in level["pairs"].offsets if pair is not None and pair[0].numel()]
+    conv, x, calls = _encoder_on_products(level, monkeypatch, floor=150, window=100)
+    assert chunked.on_products() and chunked.conv_window(conv, 100) == 150 and chunked.conv_window(conv, 200) == 200
+    got = lean_encode.level_conv(conv, x)
+    assert torch.equal(got, reference)
+    assert set(calls) == {150} and len(calls) > len(sizes)          # each window's calls padded to the floor
+    acc = _exact((n, 5), 21)
+    want = acc + reference
+    calls.clear()
+    lean_encode.conv_into(conv, x, acc)
+    assert torch.equal(acc, want) and set(calls) == {150}
+    calls.clear()
+    monkeypatch.setattr(pf, "floor_for", lambda kind, ci, co, device=None: 8)
+    monkeypatch.setattr(lean_encode, "CONV_WINDOW", n)                  # one window: the reference's own call
+    assert torch.equal(lean_encode.level_conv(conv, x), reference) and calls == sizes
+    calls.clear()
+    acc = _exact((n, 5), 22)
+    want = acc + reference
+    lean_encode.conv_into(conv, x, acc)
+    assert torch.equal(acc, want) and calls == sizes
+    monkeypatch.setattr(cs, "path", lambda: "igemm")                     # the implicit GEMM: the window as asked
+    assert not chunked.on_products() and chunked.conv_window(conv, 100) == 100
+    monkeypatch.setattr(chunked, "backend", lambda: "flex_gemm")
+    assert not chunked.on_products() and chunked.conv_window(conv, 100) == 100
+
+
+def test_a_box_of_the_encoder_on_spconv_runs_on_its_own_pair_table(level: dict, monkeypatch: pytest.MonkeyPatch):
+    """lean_encode.box_conv on spconv: the box with its halo as a table of its own (its own pairs), its inner rows
+    the whole level's."""
+    coords = level["coords"]
+    reference = cs.products(level["features"], level["filters"], level["pairs"], None, level["bias"], floor=1)
+    conv, _x, _calls = _encoder_on_products(level, monkeypatch, floor=32, window=100)
+    monkeypatch.setattr(cs, "level_pairs",
+                        lambda conv_, x_: cs.LevelPairs(x_.feats.shape[0], KV,
+                                                        offsets=cs.offset_lists(_pair_fwd(x_.coords[:, 1:]))))
+    rows = torch.cat([torch.zeros((coords.shape[0], 1), dtype=torch.int32), coords.int()], 1)
+    for lo, hi in chunked.cut_boxes(coords, 1, coords.shape[0] // 3):
+        d = chunked.distance(coords, lo, hi)
+        g = (d <= 1).nonzero().squeeze(1)
+        own = (d[g] == 0).nonzero().squeeze(1)
+        got = lean_encode.box_conv(conv, level["features"][g], rows[g], None)
+        assert torch.equal(got[own], reference[g[own]])
+
+
+def test_the_room_foreseen_for_hi3ds_shape_encoder_follows_the_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """hi3d.encode_mib: the boxes' bytes a fine voxel on flex_gemm and on spconv's implicit GEMM, the products'
+    bytes and a window's rows beside them on spconv's products on torch.mm (the card's recorded floor where that is
+    above the encoder's window: a GTX 1070's 1,160,440 rows), the whole-table forward's where nothing encodes in
+    boxes; a tree's 22 M voxels at 1536 fit an 8 GB card only in boxes."""
+    tree = 22_000_000
+    monkeypatch.setattr(chunked, "backend", lambda: "flex_gemm")
+    assert hi3d.encode_mib(tree) == tree * hi3d.ENCODE_BYTES_PER_VOXEL / 2**20
+    monkeypatch.setattr(chunked, "backend", lambda: "spconv")
+    monkeypatch.setattr(cs, "path", lambda: "igemm")
+    assert hi3d.encode_mib(tree) == tree * hi3d.ENCODE_BYTES_PER_VOXEL / 2**20
+    monkeypatch.setattr(cs, "path", lambda: "products")
+    for floor, window in ((pf.DEFAULT_FLOOR, lean_encode.CONV_WINDOW), (1_160_440, 1_160_440)):
+        monkeypatch.setattr(pf, "floor", lambda kind="products", device=None, floor=floor: floor)
+        assert hi3d.encode_mib(tree) == (tree * hi3d.PRODUCTS_ENCODE_BYTES_PER_VOXEL
+                                         + window * hi3d.PRODUCTS_ENCODE_BYTES_PER_WINDOW_ROW) / 2**20
+    assert 4_865 < hi3d.encode_mib(21_900_000) < 5_500       # a GTX 1070 measured 4,865 MiB at 21.9 M voxels
+    monkeypatch.setattr(chunked, "backend", lambda: "")
+    assert hi3d.encode_mib(tree) == tree * hi3d.WHOLE_ENCODE_BYTES_PER_VOXEL / 2**20 > 8_192
