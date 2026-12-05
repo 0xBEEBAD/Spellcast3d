@@ -158,11 +158,12 @@ def _painting_request(request: dict[str, Any]) -> tuple[str, Path, int, int, Any
     return kind, Path(raw), width, height, unpainted
 
 
-def _painted(old: Image.Image, raw: Path, width: int, height: int, whose: str, words: str) -> np.ndarray:
+def _painted(old: Image.Image, raw: Path, width: int, height: int, whose: str, kind: str) -> np.ndarray:
     """The map `old` (read whole) as painted: the colour of the raw RGBA in `raw`, its own alpha and mode kept. The
     painting's alpha must be the map's as the page holds it (its own, an RGB map's colour key, or opaque): any other
     is no painting of these maps - a page whose copy was lost (a reset graphics card hands back transparent black).
-    `whose` and `words` name the map in the messages ("bake", "base colour")."""
+    `whose` ("bake", "model") and the map `kind` name it in the messages."""
+    words = PAINTED_MAPS[kind]["words"]
     mode, size = old.mode, old.size
     if size != (width, height):
         raise BakeError(f"The painting is {width} x {height} pixels, but the {whose}'s {words} map is {size[0]} x {size[1]}. "
@@ -178,7 +179,7 @@ def _painted(old: Image.Image, raw: Path, width: int, height: int, whose: str, w
     painting = pixels.reshape(height, width, 4)
     if not np.all(painting[..., 3] == shown):
         raise BakeError(f"The painting was not saved: it was not painted on this {whose}'s "
-                        f"{'colours' if words == 'base colour' else 'maps'} (the page lost its copy of them, as when the "
+                        f"{'colours' if kind == 'basecolor' else 'maps'} (the page lost its copy of them, as when the "
                         f"graphics card is reset), and saving it would have overwritten them. Reload the page (F5) and "
                         f"paint again.")
     return painting[..., :3] if alpha is None else np.concatenate([painting[..., :3], alpha[..., None]], axis=-1)
@@ -197,7 +198,7 @@ def run_repaint(request: dict[str, Any], out: Output) -> dict[str, Any]:
     try:
         with Image.open(source) as old:
             old.load()
-            image = _painted(old, raw, width, height, "bake", spec["words"])
+            image = _painted(old, raw, width, height, "bake", kind)
     except FileNotFoundError:
         raise BakeError(f"The bake's {spec['words']} map is missing, so the painting could not be saved. Bake the "
                         f"prop again.") from None
@@ -209,28 +210,44 @@ def run_repaint(request: dict[str, Any], out: Output) -> dict[str, Any]:
     files: dict[Path, bytes] = {}
     if unpainted and not Path(unpainted).exists():
         files[Path(unpainted)] = source.read_bytes()      # put in place before the map it keeps is replaced
-    files[source] = png
-    pictures = {kind: png} | {name: _png(image[..., c]) for name, c in spec["greys"].items()}
+    map_files, pictures = _bake_maps(maps, kind, image, png)
+    files |= map_files
+    slot, *also = spec["slots"]
+    files[model] = glb.set_texture_image(model.read_bytes(), png, slot, also=tuple(also))
+    if fbx_file.is_file():
+        out.progress(0.6, "Saving the painting…")
+        embedded = _fbx_with_maps(fbx_file.read_bytes(), spec["fbx"], pictures)
+        if embedded is not None:
+            files[fbx_file] = embedded
+    out.progress(0.9, "Saving the painting…")
+    replace_files(files)
+    out.progress(1.0, "Saved.")
+    return {"files": [path.relative_to(bake_dir).as_posix() for path in files]}
+
+
+def _bake_maps(maps: Path, kind: str, image: np.ndarray, png: bytes) -> tuple[dict[Path, bytes], dict[str, bytes]]:
+    """The painting of the map `kind` (`image`, encoded as `png`) as the bake's map files keep it -> (the files to
+    write: maps/<kind>.png, and those of the bake's grey maps of its channels and of its DirectX normal map that the
+    bake wrote; the pictures by the names of the FBX's maps)."""
+    pictures = {kind: png} | {name: _png(image[..., c]) for name, c in PAINTED_MAPS[kind]["greys"].items()}
+    files = {maps / f"{kind}.png": png}
     files |= {maps / f"{name}.png": data for name, data in pictures.items() if (maps / f"{name}.png").is_file()}
     if kind == "normal" and (maps / "normal_directx.png").is_file():     # the bake's FBX and OBJ take this one
         directx = image.copy()
         directx[..., 1] = 255 - directx[..., 1]
         pictures["normal"] = files[maps / "normal_directx.png"] = _png(directx)
-    slot, *also = spec["slots"]
-    files[model] = glb.set_texture_image(model.read_bytes(), png, slot, also=tuple(also))
-    if fbx_file.is_file():
-        out.progress(0.6, "Saving the painting…")
-        data: bytes | None = fbx_file.read_bytes()
-        for key in spec["fbx"]:
-            data = fbx.set_embedded_map(data, pictures[key], key)
-            if data is None:      # its maps are files beside it, not embedded
-                break
-        if data is not None:
-            files[fbx_file] = data
-    out.progress(0.9, "Saving the painting…")
-    replace_files(files)
-    out.progress(1.0, "Saved.")
-    return {"files": [path.relative_to(bake_dir).as_posix() for path in files]}
+    return files, pictures
+
+
+def _fbx_with_maps(data: bytes, keys: tuple[str, ...], pictures: dict[str, bytes]) -> bytes | None:
+    """The FBX `data` with its embedded maps `keys` swapped for those `pictures`, or None when its maps are files
+    beside it, not embedded."""
+    for key in keys:
+        swapped = fbx.set_embedded_map(data, pictures[key], key)
+        if swapped is None:
+            return None
+        data = swapped
+    return data
 
 
 def run_repaint_model(request: dict[str, Any], out: Output) -> dict[str, Any]:
@@ -249,15 +266,12 @@ def run_repaint_model(request: dict[str, Any], out: Output) -> dict[str, Any]:
         raise BakeError(f"This model has no {spec['words']} map, so the painting could not be saved.")
     with Image.open(io.BytesIO(stored)) as old:
         old.load()
-        image = _painted(old, raw, width, height, "model", spec["words"])
-        webp = old.format == "WEBP"
-    buffer = io.BytesIO()
-    Image.fromarray(np.ascontiguousarray(image)).save(buffer, "WEBP", lossless=True) if webp else \
-        Image.fromarray(np.ascontiguousarray(image)).save(buffer, "PNG", compress_level=PNG_COMPRESS_LEVEL)
+        image = _painted(old, raw, width, height, "model", kind)
+        encoded = _webp(image) if old.format == "WEBP" else _png(image)
     files: dict[Path, bytes] = {}
     for path in map(Path, models):
         data = first if path == Path(models[0]) else path.read_bytes()
-        files[path] = glb.set_texture_image(data, buffer.getvalue(), slot, also=tuple(also))
+        files[path] = glb.set_texture_image(data, encoded, slot, also=tuple(also))
     out.progress(0.9, "Saving the painting…")
     replace_files(files)
     out.progress(1.0, "Saved.")
@@ -267,6 +281,12 @@ def run_repaint_model(request: dict[str, Any], out: Output) -> dict[str, Any]:
 def _png(pixels: np.ndarray) -> bytes:
     buffer = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(pixels)).save(buffer, "PNG", compress_level=PNG_COMPRESS_LEVEL)
+    return buffer.getvalue()
+
+
+def _webp(pixels: np.ndarray) -> bytes:
+    buffer = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(pixels)).save(buffer, "WEBP", lossless=True)
     return buffer.getvalue()
 
 
