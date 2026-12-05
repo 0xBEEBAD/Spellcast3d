@@ -1482,7 +1482,7 @@ def license_copy_differs(root: Path) -> bool:
 
 def undecided_root_entries(files: Iterable[str]) -> list[str]:
     """The root's entries among these repo-relative files that layout.py neither shows to an artist nor leaves out."""
-    decided = {*layout.SHOWN, *(entry for entry in RELEASE_LEAVES_OUT if "/" not in entry)}
+    decided = {*layout.SHOWN, *layout.root_entries(RELEASE_LEAVES_OUT)}
     return sorted({path.split("/", 1)[0] for path in files} - decided)
 
 
