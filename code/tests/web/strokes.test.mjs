@@ -73,7 +73,7 @@ test('a stroke is painted in its colour, with round ends, each part as wide as t
   assert.deepEqual(ctx.calls.filter((c) => c[0] === 'quadraticCurveTo'), [['quadraticCurveTo', 10, 0, 10, 5], ['quadraticCurveTo', 10, 10, 10, 10]]);
 });
 
-test('a Smart Mask picture: the picture, the mask over it in magenta, the marks on top (seen inside the mask too)', () => {
+test('a Smart Mask picture: the picture, the marks on it, the mask over them in magenta (as the workbench shows them)', () => {
   const painter = () => {
     const ctx = fakeCtx();
     ctx.drawImage = (...args) => ctx.calls.push(['drawImage', ...args]);
@@ -86,7 +86,7 @@ test('a Smart Mask picture: the picture, the mask over it in magenta, the marks 
   const ctx = painter();
   paintMaskedPicture(ctx, picture, { w: 640, h: 480 }, [mask], [red, white]);
   const painted = ctx.calls.filter((c) => c[0] === 'drawImage' || c[0] === 'fill').map((c) => c[1]);
-  assert.deepEqual(painted, [picture, '#ff00ff', '#ff0000', '#ffffff']);
+  assert.deepEqual(painted, [picture, '#ff0000', '#ffffff', '#ff00ff']);
   assert.deepEqual(ctx.calls[0], ['drawImage', picture, 0, 0, 640, 480], 'the picture fills the canvas at its size');
   const bare = painter();
   paintMaskedPicture(bare, picture, { w: 640, h: 480 }, [mask], []);

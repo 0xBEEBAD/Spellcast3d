@@ -14,9 +14,9 @@
 // CIRCLE_MIN of the picture. The circle goes when the question is answered - the wand is put down with it - or
 // dismissed: then the next stroke circles anew.
 // Smart Mask (the brush, onMask): strokes cover a part of the picture, one after the other, and the workbench's own
-// words and Re-Render Viewport say what becomes of it (masked(): the picture with the mask over it - flat magenta,
-// nothing of that part shows - and the marks on top, and the mask alone). onMask(brushed) after each change of the mask (brushed: a stroke
-// was just let go). Ctrl+Z takes its last stroke back; Escape or the wipe takes it off.
+// words and Re-Render Viewport say what becomes of it (masked(): the picture with its marks and the mask over them -
+// flat magenta, nothing of that part shows -, and the mask alone). onMask(brushed) after each change of the mask
+// (brushed: a stroke was just let go). Ctrl+Z takes its last stroke back; Escape or the wipe takes it off.
 // Where the change takes a part of the picture only (maskRequest says what is asked for: mask_window.js - the patch
 // of a large picture's redraw, a tileable picture's window), a dashed frame shows that part round the mask and the
 // stroke under way, and fades out when the stroke is let go; a mask too large for a window is not sent.
@@ -692,8 +692,8 @@ export function createMarks({ onStroke = null, onSelect = null, onMask = null, o
     undo,
 
     /**
-     * Smart Mask's mask on the shown picture: {tooLarge (it is not to be sent), picture() - the picture with the
-     * mask in flat magenta and the marks (paintMaskedPicture) -, mask() - the mask alone -} (both PNGs of the strokes
+     * Smart Mask's mask on the shown picture: {tooLarge (it is not to be sent), picture() - the picture with its
+     * marks and the mask over them in flat magenta (paintMaskedPicture) -, mask() - the mask alone -} (both PNGs of the strokes
      * as they are now), or null.
      */
     masked() {
