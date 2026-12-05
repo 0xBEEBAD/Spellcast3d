@@ -878,6 +878,12 @@ def test_api_save_every_prop(hub: Any, tmp_path: Path, monkeypatch: pytest.Monke
                                                                        ["fbx", "obj"], "Lamp_high")]
     client.post("/api/projects/Demo/export-all")
     assert len(converter.calls) == 2                            # the conversions are kept
+    # The Export page saves them one by one: the props named alone; a prop with nothing to save says so.
+    one = client.post("/api/projects/Demo/export-all", json={"props": [ids[2]]}).json()
+    assert (one["files"], one["props"]) == (["Crate\\Crate_retopo.obj"], 1)
+    alone = client.post("/api/projects/Demo/export-all", json={"props": [ids[4]]})
+    assert alone.status_code == 404 and "nothing to save yet" in alone.json()["detail"]
+    assert client.post("/api/projects/Demo/export-all", json={"props": "all"}).status_code == 400
 
     # A bake whose files are gone falls back to the retopo; a conversion that fails leaves the rest saved.
     baked_glb.unlink()
@@ -890,6 +896,15 @@ def test_api_save_every_prop(hub: Any, tmp_path: Path, monkeypatch: pytest.Monke
     partly = client.post("/api/projects/Demo/export-all").json()
     assert "Barrel_2\\Barrel_2_retopo.obj" in partly["files"] and "Lamp\\Lamp_high.glb" in partly["files"]
     assert partly["props"] == 4 and partly["warnings"] == ["Lamp: The 3D model imported_002.glb could not be read: no mesh."]
+
+    # A prop that cannot be saved at all: asked for alone (the Export page's way), the refusal is its reason - the
+    # page puts the prop's name before it -; of several, each reason after its prop's name.
+    def held(*_: Any, **__: Any) -> None:
+        raise ProjectError("Lamp_high.glb is open in another program.", 409)
+
+    monkeypatch.setattr(app.state.hub.exporter, "_save_model", held)
+    alone = client.post("/api/projects/Demo/export-all", json={"props": [ids[3]]})
+    assert (alone.status_code, alone.json()["detail"]) == (409, "Lamp_high.glb is open in another program.")
 
 
 def test_a_picture_leaves_the_prop_and_comes_back(hub: Any) -> None:

@@ -1,6 +1,6 @@
 // Stage 2, 3D: each prop's picture (or the views sliced from its pictures) becomes a textured 3D model
 // (Pixal3D). Nothing is made by arriving here: "Generate 3D" in the viewport's lower-left corner makes the model
-// of every prop that lacks one, with its texture or - "Textures: OFF" to its right - without (the shape and its UVs,
+// of every prop that lacks one, with its texture or - "Textures now: NO" to its right - without (the shape and its UVs,
 // plain grey maps on them: quicker, for props Omni-Texture paints anyway). The call to action goes on to
 // Omni-Texture once every prop that can have a 3D model has one.
 // The workbench shows the prop's model in the 3D viewer with its map bar (and a Wireframe toggle
@@ -11,8 +11,8 @@
 // workbench) brings the artist's own 3D model in as a new prop. Several views need Pixal3D's multi-view
 // models, a one-time download the panel offers. The settings start with the prop's Shape: Pixal3D's own or Hi3D (a
 // new prop takes its project's, the Shape picked last in it, Pixal3D at first; Hi3D only where its code is), with
-// "Powered by Hi3D 1.0" (a link to its site: Hi3D's licence asks for it) while Hi3D is picked, or made or refined
-// the model shown. Hi3D's AI models come with the installation (hi3d.js): picking Hi3D while they are not on this PC
+// "Powered by Hi3D 1.0" (a link to its site: Hi3D's licence asks for it) while Hi3D is picked (3D-Refine, Hi3D's
+// own stage, shows it always). Hi3D's AI models come with the installation (hi3d.js): picking Hi3D while they are not on this PC
 // asks first (agreeToHi3d), and the note under Shape follows their download for a prop set to Hi3D.
 // Under More: "Faster 3D generation" (faster.js), the hub's, on RTX 30xx and newer only.
 
@@ -27,7 +27,7 @@ import {
   gateLine, gateOpen, jobState, liveDeps, modelHeld, stageJob, texturesBox, texturesOn, thumbUrl, toolGate,
 } from './common.js';
 import {
-  asideHint, effectiveViews, frontOnly, madeWith, meshFresh, meshGeometry, meshMissing, meshPlan, meshTextured,
+  asideHint, effectiveViews, frontOnly, meshFresh, meshGeometry, meshMissing, meshPlan, meshTextured,
   planCount, planSummary, smallViewsHint, tileable,
 } from './rules.js';
 import { fasterSwitch } from './faster.js';
@@ -150,7 +150,7 @@ async function dropped(files) {
   }
 }
 
-// ---- "Generate 3D" and "Textures: ON | OFF", in the viewport's lower-left corner ------------------------------
+// ---- "Generate 3D" and "Textures now: YES | NO", in the viewport's lower-left corner ----------------------
 
 /**
  * The button that starts the job for every prop that lacks an up-to-date 3D model (rules.meshPlan), and to its right
@@ -212,7 +212,7 @@ function goButtons() {
     const does = todo.length ? planSummary(todo) : n ? `${planSummary(again)} Every one is made anew.` : '';
     whole.title = busy ? 'The 3D models are being made. The props’ tiles say how far each one is.'
       : n ? `${does} ${texturesOn('mesh') ? 'Each gets its shape and its texture.'
-        : 'Each gets its shape alone, with plain grey maps in place of a texture (Textures: OFF).'}`
+        : 'Each gets its shape alone, with plain grey maps in place of a texture (Textures now: NO).'}`
         : boxesOf().length ? 'Every prop has its 3D model. A prop needs a picture before it can become 3D.'
           : 'Make some props in Images first.';
   }
@@ -295,7 +295,7 @@ function buildProp(prop) {
 
   // ---- right: the prop, its settings or its imported maps ---------------------------------------
   const heading = boxHeading();
-  // Shape: Hi3D or Pixal3D, with Hi3D's credit beside its name while it is picked or made the model shown.
+  // Shape: Hi3D or Pixal3D, with Hi3D's credit under it while Hi3D is picked.
   const shape = segmented(SHAPES, meshGeometry(prop), async (v) => {
     if (v === 'hi3d' && !(await agreeToHi3d())) {   // declined, or Hi3D is not here: the Shape stays as it was
       syncShape(cur());
@@ -306,16 +306,16 @@ function buildProp(prop) {
   });
   shape.setAttribute('aria-label', 'Shape');
   const poweredBy = poweredByHi3d();
-  // Every setting on one line, its control beside its name (rowField): the panel is half as tall. Hi3D's credit,
-  // while it shows, has the line under the Shape.
+  // Every setting on one line, its control beside its name (rowField): the panel is half as tall. Hi3D's credit has
+  // the line under the Shape, which is its own also while it does not show: the settings under it never move.
   const shapeField = rowField('Shape', shape);
   shapeField.classList.add('sv-shape');
   shapeField.append(poweredBy);
   const hi3dBox = hi3dDownloadNote(() => sync(cur()));
-  /** The Shape as the prop has it, Hi3D's credit while it is picked, or made or refined the model, and its download's state. */
+  /** The Shape as the prop has it, Hi3D's credit while Hi3D is picked, and its download's state. */
   function syncShape(p) {
     shape.set(meshGeometry(p));
-    poweredBy.hidden = meshGeometry(p) !== 'hi3d' && madeWith(p) !== 'hi3d' && !p.mesh?.refined;
+    poweredBy.style.visibility = meshGeometry(p) === 'hi3d' ? '' : 'hidden';
     hi3dBox.sync(unsupported() ? null : shapeNote(p, store.status));
   }
   const quality = segmented([

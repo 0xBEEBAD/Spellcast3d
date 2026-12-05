@@ -7,19 +7,22 @@ a job's "views" asks for another count.
 
 The views are painted together, so that they agree with each other: the worker lays them out by their outlines in
 one square picture, a sheet, all at one scale, and Qwen-Image paints that picture once. A sheet is up to SHEET_MOST
-a side and holds the views that each keep most of the size they have alone in a SIZE picture (the worker's FLOOR):
-usually four or five, so a prop's eight views take two pictures. A job's "sheet_side" asks for another largest
+a side and holds the views that each keep the size they have alone in a SIZE picture, or nearly (the worker's
+layout): usually four to six, so a prop's eight views take two pictures. A job's "sheet_side" asks for another largest
 side and its "together": false has every view painted alone (both the settings' test's).
 
 For each picture - a view, or a sheet of several - Qwen-Image is given:
 
-- picture 1, the model's depth map from there (white near) on black, also the picture a view alone starts from
-  (strength STRENGTH over all of it);
+- picture 1, the model's depth map from there (white near) on black, its creases shaded by the model's ambient
+  occlusion (the worker's): by the depth alone Qwen-Image placed a chest's lines by eye. Also the picture a view
+  alone starts from (strength STRENGTH over all of it);
 - picture 2, the example: the prop's own picture of its front, one of those its 3D model was made from, and as
   picture 3 its pictures of its back, left and right, as far as it has them (examples_of: EXAMPLES_MOST in all; a
-  job's "examples" - the settings' test - shows fewer) - together in one picture (EXAMPLES_SHARED) when there are
-  several: every picture more makes Qwen-Image's steps longer, and on a sheet of 2048 px a fourth and a fifth
-  nearly doubled them on a 12 GB card. Not the model with the texture the 3D stage gave it: shown
+  job's "examples" - the settings' test - shows fewer) - together in one picture (EXAMPLES_SHARED): every picture
+  more makes Qwen-Image's steps longer, and on a sheet of 2048 px a fourth and a fifth nearly doubled them on a
+  12 GB card. Both are the worker's ("together"): each figure cut out and as large as the picture lets it (the
+  example: EXAMPLE_LARGE) - Qwen-Image sees them at EXAMPLE_COPY px, and the empty room round a figure shows it
+  nothing. Not the model with the texture the 3D stage gave it: shown
   that, Qwen-Image copies it instead of painting a better one. A prop without pictures of its own, and a job's "example":
   "model" (the settings' test), still get that one;
 - no mask: its job is a good render of the model. The mask is the worker's, which picks what of the painting
@@ -36,9 +39,10 @@ the depth map is large enough to place a sheet's figures by (copy_sides).
 
 Each answer goes onto the model as albedo: the albedo add-on takes its lighting and shading off first (Qwen-Image's
 server, POST /spellcast/albedo), so the next views are painted next to flat colour, not next to an earlier view's
-shadows. What is projected is ALBEDO_COLOUR. Without the add-on, and from the first view it fails on (stats
-"warning", which the page shows), the answers go on as they are; a Qwen-Image that has to start again fails the
-prop, as for a painting.
+shadows. The add-on's picture goes on as it is (ALBEDO_AS_IS), each picture after the first in the tone of those
+before it (the worker's tone match). Without the add-on, and from the first view it fails on (stats "warning", which
+the page shows), the answers go on as they are; a Qwen-Image that has to start again fails the prop, as for a
+painting.
 
 The worker projects that onto the surfaces each camera sees facing it, unless another of the job's cameras faces
 them better; the seams are blended in 3D on the model's surface. Surfaces no camera saw squarely keep the 3D
@@ -65,9 +69,10 @@ order they are asked in (_Line), so the result is the same as one after the othe
 the model stops the one being drawn behind it, and the prop fails with the worker's words.
 
 Between two props of a job the card does not wait for the CPU: while the last view is painted, a second worker reads
-the job's next prop's 3D model (a Spare, when the PC has the RAM free), and once the last answer is in the prop lets
-go of Qwen-Image (StageContext.release) so the next prop's first view is drawn while this one's last projection and
-its GLB are written.
+the job's next prop's 3D model (a Spare, when the PC has the RAM free) and makes its views' depth maps - the
+occlusion that shades them is most of the work for a first picture, so the load says they will be shown (_load) -,
+and once the last answer is in the prop lets go of Qwen-Image (StageContext.release) so the next prop's first view
+is drawn while this one's last projection and its GLB are written.
 
 A repaint of what the artist masked (retouch) runs on the worker kept for the prop's repaints (FadeSession), which
 has the model's surface loaded already - from the repaint before, or since the page showed the model or the artist
@@ -97,7 +102,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ctypes
 import dataclasses
 import json
 import logging
@@ -115,6 +119,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .. import paths, procman, projects
+from ..ram import free_mb as free_ram_mb
 from .base import StageContext, StageError, ToolNeedsRestart
 
 log = logging.getLogger(__name__)
@@ -135,15 +140,17 @@ SHEET_STRENGTH = 0.85
 MIN_PAINT = 0.01                # a view whose mask covers less of the model than this is skipped
 MAX_PICTURES = 8                # the prop's own pictures the test may send along (Qwen-Image takes 10 with pictures 1-2)
 CALL_TIMEOUT = 10 * 60.0        # one worker command: loading a big model takes the longest
-# what goes onto the model with the albedo add-on: "painting" = Qwen-Image's colour at the albedo's brightness,
-# "albedo" = the add-on's answer as it is
-ALBEDO_COLOUR = "painting"
+# What a result's stats "albedo" say went onto the model with the albedo add-on: its picture as it is. Results
+# made earlier say "painting": Qwen-Image's colour at the albedo's brightness - a painting's highlights are paler
+# than what they lie on, so its lighting came back as pale patches, and the views agreed less in colour than their
+# albedos do. Those are still composed again the way they were made (_painted_with).
+ALBEDO_AS_IS, ALBEDO_IN_PAINTING_COLOUR = "albedo", "painting"
 # The stage's words. They name the view: without it Qwen-Image paints the back as a front (the depth map cannot
 # tell them apart). "Masked", never "the white mask": told that, it draws a white face mask on a character.
 PROMPT = ("Make a 4K high-resolution and highly-detailed final render of the object ({view}). "
-          "Use the {map} for placement reference{masked}.")
+          "Strictly follow the {map} for the exact placement reference{masked} do not make any shape deviations.")
 # {masked}: said only while the mask is one of the pictures Qwen-Image sees, which the stage never sends: the
-# words end "Use the depthmap for placement reference."
+# words end "... for the exact placement reference do not make any shape deviations."
 MASKED = " and generate only where masked"
 # {map}: what picture 1 is, by what it shows (SHOWN): the words name the picture Qwen-Image really gets. Told of a
 # normal map, it tends to paint a normal map back.
@@ -161,16 +168,17 @@ ALONE = ("front", "back")       # the views painted first, with nothing painted 
 # them at most; a picture of any other side (from above, from below) only when it has none of these.
 EXAMPLE_SIDES = ("front", "back", "left", "right")
 EXAMPLES_MOST = 4
-EXAMPLES_SHARED = "3-examples.png"      # the examples after the first, together in one picture (the worker's "together")
+EXAMPLE_LARGE = "2-example.png"         # the example, cut to its figure and as large as the picture lets it
+EXAMPLES_SHARED = "3-examples.png"      # the examples after it, together in one picture (the worker's "together")
 # How large Qwen-Image's own copies of a sheet's pictures are (the launcher's ref_sides). Left to the launcher they
 # are alike, 427 px for a 2048 sheet: a figure of 200 px in the depth map's, too small to paint detail from, while
 # the example can be small.
-# So the depth map's copy shows every view at VIEW_COPY or more (a figure fills 0.95 of its view: ~547 px) and
-# every other picture's is EXAMPLE_COPY. The robot's four-view 2048 sheet sat on the model's outline 0.935 with
-# the launcher's copies and 0.957 with a 1152 px depth map (painted outside it 2.4 -> 1.6 %). The price: on an
-# 8 GB card's budget the prefix cache no longer fits and the sheet takes 118 s instead of 85, in the same video
-# memory.
-VIEW_COPY = 576
+# So the depth map's copy is DEPTH_COPY of its sheet's side - 1280 px of a 2048 sheet; a view as large in the sheet
+# as alone in a SIZE picture shows in it at 640 px, and the worker's layout lets none be much smaller - and every
+# other picture's is EXAMPLE_COPY. The robot's four-view 2048 sheet sat on the model's outline 0.935 with the
+# launcher's copies and 0.957 with a 1152 px depth map (painted outside it 2.4 -> 1.6 %). The price: on an 8 GB
+# card's budget the prefix cache no longer fits and the sheet takes 118 s instead of 85, in the same video memory.
+DEPTH_COPY = 5 / 8
 EXAMPLE_COPY = 512
 COPY_STEP = 32                  # a copy's sides are multiples of this (the launcher's REFERENCE_STEP), and so are
                                 # the sides the lighting pass takes of an example
@@ -182,6 +190,9 @@ COPY_STEP = 32                  # a copy's sides are multiples of this (the laun
 # less closely than in a picture of one view.
 SHEET_STEP = 128
 SHEET_MOST = 2048
+# How a result's views lie in their sheets is the worker's word (its "layout", kept in the result's stats): the
+# result is composed again with the same. One that names none was painted on the worker's grid, before results did.
+LAID_OUT_BEFORE = "grid"
 NOT_THERE = "The 3D model of this prop is missing. Make it again in the 3D stage, then Omni-Texture it."
 # A job's "from_model": true has no view painted by Qwen-Image: the 3D model's own texture, as each camera sees it,
 # is the painting, for the detail pass after the job to draw finer (omnitexture_detail.py) - the 3D stage's
@@ -458,31 +469,6 @@ def _quiet(future: asyncio.Future[Any]) -> None:
         future.exception()                  # read: an error shows to the run that takes the spare
 
 
-def free_ram_mb() -> int | None:
-    """The RAM the system has free for a new process (Windows' available physical memory, Linux's MemAvailable),
-    or None when it cannot tell."""
-    try:
-        if os.name == "nt":
-            class Status(ctypes.Structure):
-                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total", ctypes.c_ulonglong),
-                            ("available", ctypes.c_ulonglong), ("page_total", ctypes.c_ulonglong),
-                            ("page_available", ctypes.c_ulonglong), ("virtual_total", ctypes.c_ulonglong),
-                            ("virtual_available", ctypes.c_ulonglong), ("extended", ctypes.c_ulonglong)]
-
-            status = Status()
-            status.length = ctypes.sizeof(Status)
-            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
-                return None
-            return int(status.available // 2 ** 20)
-        with open("/proc/meminfo", encoding="ascii") as f:
-            for line in f:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) // 1024
-    except (OSError, ValueError, AttributeError):
-        return None
-    return None
-
-
 def _picture_width(start: bytes) -> int | None:
     """The width of a PNG or WebP picture, from its first 32 bytes."""
     if start[:8] == b"\x89PNG\r\n\x1a\n":
@@ -570,17 +556,26 @@ def sheet_sides(params: Mapping[str, Any] | None, most: int | None) -> list[int]
     return list(range(SIZE, max(SIZE, top) + 1, SHEET_STEP))
 
 
-def _load(src: Path, work: Path, views: int, together: list[int] | None = None) -> dict[str, Any]:
+def _load(src: Path, work: Path, views: int, together: list[int] | None = None,
+          layout: str | None = None, show: str | None = None) -> dict[str, Any]:
+    """The worker's "load". layout: how the views lie in their sheets (None: the worker's own, for a new painting);
+    show: what picture 1 of the pictures asked for after it shows (a job's; None: none are asked for) - depth maps
+    are made from the load on, so the first picture does not wait for them."""
     load = {"cmd": "load", "glb": str(src), "work": str(work / "views"), "size": SIZE, "views": views}
     if together:
         load["together"] = together
+    if layout:
+        load["layout"] = layout
+    if show == SHOWN[0]:
+        load["depth"] = True
     return load
 
 
-async def _start_spare(ctx: StageContext, views: int, together: list[int] | None = None,
+async def _start_spare(ctx: StageContext, views: int, together: list[int] | None, show: str,
                        after: asyncio.Future[Any] | None = None) -> None:
-    """A worker for the job's next prop (ctx.upcoming), loading its 3D model while this prop's last view is painted:
-    its run takes it (_take_spare). Not without the RAM free for two workers at once; never raises.
+    """A worker for the job's next prop (ctx.upcoming), loading its 3D model while this prop's last view is painted
+    (views, together, show: as this prop's, _load): its run takes it (_take_spare). Not without the RAM free for
+    two workers at once; never raises.
     after: what this prop's own worker answers once its plan is made (a mask): the next one starts then - two
     workers planning at once are both at their peak of memory, which the RAM asked for does not count on."""
     global _spare
@@ -617,7 +612,7 @@ async def _start_spare(ctx: StageContext, views: int, together: list[int] | None
     except Exception as exc:                # (the next prop's run reads its 3D model itself)
         log.info("Omni-Texture: the next prop's 3D model is read at its turn (%s)", exc)
         return
-    request = _load(src, work, views, together)     # (one job: its props are painted from as many views)
+    request = _load(src, work, views, together, show=show)      # (one job: its props are painted alike)
     log.info("Omni-Texture: the next prop's 3D model is read now, while this prop's last view is painted (%s MB of "
              "RAM free)", free)
     loading = asyncio.ensure_future(asyncio.to_thread(worker.call, request))
@@ -812,13 +807,12 @@ def own_pictures(params: Mapping[str, Any] | None) -> tuple[bool, int | None]:
 
 
 def copy_sides(view: Mapping[str, Any], pictures: int) -> list[int] | None:
-    """The side of Qwen-Image's own copy of each of a sheet's `pictures`: the depth map's so that every view shows
-    at VIEW_COPY or more, the others' EXAMPLE_COPY. None for a view alone: the launcher's own copies are larger."""
+    """The side of Qwen-Image's own copy of each of a sheet's `pictures`: the depth map's DEPTH_COPY of the sheet's
+    side, the others' EXAMPLE_COPY. None for a view alone: the launcher's own copies are larger."""
     if len(view.get("views") or []) < 2:
         return None
-    size = int(view["size"])
-    depth = math.ceil(size * VIEW_COPY / (SIZE * float(view.get("scale") or 1.0)) / COPY_STEP) * COPY_STEP
-    return [min(depth, size), *[EXAMPLE_COPY] * (pictures - 1)]
+    depth = math.ceil(int(view["size"]) * DEPTH_COPY / COPY_STEP) * COPY_STEP
+    return [depth, *[EXAMPLE_COPY] * (pictures - 1)]
 
 
 def _body(prompt: str, pictures: list[str], start: str, size: int, out_dir: Path, model: str, seed: int,
@@ -873,7 +867,8 @@ class _Asked:
     preview: bool
     from_model: bool = False            # the pictures are the model's own texture as the cameras see it (FROM_MODEL)
     own_texture: bool = True            # the 3D model has a texture of its own: its sheets start from it (_request)
-    shared: asyncio.Future[dict[str, Any]] | None = None    # `more` in one picture, asked of the worker (several)
+    large: asyncio.Future[dict[str, Any]] | None = None     # `example` as large as its picture lets it, asked of the worker
+    shared: asyncio.Future[dict[str, Any]] | None = None    # `more` in one picture, likewise
 
 
 @dataclasses.dataclass
@@ -931,8 +926,7 @@ async def _lighting_off(ctx: StageContext, keep: Path, inputs: Path, folders: di
             ctx.warn(painted.warning)
         painted.albedo = False
         return
-    project.update(picture=str(light_off), keep=str(inputs / "projected.png"),
-                   colour=str(keep) if ALBEDO_COLOUR == "painting" else None)
+    project.update(picture=str(light_off), keep=str(inputs / "projected.png"))
     for part, own in zip(project.get("views") or [], folders.values()):
         part["keep"] = str(own / "projected.png")
     painted.projected += [own / "projected.png" for own in folders.values()]
@@ -974,7 +968,10 @@ async def _draw(ctx: StageContext, line: _Line, work: Path, j: int, total: int, 
             (j + 0.9 * max(0.0, min(1.0, f))) / total, f"{start}{turn}: {m}"))
         example = asked.example or (None, None)
         more = [path for _side, path in asked.more]
-        if asked.shared is not None:        # (kept with this picture's other inputs, as the page shows them)
+        if asked.large is not None:         # (kept with this picture's other inputs, as the page shows them)
+            shutil.copyfile((await asked.large)["picture"], inputs / EXAMPLE_LARGE)
+            example = (example[0], inputs / EXAMPLE_LARGE)
+        if asked.shared is not None:
             shutil.copyfile((await asked.shared)["picture"], inputs / EXAMPLES_SHARED)
             more = [inputs / EXAMPLES_SHARED]
         body = _request(made, [*more, *given], out_dir, asked.model, asked.seed + k,
@@ -1050,7 +1047,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         work = folder.with_name(folder.name + ".tmp")
         count = view_count(params)
         together = sheet_sides(params, await sheet_side(ctx))
-        load = _load(src, work, count, together)
+        load = _load(src, work, count, together, show=asked.show)
         if spare is not None and (spare.request != load or spare.signature != before):
             _stop_spare(spare)              # made for another model, or this one was made again since
             spare = None
@@ -1084,9 +1081,13 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         # The pictures Qwen-Image paints: a view each, or several views together in a sheet (the worker's layout).
         sheets = loaded.get("sheets") or [{"size": SIZE, "views": [k]} for k in range(len(loaded["views"]))]
         total = len(sheets)
-        if len(asked.more) > 1 and not asked.from_model:        # (ahead: the first picture's request finds it made)
-            asked.shared = line.ask({"cmd": "together", "pictures": [str(path) for _side, path in asked.more],
-                                     "out": str(work / EXAMPLES_SHARED)})
+        if not asked.from_model:        # (ahead: the first picture's request finds them made)
+            if asked.example is not None:
+                asked.large = line.ask({"cmd": "together", "pictures": [str(asked.example[1])],
+                                        "out": str(work / EXAMPLE_LARGE)})
+            if asked.more:
+                asked.shared = line.ask({"cmd": "together", "pictures": [str(path) for _side, path in asked.more],
+                                         "out": str(work / EXAMPLES_SHARED)})
         if detail_here(params):         # (apart: without it the pass's worker makes the plan itself)
             line.ask({"cmd": "keep_plan", "out": str(work / PLAN)}, apart=True)     # (beside the model: kept_plan)
         # The worker beside Qwen-Image (the module doc): while a picture is drawn it makes that picture's mask
@@ -1104,7 +1105,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
             made = await given
             ahead = None if last else _pictures_for(line, j + 1, sheets[j + 1], asked.show)
             if last:                    # the next prop's 3D model is read while this is painted
-                reading = _start_spare(ctx, count, together, after=mask)
+                reading = _start_spare(ctx, count, together, asked.show, after=mask)
                 if j:                   # (this prop's plan was made a whole drawing ago)
                     await reading
                 else:                   # its only picture: the plan is made behind the drawing
@@ -1123,9 +1124,10 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
             line.ask(project)           # onto the model, while the next picture is drawn
         if next_prop is not None:
             await next_prop             # (before release arms the spare's timer)
-        if asked.shared is not None:    # (every picture's folder holds its own copy)
-            await asyncio.wait({asked.shared})
-            (work / EXAMPLES_SHARED).unlink(missing_ok=True)
+        for made, name in ((asked.large, EXAMPLE_LARGE), (asked.shared, EXAMPLES_SHARED)):
+            if made is not None:        # (every picture's folder holds its own copy)
+                await asyncio.wait({made})
+                (work / name).unlink(missing_ok=True)
         ctx.report(0.98, FINISHING)
         release()
         for mask, kept_as in masks:
@@ -1188,7 +1190,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         "stats": {**finished.get("stats", {}),
                   **({FROM_MODEL: True} if asked.from_model else {"model": asked.model, "seed": asked.seed}),
                   "sheet_side": together[-1] if together else None,      # the largest side the layout could take
-                  "albedo": ALBEDO_COLOUR if painted.projected else None,
+                  "albedo": ALBEDO_AS_IS if painted.projected else None,
                   "warning": " ".join(words for words in (painted.warning, lost) if words) or None,
                   "seconds": round(time.monotonic() - started, 1)},
         # The 3D model may have been made again while it was painted: then this is already out of date.
@@ -1891,8 +1893,8 @@ def kept_plan(prop_dir: Path, result: str) -> Path:
 
 
 def _painted_with(folder: Path, albedo: Any, detail: str | None = None, from_model: bool = False) -> dict[str, Any]:
-    """What the job put onto the model of the picture kept in `folder`: the albedo add-on's answer, in the
-    painting's colour when the job's ALBEDO_COLOUR was "painting" (stats "albedo"), else the painting itself.
+    """What the job put onto the model of the picture kept in `folder`: the albedo add-on's answer - in the
+    painting's colour for a job that still put it on so (its stats "albedo") -, else the painting itself.
     With `detail` and that kind's larger picture kept there: that one, with all its pixels - made from the
     picture as it went on (went_on), so only a painting's is still brought to the tone of those before it."""
     larger = folder / f"{detail}.png" if detail else None
@@ -1901,7 +1903,7 @@ def _painted_with(folder: Path, albedo: Any, detail: str | None = None, from_mod
                 "agree": not from_model and went_on(folder).name != "projected.png"}
     if albedo and (folder / "albedo.png").is_file():
         return {"picture": str(folder / "albedo.png"),
-                **({"colour": str(folder / "answer.png")} if albedo == "painting" else {})}
+                **({"colour": str(folder / "answer.png")} if albedo == ALBEDO_IN_PAINTING_COLOUR else {})}
     return {"picture": str(folder / "answer.png"), **({"agree": False} if from_model else {})}
 
 
@@ -1967,7 +1969,8 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
         return (folder / path.relative_to(work)).relative_to(prop_dir).as_posix()
 
     load = _load(prop_dir / str((prop.get("mesh") or {}).get("glb")), work,
-                 sum(len(sheet.get("views") or []) for sheet in sheets), together)
+                 sum(len(sheet.get("views") or []) for sheet in sheets), together,
+                 stats.get("layout") or LAID_OUT_BEFORE)
     paintings = {source: _painted_with(source, stats.get("albedo"), detail, stats.get(FROM_MODEL) is True)
                  for source in painted_folders(prop_dir, block, views)}
     # Every view of the job, each from a larger picture that goes on as it comes: the job's own plan serves.

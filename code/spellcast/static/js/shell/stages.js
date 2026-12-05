@@ -1,4 +1,4 @@
-// The six stages a prop goes through, as the shell words them, and the stage views (js/stages/*.js)
+// The stages a prop goes through, as the shell words them, and the stage views (js/stages/*.js)
 // that fill the workbench. A view that cannot be loaded is replaced by one that says so, so one broken
 // stage never takes the others down.
 
@@ -9,8 +9,7 @@ import { STAGES, emit, store } from '../store.js';
 
 // title: the stage's name (the "↑" button back up to it); heading: what it does to every prop, the props
 // column's big heading, on one line; tip: what happens in it (the heading's tooltip). Omni-Texture is
-// optional: only the props the artist chooses there. The last stage (still 'rig' in the project files and the hub)
-// is where the exported props end up.
+// optional: only the props the artist chooses there.
 export const STAGE_INFO = {
   images: { title: 'Images', heading: 'All Images', tip: 'Give every prop its picture: import one, or generate it from your words' },
   mesh: { title: '3D', heading: 'All 3D', tip: 'Every picture becomes a 3D model' },
@@ -24,12 +23,13 @@ export const STAGE_INFO = {
   },
   retopo: { title: 'Retopo', heading: 'All Retopo', tip: 'Clean, game-ready polygons and UVs for every 3D model' },
   projection: { title: 'Projection', heading: 'Project All', tip: 'The detail and colours are baked onto the clean model' },
-  rig: { title: 'Export', heading: 'Export All', tip: 'Every finished prop, saved into its own folder in the project folder' },
+  pivots: { title: 'All Pivots', heading: 'All Pivots', tip: 'Where each model stands in its saved files: on the floor, moved or turned' },
+  export: { title: 'Export', heading: 'Export All', tip: 'Every finished prop, saved into its own folder in the project folder' },
 };
 
 // The stages an artist may skip (the header's "Skip"; the hub's paths.SKIPPABLE_STAGES): the buttons that lead from
 // stage to stage pass over a skipped one. It is still there: a click on it in the header goes to it.
-export const SKIPPABLE = ['refine', 'omnitexture', 'retopo', 'projection'];
+export const SKIPPABLE = ['refine', 'omnitexture', 'retopo', 'projection', 'pivots'];
 
 /** The stages skipped now (the setting "skip_stages": the artist's way of working, in every project). */
 export const skippedStages = () => {

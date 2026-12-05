@@ -17,7 +17,7 @@ import { cancelJob, startJob, updateUi } from '../actions.js';
 import { attempt } from '../ui.js';
 import { progressBar, segmented, spinner } from '../controls.js';
 import { FASTER, fasterOn } from './faster.js';
-import { carryPlan, planCount, planSummary, reaches, rowPlan } from './rules.js';
+import { carryPlan, finishedStage, planCount, planSummary, reaches, rowPlan } from './rules.js';
 
 // A view that replaced another one fades in (the shell's motion, quicker with reduced motion).
 export { fadeIn } from '../shell/anim.js';
@@ -33,6 +33,14 @@ export const boxFile = (box, rel, stage) => fileUrl(projectId(), box.id, rel, bu
 export function thumbUrl(box, stage) {
   const t = thumbOf(box, stage);
   return t ? fileUrl(projectId(), box.id, t.path, t.v) : null;
+}
+
+/** The prop's finished model (rules.finishedStage) as a model pane shows it: {url, kind, snapshot}, or null. */
+export function finishedModel(box) {
+  const stage = finishedStage(box);
+  if (!stage) return null;
+  const obj = stage === 'retopo';
+  return { url: boxFile(box, obj ? box.retopo.obj : box[stage].glb, stage), kind: obj ? 'obj' : 'glb', snapshot: thumbUrl(box, stage) };
 }
 
 export const findBox = (id) => (id ? boxesOf().find((b) => b.id === id) || null : null);
@@ -316,23 +324,23 @@ export const lessonsCorner = () => h('a', {
   title: 'Short videos that show how to use Spellcast3D (opens in a new tab)',
 }, icon('video'), 'Video Lessons');
 
-const TEXTURES_HINT = 'ON: each 3D model gets its texture. OFF: its shape alone, with plain grey maps in place of a '
-  + 'texture - quicker, for props that Omni-Texture paints anyway.';
+const TEXTURES_HINT = 'YES: each 3D model gets its texture now. NO: its shape alone, with plain grey maps in place of '
+  + 'a texture - quicker, for props that a later stage (Omni-Texture) paints anyway.';
 
-/** The 3D models the button in `stage`'s corner makes get their texture (the project's ui.textures; ON at first). */
+/** The 3D models the button in `stage`'s corner makes get their texture (the project's ui.textures; YES at first). */
 export const texturesOn = (stage) => store.project?.ui?.textures?.[stage] !== false;
 
 /**
- * "Textures: ON | OFF", beside the button in the viewport's corner that makes 3D models (3D, 3D-Refine): what
+ * "Textures now: YES | NO", beside the button in the viewport's corner that makes 3D models (3D, 3D-Refine): what
  * texturesOn says, the project's choice for `stage`. onChange() follows a click; sync() shows the choice.
  */
 export function texturesBox(stage, onChange = () => {}) {
-  const seg = segmented([{ value: 'on', label: 'ON' }, { value: 'off', label: 'OFF' }], texturesOn(stage) ? 'on' : 'off',
+  const seg = segmented([{ value: 'on', label: 'YES' }, { value: 'off', label: 'NO' }], texturesOn(stage) ? 'on' : 'off',
     (picked) => {
       updateUi({ textures: { ...store.project?.ui?.textures, [stage]: picked === 'on' } });
       onChange();
     });
-  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Textures:'), seg);
+  const el = h('div', { class: 'ms-textures', title: TEXTURES_HINT }, h('span', null, 'Textures now:'), seg);
   el.sync = () => seg.set(texturesOn(stage) ? 'on' : 'off');
   return el;
 }

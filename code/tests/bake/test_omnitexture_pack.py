@@ -1,5 +1,6 @@
-"""Omni-Texture's sheets (launchers/omnitexture_pack.py): several views' outlines laid out in one square picture at
-one scale, by their outlines and not their boxes, a gap apart.
+"""Omni-Texture's sheets as results were painted in before the views stood in rows (launchers/omnitexture_pack.py):
+several views' outlines laid out in one square picture at one scale, by their outlines and not their boxes, a gap
+apart; and the search for which views share a picture.
 
     code\\venvs\\imesh\\Scripts\\python -m pytest code/tests/bake/test_omnitexture_pack.py
 """
@@ -127,6 +128,16 @@ def test_whether_views_can_share_a_picture_at_a_scale_is_one_quick_question() ->
     three = [figure(), figure(), figure()]
     least = max(s for s in np.linspace(0.6, 1.0, 21) * one if p.fits(three, GAP, s))
     assert p.pack(three, GAP, least=least).scale >= least - 1e-12
+
+
+def test_the_grid_answers_for_any_of_a_models_views_as_the_rows_do() -> None:
+    """By the views' numbers; a layout is no smaller than a scale the views were found to fit at."""
+    outlines = [t_pose(), figure(), t_pose(), figure()]
+    grid = p.Grid(outlines, GAP)
+    assert grid.pack([0, 2]) == p.pack([outlines[0], outlines[2]], GAP)
+    fitting = p.pack([outlines[1], outlines[3]], GAP).scale
+    assert grid.fits([1, 3], fitting) and not grid.fits([1, 3], fitting * 1.5)
+    assert grid.pack([1, 3]) == p.pack([outlines[1], outlines[3]], GAP, least=fitting)
 
 
 def test_the_fewest_pictures_are_found_among_every_combination_of_the_views() -> None:

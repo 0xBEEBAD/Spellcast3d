@@ -41,8 +41,8 @@ export const PROP_ENDED = new Set(['done', 'failed', 'cancelled']);
 // Retopo has a choice of tools (STAGE_TOOLS): each prop's own method runs it (stageTool). Images runs on the
 // image generator spellcast3d-config.ini picks (imageTool); Omni-Texture on Qwen-Image 2.1 only (omniTool).
 // 3D-Refine is a page of its own, not a stage of the hub's: its jobs, tool and snapshots are the 3D stage's
-// (workStage; the hub's paths.PAGE_STAGES).
-export const STAGES = ['images', 'mesh', 'refine', 'omnitexture', 'retopo', 'projection', 'rig'];
+// (workStage; the hub's paths.PAGE_STAGES). All Pivots and Export ask the hub for no job and run no tool.
+export const STAGES = ['images', 'mesh', 'refine', 'omnitexture', 'retopo', 'projection', 'pivots', 'export'];
 /** The hub's stage whose jobs, tool and snapshots a stage of the page shows. */
 export const workStage = (stage) => (stage === 'refine' ? 'mesh' : stage);
 export const STAGE_TOOL = {
@@ -52,7 +52,8 @@ export const STAGE_TOOL = {
   get omnitexture() { return omniTool(); },
   retopo: 'imesh',
   projection: 'imesh',
-  rig: null,
+  pivots: null,
+  export: null,
 };
 
 /**

@@ -268,11 +268,15 @@ def test_the_stages_the_page_passes_over_are_a_setting(tmp_path: Path) -> None:
     assert s.patch({"skip_stages": ["retopo", "projection"]})["skip_stages"] == ["retopo", "projection"]
     assert make_settings(tmp_path).get()["skip_stages"] == ["retopo", "projection"]         # read again from the file
     assert s.patch({"skip_stages": []})["skip_stages"] == []
-    for refused in (["images"], ["rig"], ["mesh", "retopo"], "retopo", [3]):
+    assert s.patch({"skip_stages": ["pivots"]})["skip_stages"] == ["pivots"]
+    for refused in (["images"], ["export"], ["rig"], ["mesh", "retopo"], "retopo", [3]):
         with pytest.raises(SettingsError, match="skip_stages"):
             s.patch({"skip_stages": refused})
-    assert set(paths.SKIPPABLE_STAGES) < set(paths.PAGE_STAGES) and "rig" not in paths.SKIPPABLE_STAGES
-    assert [s for s in paths.PAGE_STAGES if s != "refine"] == list(paths.STAGE_TOOLS)
+    assert set(paths.SKIPPABLE_STAGES) < set(paths.PAGE_STAGES) and "export" not in paths.SKIPPABLE_STAGES
+    # the hub's working stages in the page's order; the page's own besides them ask the hub for no job
+    working = [stage for stage in paths.STAGE_TOOLS if stage != "rig"]
+    assert [s for s in paths.PAGE_STAGES if s in paths.STAGE_TOOLS] == working
+    assert paths.PAGE_STAGES[-2:] == ("pivots", "export")
     page = (paths.PACKAGE / "static" / "js" / "shell" / "stages.js").read_text(encoding="utf-8")
     listed = re.search(r"export const SKIPPABLE = \[([^\]]*)\];", page)
     assert listed and tuple(re.findall(r"'(\w+)'", listed.group(1))) == paths.SKIPPABLE_STAGES

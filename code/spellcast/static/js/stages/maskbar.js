@@ -52,8 +52,8 @@ const lastShown = new Map();       // "project/prop" -> the model last shown of 
 // "Inverse perspective" as the artist set it, kept from prop to prop while the page is open: on or off, and how far
 // along its slider (0 to 1). The slider's whole way takes the view's perspective (viewer3d.js LensCamera) from a
 // camera's own, 1, down by LENS_SPAN: a quarter of the way there is none left, from there on it is inverse. It
-// starts half way, as inverse as a camera is perspective. The view itself bends no further than leaves all it
-// shows of the model whole (LensCamera.held): there the rest of the slider's way changes nothing.
+// starts half way, as inverse as a camera is perspective. The view bends as far as asked: the further, the less
+// deep it shows the model (LensCamera.lens's `far`), so its far parts may be cut off.
 const lens = { on: false, amount: 0.5 };
 const LENS_SPAN = 4;
 const BEND = {

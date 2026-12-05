@@ -184,7 +184,7 @@ STAGES: tuple[tuple[str, str | None], ...] = (
     ("omnitexture", QWEN),
     ("retopo", TRIFLOW),
     ("projection", IMESH),
-    ("rig", None),
+    ("rig", None),       # (rigging, to come: a prop's block of its own, no page yet)
 )
 # Every tool that can run a stage (the default first): the artist picks the retopology method per prop
 # (retopo.settings.method), and the image generator in spellcast3d-config.ini. The source of truth for "which
@@ -197,12 +197,15 @@ STAGE_TOOLS: dict[str, tuple[str, ...]] = {
     "projection": (IMESH,),
     "rig": (),
 }
-# The page's stages (store.js STAGES): the hub's own, and "refine" after the 3D models - a page of its own for a
-# second pass over them, whose jobs are the 3D stage's with the parameter "refine" (adapters/pixal3d.py).
-PAGE_STAGES: tuple[str, ...] = ("images", "mesh", "refine", "omnitexture", "retopo", "projection", "rig")
+# The page's stages (store.js STAGES): the hub's working ones; "refine" after the 3D models - a page of its own for
+# a second pass over them, whose jobs are the 3D stage's with the parameter "refine" (adapters/pixal3d.py); and two
+# that ask the hub for no job: "pivots" (where each model stands in its saved files: the prop's placement) and
+# "export" (the props saved into the exports folder, one after another).
+PAGE_STAGES: tuple[str, ...] = ("images", "mesh", "refine", "omnitexture", "retopo", "projection", "pivots",
+                                "export")
 # The stages an artist may have the page pass over (the setting "skip_stages", the header's "Skip"): the page's
 # buttons that lead from stage to stage go round them. The hub makes nothing of it: every stage's work can be asked for.
-SKIPPABLE_STAGES: tuple[str, ...] = ("refine", "omnitexture", "retopo", "projection")
+SKIPPABLE_STAGES: tuple[str, ...] = ("refine", "omnitexture", "retopo", "projection", "pivots")
 
 
 def venv_dir(venv_id: str) -> Path:

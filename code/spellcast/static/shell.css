@@ -32,7 +32,7 @@
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
 
   --topbar-h: 52px;
-  --col-w: 208px;   /* the props column */
+  --col-w: 177px;   /* the props column */
   --bench-left: calc(var(--col-w) + 26px);   /* where the workbench starts: the page's padding, the column, the gap */
 }
 
@@ -156,8 +156,8 @@ input[type="number"].input::-webkit-inner-spin-button { display: none; }
 .chip.kl { padding: 1px 7px; border: 0; font: inherit; font-size: 11px; font-weight: 650; background: rgba(241, 182, 76, 0.14); color: var(--warn); cursor: help; }
 button.chip.kl { cursor: pointer; transition: background 0.15s; }
 button.chip.kl:hover, button.chip.kl.on { background: rgba(241, 182, 76, 0.24); }
-/* "Powered by Hi3D 1.0": by the 3D stage's Shape while Hi3D is picked or made the model shown, a link to Hi3D's site
-   (its licence asks for both). A quiet credit, nothing to warn about. */
+/* "Powered by Hi3D 1.0": under the 3D stage's Shape while Hi3D is picked, and in 3D-Refine's panel; a link to Hi3D's
+   site (its licence asks for both). A quiet credit, nothing to warn about. */
 .chip.hi3d { padding: 1px 7px; font-size: 11px; font-weight: 650; text-decoration: none; transition: background 0.15s, color 0.15s; }
 a.chip.hi3d:hover { background: var(--accent-soft); color: var(--accent-2); }
 
@@ -232,9 +232,9 @@ pre.log {
 .topbar.offline .install-slot, .topbar.offline .project-menu { opacity: 0.4; pointer-events: none; }
 /* Where the artist is among the stages (header.js): the stages in a row, a line from each to the next, each a
    button that goes there, with a gray line under it. The one they are in stands out; those before it are lit, those
-   to come dim, a skipped one is struck through. Under a hovered stage that may be skipped hangs its "Skip" button
+   to come dim, a skipped one fainter still. Under a hovered stage that may be skipped hangs its "Skip" button
    (below the header: the row is cut off at its sides only). It gives way first when the header runs short of room:
-   a narrow window keeps the numbers, and the name of the stage the artist is in. */
+   a narrow window sets the names closer together, in smaller letters. */
 .stage-trail {
   flex: 0 100 auto; min-width: 0; display: flex; align-items: center; margin-left: 82px;
   overflow-x: clip; overflow-y: visible;
@@ -242,7 +242,7 @@ pre.log {
 .stage-trail[hidden] { display: none; }
 .st-cell { position: relative; flex: 0 0 auto; display: flex; }
 .st-step {
-  position: relative; display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px 0 6px; cursor: pointer;
+  position: relative; display: flex; align-items: center; height: 32px; padding: 0 11px; cursor: pointer;
   border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text-3);
   font: 600 13px/1 var(--font); white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
 }
@@ -252,17 +252,10 @@ pre.log {
 }
 .st-step:hover { color: var(--text); background: var(--surface-2); }
 .st-step:hover::after { background: rgba(255, 255, 255, 0.4); }
-.st-n {
-  width: 20px; height: 20px; display: grid; place-items: center; border-radius: 50%; background: rgba(255, 255, 255, 0.09);
-  font-size: 11.5px; font-variant-numeric: tabular-nums; transition: background 0.15s, color 0.15s;
-}
 .st-step.past { color: var(--text-2); }
-.st-step.past > .st-n { background: rgba(139, 125, 255, 0.2); color: var(--accent-2); }
 .st-step.on { color: var(--text); background: var(--accent-soft); }
-.st-step.on > .st-n { background: var(--accent); color: #fff; }
 .st-step.on::after { background: var(--accent); }
-.st-step.skipped { opacity: 0.5; }
-.st-step.skipped > .st-name { text-decoration: line-through; }
+.st-step.skipped { opacity: 0.21; }
 .st-step.skipped::after { background: transparent; }
 .st-skip {
   position: absolute; z-index: 1; top: calc(100% + 12px); left: 50%; transform: translateX(-50%);
@@ -278,8 +271,8 @@ pre.log {
 .st-link { flex: 0 1 26px; min-width: 6px; height: 2px; border-radius: 1px; background: var(--line-2); }
 .st-link.past { background: var(--accent); opacity: 0.7; }
 @media (max-width: 1299px) {
-  .st-step:not(.on) > .st-name { display: none; }
-  .st-step:not(.on) { padding: 0 6px; }
+  .st-step { padding: 0 6px; font-size: 12px; }
+  .st-link { flex-basis: 10px; }
 }
 
 /* The calibration notice under the header (shell/calibration.js): while the installer measures the graphics card. */
@@ -404,7 +397,7 @@ pre.log {
 .col-head { display: flex; flex-direction: column; gap: 10px; }
 .col-heading {
   min-width: 0; padding: 2px 2px 4px; color: var(--text);
-  font: 650 26px/1.1 var(--font-display); letter-spacing: -0.02em; overflow-wrap: break-word;
+  font: 650 calc(var(--col-w) / 8)/1.1 var(--font-display); letter-spacing: -0.02em; overflow-wrap: break-word;
 }
 /* Back up to the stage before: as big as the call to action at the bottom (its width, height, type and
    corners), but an outline, so the next step stays the one that catches the eye. */
@@ -424,8 +417,9 @@ pre.log {
 .props { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .props-scroll {
   position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
-  /* Room on the left for the "+" to shake in when it refuses (the margin keeps the tiles where they were). */
-  padding: 4px 4px 20px 6px; margin: 0 -10px 0 -6px;
+  /* Room on the left for the "+" to shake in when it refuses, and for the cards of a deck beside its picture (the
+     margin keeps the tiles where they were). */
+  padding: 4px 4px 20px 14px; margin: 0 -10px 0 -14px;
   scrollbar-gutter: stable;
   mask-image: linear-gradient(to bottom, transparent 0, #000 6px, #000 calc(100% - 12px), transparent);
   /* A thin scrollbar of its own (no arrows): the standard properties would switch these styles off. */
@@ -467,37 +461,39 @@ pre.log {
   background: rgba(16, 19, 24, 0.8); backdrop-filter: blur(4px); color: var(--text); font: 600 12px/1.4 var(--font);
 }
 .tile:hover .tile-pic { box-shadow: inset 0 0 0 1px var(--line-2), 0 6px 18px rgba(0, 0, 0, 0.35); }
-.tile.selected .tile-pic { box-shadow: 0 0 0 2px var(--accent), 0 8px 22px rgba(0, 0, 0, 0.4); }
+/* A prop the stage is to work on (its choice on the tile is not "Skip": paintChoice) wears the accent's thin outline,
+   as the picture a refinement reads next does (.ot-slot.next). The ring of the prop picked is light, and goes round
+   that outline: a picked prop that is skipped is not taken for a chosen one. */
+.tile { --chosen: 0px; }
+.tile.chosen { --chosen: 1.5px; }
+.tile.chosen .tile-pic { box-shadow: 0 0 0 var(--chosen) var(--accent); }
+.tile.selected .tile-pic {
+  box-shadow: 0 0 0 var(--chosen) var(--accent), 0 0 0 calc(var(--chosen) + 2px) var(--text), 0 8px 22px rgba(0, 0, 0, 0.4);
+}
 /* The prop the workbench shows although none is picked (a later stage follows the work). */
-.tile.shown .tile-pic { box-shadow: 0 0 0 1.5px rgba(139, 125, 255, 0.5); }
+.tile.shown .tile-pic { box-shadow: 0 0 0 var(--chosen) var(--accent), 0 0 0 calc(var(--chosen) + 1.5px) rgba(233, 236, 243, 0.45); }
 .tile:focus-visible .tile-pic { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* A stage's number boxes on the picture, along its bottom edge (view.tileSizes: Retopo's sizes, in thousands of
-   vertices): a row on a dark glass across the tile, the boxes sharing its width, their unit after them. They take
-   none of the list's height. Even in the narrower column (--col-w) a box holds "12.25" at its font with room for the
-   caret, where "k vertices" after three of them no longer fitted. */
-.tile-sizes {
-  position: absolute; left: 10px; right: 10px; bottom: 7px; z-index: 2;
-  display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 4px; border-radius: 10px;
-  background: rgba(16, 19, 24, 0.8); backdrop-filter: blur(4px); cursor: default;
-}
-.tile-size {
-  flex: 1 1 0; min-width: 40px; height: 25px; padding: 0; border-radius: 6px; border: 1px solid var(--line-2);
-  background: var(--field); color: var(--text); text-align: center; outline: none;
-  font: 650 13px/1 var(--font); font-variant-numeric: tabular-nums; transition: border-color 0.12s;
-}
-.tile-size:hover { border-color: var(--text-3); }
-.tile-size:focus { border-color: var(--accent); }
-.tile-sizes-unit { margin-left: 2px; font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
-/* A stage's buttons to pick one of (view.tileChoice: 3D-Refine's Skip | 1024 | 1536, Omni-Texture's Skip | Include): a
-   solid bar along the bottom of a one-picture tile's picture, edge to edge (the tile's padding), as wide on a deck's
-   tile; dark and grey like the panels' switches (.seg), the one picked a lighter grey, and outlined so the bar stands
-   out from any picture. */
-.tile-choice {
+/* A stage's controls on a tile's picture - its buttons to pick one of (view.tileChoice: 3D-Refine's Skip | 1024 | 1536,
+   Omni-Texture's Skip | Include) or its number boxes (view.tileSizes: Retopo's sizes, in thousands of vertices) -: a
+   solid bar along the picture's bottom edge, edge to edge (the tile's padding), dark and grey like the panels' switches
+   (.seg), outlined so it stands out from any picture. It takes none of the list's height. */
+.tile-choice, .tile-sizes {
   position: absolute; left: 4px; right: 4px; bottom: 4px; z-index: 2;
-  display: flex; gap: 2px; padding: 3px; border-radius: 0 0 12px 12px;
+  display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 0 0 12px 12px;
   background: var(--field); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); cursor: default;
 }
-.tile-choice[hidden] { display: none; }
+.tile-choice[hidden], .tile-sizes[hidden] { display: none; }
+/* The number boxes share the bar's width, their unit after them; each as tall as a button of a choice. Even in the
+   narrower column (--col-w) a box holds "12.25" with room for the caret. */
+.tile-sizes { padding-right: 8px; }
+.tile-size {
+  flex: 1 1 0; min-width: 40px; height: 24px; padding: 0; border: 0; border-radius: 7px;
+  background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line-2); color: var(--text); text-align: center; outline: none;
+  font: 600 12px/1 var(--font); font-variant-numeric: tabular-nums; transition: box-shadow 0.12s;
+}
+.tile-size:hover { box-shadow: inset 0 0 0 1px var(--text-3); }
+.tile-size:focus { box-shadow: inset 0 0 0 1px var(--accent); }
+.tile-sizes-unit { margin-left: 4px; font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
 .tile-choice-btn {
   flex: 1 1 0; min-width: 0; height: 24px; padding: 0 3px; border: 0; border-radius: 7px; background: transparent;
   color: var(--text-2); cursor: pointer; font: 600 11.5px/1 var(--font); white-space: nowrap;
@@ -508,21 +504,27 @@ pre.log {
   color: var(--text); background: var(--surface-3); cursor: default;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), inset 0 0 0 1px var(--line-2);
 }
-/* A prop with several views (its 3D model is made from all of them): its picture is the top card of a small
-   fanned deck, two more cards showing along its left and bottom edges. The picture makes room for them (a
-   little smaller, in the top right corner of its place), so the tile keeps its size and the cards stay inside
-   it. The cards start where the picture does: under the tile's padding, the name's 20px line and the gap. */
-.tile.multi { isolation: isolate; }
-.tile.multi .tile-pic { transform: scale(0.88); transform-origin: 100% 0; }
+/* A prop with several views (its 3D model is made from all of them): its picture, as large as a one-picture tile's,
+   is the top card of a small fanned deck; two more cards, turned about the picture's lower right corner, show beside
+   its left edge (in the list's room there: .props-scroll), cut off level with where its lower left corner begins to
+   round (--cut above its bottom edge): nothing of them below it, nor in the room that corner leaves. The cut is the
+   card's own: turned by a, the bottom edge's line runs from its lower right corner up to tan(a) x its width (in 4:3,
+   tan(a) / 0.75 of its height) above its lower left one. The cards start where the picture does: under the tile's
+   padding, the name's 20px line and the gap. They lie outside the tile, so it is always drawn: content-visibility would
+   cut them off at its edge. */
+.tile.multi { isolation: isolate; content-visibility: visible; }
 .tile.multi::before, .tile.multi::after {
-  content: ""; position: absolute; z-index: -1; top: calc(4px + 20px + 5px); right: 4px; pointer-events: none;
-  width: calc((100% - 8px) * 0.88); aspect-ratio: 4 / 3; border-radius: 11px;
-  background: var(--surface-3); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24);
-  transform-origin: 100% 100%; transition: opacity 0.3s;
+  content: ""; position: absolute; z-index: -1; top: calc(4px + 20px + 5px); left: 4px; right: 4px; pointer-events: none;
+  aspect-ratio: 4 / 3; border-radius: 11px; transform-origin: 100% 100%; --cut: 13px;
+  background: var(--surface-3); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24); transition: opacity 0.3s;
 }
-.tile.multi::before { transform: rotate(-6deg); background: var(--surface-2); }
-.tile.multi::after { transform: rotate(-3deg); }
-.tile.multi.selected::before, .tile.multi.selected::after { box-shadow: inset 0 0 0 1px rgba(139, 125, 255, 0.7); }
+.tile.multi::before {
+  transform: rotate(-6deg); background: var(--surface-2);
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--cut)), 0 calc(85.8% - var(--cut)));
+}
+.tile.multi::after { transform: rotate(-3deg); clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--cut)), 0 calc(92.9% - var(--cut))); }
+.tile.multi.chosen::before, .tile.multi.chosen::after { box-shadow: inset 0 0 0 1px rgba(139, 125, 255, 0.7); }
+.tile.multi.selected::before, .tile.multi.selected::after { box-shadow: inset 0 0 0 1px rgba(233, 236, 243, 0.6); }
 .tile.multi.st-unreachable::before, .tile.multi.st-unreachable::after { opacity: 0.38; }
 .tile-head { position: relative; display: flex; align-items: center; min-width: 0; height: 20px; padding: 0 2px; }
 /* The name is as wide as its words (cut short when the tile is narrower): the pencil comes right after it. */
@@ -790,7 +792,7 @@ dialog.modal[open] { animation: dialog-in 0.2s cubic-bezier(.2, .8, .2, 1); }
 /* ---- screen sizes ----------------------------------------------------------------------------------- */
 
 @media (min-width: 1600px) {
-  :root { --col-w: 224px; --bench-left: calc(var(--col-w) + 34px); }
+  :root { --col-w: 190px; --bench-left: calc(var(--col-w) + 34px); }
   .shell { padding: 12px 18px 16px 16px; column-gap: 18px; }
 }
 @media (max-height: 760px) {

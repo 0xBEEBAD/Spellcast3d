@@ -1,4 +1,4 @@
-/* The views that show a prop's model: 3D, Projection and Rig (js/stages/mesh.js, projection.js, rig.js,
+/* The views that show a prop's model: 3D, Projection and All Pivots (js/stages/mesh.js, projection.js, pivots.js,
    preview.js). Loaded after stages.css, whose sv-* card, side panel and 3D preview rules they build on. */
 
 /* The navigation hint, small and quiet in the viewport's bottom-right corner (like the Instant Meshes
@@ -49,8 +49,12 @@
 .sv-mv-body > .progress { width: 100%; }
 .sv-mv-body > .btn .icon { color: var(--accent-2); }
 
-/* Export (.sv-rig): the note under the prop's name. */
-.sv-rig .sv-side-scroll > .sv-empty { padding: 12px 0; }
+/* The Export page (.sv-exporting): how far the saving is, or what came of it, under the prop's name. */
+.ex-box { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.ex-title { font-size: 14px; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
+.ex-box > .progress { width: 100%; }
+.ex-problems { margin: 0; padding-left: 18px; color: var(--warn); font-size: 12.5px; line-height: 1.45; }
+.ex-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ---- painting a model in the viewport: Projection's bake, Omni-Texture's result (js/stages/paintbar.js, paint3d.js) */
 
@@ -122,8 +126,14 @@
 .ot-given-title { font-size: 14px; font-weight: 650; color: var(--text); }
 .ot-given > .hint { margin: -4px 0 0; }
 .ot-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-/* One slot alone (3D-Refine's Front): twice a slot's width, at the left. */
-.ot-given.one > .ot-slots { grid-template-columns: minmax(0, 50%); }
+/* Two slots (3D-Refine's Front and Back): each twice a slot's width. The one whose picture the next refinement reads
+   has the accent's outline, and "next" beside its name. */
+.ot-given.two > .ot-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ot-slot.next > .ot-slot-zone { border-color: var(--accent); }
+.ot-slot-next {
+  display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; cursor: help; vertical-align: 1px;
+  background: var(--accent-soft); color: var(--accent-2); font-size: 10px; font-weight: 700; line-height: 15px;
+}
 .ot-slot { position: relative; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ot-slot-zone {
   aspect-ratio: 1; display: grid; place-items: center; padding: 0; overflow: hidden; cursor: pointer;
@@ -222,7 +232,7 @@
 
 /* ---- 3D (js/stages/mesh.js) ------------------------------------------------------------------------------------- */
 
-/* "Generate 3D" and "Textures: ON | OFF" side by side in the viewport's lower-left corner, over the busy layer like
+/* "Generate 3D" and "Textures now: YES | NO" side by side in the viewport's lower-left corner, over the busy layer like
    Donate, which steps up. */
 .sv-stagebox > .ms-go-row { position: absolute; left: 12px; bottom: 10px; z-index: 6; display: flex; gap: 8px; }
 .sv-stagebox > .ms-go-row[hidden] { display: none; }
@@ -253,6 +263,20 @@
 /* ---- 3D-Refine (js/stages/refine.js): its corner button is the 3D stage's (.ms-go-row) ------------------------ */
 
 .sv-refine .sv-side-scroll > .chip.hi3d { align-self: flex-start; }
+/* "Original | Refined 1 | Refined 2 | …" (refine.js modelSwitch), over the viewport and in the panel's foot: the
+   button of the prop's own model has a small green tick on its upper right corner. Many refinements wrap onto a
+   second row rather than run under the badges on the viewport's left; in the foot the buttons share the width. */
+.rf-sides[hidden] { display: none; }
+.rf-sides .seg { flex-wrap: wrap; justify-content: flex-end; }
+.rf-sides .seg-btn { position: relative; }
+.rf-used {
+  position: absolute; top: -5px; right: -4px; display: grid; place-items: center; width: 14px; height: 14px;
+  border-radius: 50%; background: var(--ok); color: #05281a; box-shadow: 0 0 0 2px var(--field); pointer-events: none;
+}
+.rf-used > .icon { width: 10px; height: 10px; stroke-width: 3; }
+.sv-viewer-tools:has(> .rf-sides) { max-width: calc(100% - 260px); }
+.sv-foot > .rf-sides .seg { justify-content: stretch; }
+.sv-foot > .rf-sides .seg-btn { flex: 1 1 auto; height: 34px; }
 /* Its corner with "... again" is wider than the 3D stage's: the brushes' dock leaves it the room. */
 .sv-refine .sv-stagebox:has(> .ms-go-row:not([hidden])) > .pt-layer > .pt-dock { max-width: calc(100% - 450px); }
 

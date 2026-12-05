@@ -11,6 +11,7 @@ export const viewer = {
   renderer: new StandInRenderer(),
   camera: standInCamera(),
   controls: Object.assign(new EventTarget(), { update() {} }),
+  holdStill() { this.camera.updateMatrixWorld?.(); },
   current: null,
   view: 'all',
   paintHook: null,

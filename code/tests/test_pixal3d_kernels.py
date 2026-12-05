@@ -33,6 +33,7 @@ try:
     from pixal3d.modules import fused, int8, int8mm, old_cards, precision  # noqa: E402
     from pixal3d.modules.sparse.transformer import modulated            # noqa: E402
     from pixal3d.modules.utils import convert_module_to                 # noqa: E402
+    from pixal3d.staged import hi3d                                     # noqa: E402
 finally:
     sys.path.remove(str(paths.PIXAL3D_DIR))
 
@@ -402,3 +403,190 @@ def test_the_dp4a_race_runs_in_a_child_and_a_child_that_fails_keeps_the_shipped_
     found = int8mm.calibrate_dp4a_twins_in_child(torch.device("cpu"))
     assert found["ok"] is False and found["rows"] == "shipped" and "did not finish" in found["error"]
     assert calls == {"shipped": 0, "q4": 0, "f5": 0}                                # nothing ran in this process
+
+
+def test_hi3ds_int8_layers_take_the_cards_own_gemms(monkeypatch: pytest.MonkeyPatch) -> None:
+    """sparc3d's int8 layers take int8mm itself where its GEMM is Triton's (sm_80 on), and on an RTX 20xx or a GTX 10xx
+    hi3d.OldCardGemms: int8mm's dispatching entry with the rows quantised (pixal3d_kernels' tensor-core / dp4a GEMM, or
+    torch._int_mm), per-row scales and fp16 out only. Wiring only (sparc3d's converter is a stand-in): the adapter's
+    arithmetic is the next test's, its check on a card ready()'s."""
+    class OnTheCard(torch.nn.Module):
+        def parameters(self, recurse: bool = True) -> Any:
+            return iter([type("P", (), {"device": type("D", (), {"type": "cuda"})()})()])
+
+    installed: list = []
+    monkeypatch.setattr(int8, "policy", lambda: "detail")
+    monkeypatch.setattr(int8, "available", lambda device: True)
+    monkeypatch.setattr(int8, "_bytes", lambda model: 0)
+    monkeypatch.setitem(sys.modules, "sparc3d", type(sys)("sparc3d"))
+    monkeypatch.setitem(sys.modules, "sparc3d.nn", type(sys)("sparc3d.nn"))
+    fake = type(sys)("sparc3d.nn.int8_linear")
+    fake.install, fake.DEFAULT_POLICY = installed.append, "rows"
+    fake.convert = lambda model, policy: installed.append(policy) or {}
+    monkeypatch.setitem(sys.modules, "sparc3d.nn.int8_linear", fake)
+    sys.modules["sparc3d.nn"].int8_linear = fake
+    model = OnTheCard()
+    for path_, kernels in (("cuda", hi3d.OldCardGemms), ("intmm", hi3d.OldCardGemms), ("triton", int8mm)):
+        installed.clear()
+        monkeypatch.setattr(int8mm, "gemm_path", lambda path_=path_: path_)
+        assert hi3d.int8_convert(model) is model and installed == [kernels, "rows"], path_
+    monkeypatch.setenv("PIXAL3D_HI3D_INT8", "off")
+    installed.clear()
+    assert hi3d.int8_convert(model) is model and installed == []
+
+    xq, xs = torch.zeros((5, 64), dtype=torch.int8), torch.ones(5)
+    for kw in ({"out": "int8"}, {"group": 128}):
+        with pytest.raises(ValueError):
+            hi3d.OldCardGemms.gemm(xq, xs, "wq", "ws", None, **kw)
+    with pytest.raises(ValueError):
+        hi3d.OldCardGemms.gemm(xq, torch.ones((5, 1)), "wq", "ws", None)
+
+
+def test_hi3ds_old_card_gemm_computes_the_layer_on_the_cpu() -> None:
+    """OldCardGemms on the CPU: its quantiser and weight quantiser are int8mm's torch ones (the bits the card's
+    kernels are checked against), and none of int8mm's int8 GEMMs runs without a card - int8mm.int8_linear takes
+    its fallback there, F.linear on the dequantised weight. So this shows the adapter's arithmetic around the GEMM
+    (the scales, the bias, GELU, the fp16 answer of the layer x @ W^T + b) against a float reference, at Hi3D's
+    widths; the integer GEMMs themselves are checked on the cards (ready() at first use, the kernels' own checks)."""
+    g = torch.Generator().manual_seed(4)
+    for k, n in ((2112, 96), (8448, 64)):
+        x = torch.randn((37, k), generator=g).half()
+        w = torch.randn((n, k), generator=g) * 0.05
+        b = torch.randn((n,), generator=g)
+        xq, xs = hi3d.OldCardGemms.quantize_rows(x)
+        rq, rs = int8mm.quantize_rows_torch(x)
+        assert torch.equal(xq, rq) and torch.equal(xs, rs)
+        wq, ws = hi3d.OldCardGemms.quantize_weight(w)
+        for gelu in (False, True):
+            got = hi3d.OldCardGemms.gemm(xq, xs, wq, ws, b, gelu=gelu)
+            want = x.double() @ w.double().t() + b.double()
+            if gelu:
+                want = torch.nn.functional.gelu(want, approximate="tanh")
+            assert got.dtype == torch.float16 and got.shape == (37, n)
+            scale = float(want.abs().max())
+            assert float((got.double() - want).abs().max()) < 0.02 * scale, (k, gelu)   # int8 rows and weights
+
+
+def _exact_linear(x: Any, w_q: torch.Tensor, w_s: torch.Tensor, bias: torch.Tensor, *, gelu: bool = False,
+                  out_dtype: torch.dtype = torch.float16) -> torch.Tensor:
+    """int8mm.int8_linear's answer from its fp64 reference (a stand-in for a card's correct kernel)."""
+    return int8mm.reference(*x, w_q, w_s, bias, gelu).to(out_dtype)
+
+
+def test_hi3ds_old_card_gemms_refuse_a_card_whose_kernel_is_wrong_at_one_width(monkeypatch: pytest.MonkeyPatch):
+    """OldCardGemms.ready on stand-ins of the card's kernel: a correct one passes at every width of Hi3D's blocks;
+    one wrong at a single width (K = 8448: fc2, the width the old kernels lacked a form for) is refused with that
+    width named, as is an fp16 answer that is not the fp32 answer rounded and a quantiser that is not the torch
+    reference's; where int8mm says the card cannot run int8 at all its reason is passed on."""
+    monkeypatch.setattr(int8mm, "ready", lambda device: (True, ""))
+    monkeypatch.setattr(int8mm, "int8_linear", _exact_linear)
+    cpu = torch.device("cpu")
+    assert hi3d.OldCardGemms.ready(cpu) == (True, "")
+
+    def wrong_at_8448(x, w_q, w_s, bias, **kw):
+        y = _exact_linear(x, w_q, w_s, bias, **kw)
+        return y * 1.01 if w_q.shape[1] == 8448 else y
+
+    monkeypatch.setattr(int8mm, "int8_linear", wrong_at_8448)
+    ok, why = hi3d.OldCardGemms.ready(cpu)
+    assert not ok and "K = 8448" in why
+
+    def fp16_not_rounded(x, w_q, w_s, bias, *, gelu=False, out_dtype=torch.float16):
+        y = _exact_linear(x, w_q, w_s, bias, gelu=gelu, out_dtype=out_dtype)
+        return y if out_dtype != torch.float16 else (y.float() * (1 + 2 ** -9)).half()
+
+    monkeypatch.setattr(int8mm, "int8_linear", fp16_not_rounded)
+    ok, why = hi3d.OldCardGemms.ready(cpu)
+    assert not ok and "fp16 output" in why
+    monkeypatch.setattr(int8mm, "int8_linear", _exact_linear)
+    real = int8mm.quantize_rows
+    monkeypatch.setattr(int8mm, "quantize_rows", lambda x, group=0: (real(x, group)[0], real(x, group)[1] * 1.001))
+    ok, why = hi3d.OldCardGemms.ready(cpu)
+    assert not ok and "quantiser" in why and "K = 2112" in why
+    monkeypatch.setattr(int8mm, "ready", lambda device: (False, "no int8 GEMM below sm_61"))
+    assert hi3d.OldCardGemms.ready(cpu) == (False, "no int8 GEMM below sm_61")
+
+
+def test_hi3ds_convolutions_take_spconvs_native_algorithm_where_it_has_no_gemm_kernels(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """spconv's GEMM kernels are prebuilt for sm_75 / 86 / 89 and run from the wheel's PTX on sm_100 / sm_120; a GTX
+    10xx (sm_61) has neither. There alone conv_spconv's path is "products" (the Native algorithm with torch.mm
+    products, which then take spconv's ops.indice_conv's place) and every spconv convolution of a Hi3D network
+    switches to Native; every other card keeps the implicit GEMM and spconv's own ops. Through the real path(), the
+    card named by PIXAL3D_CARD_SM."""
+    spconv = pytest.importorskip("spconv.pytorch")
+    from pixal3d.modules.sparse.conv import conv_spconv
+
+    def network() -> torch.nn.Module:
+        return torch.nn.Sequential(spconv.SubMConv3d(4, 8, 3, algo=spconv.ConvAlgo.MaskImplicitGemm),
+                                   torch.nn.Linear(8, 8),
+                                   spconv.SubMConv3d(8, 4, 3, algo=spconv.ConvAlgo.MaskImplicitGemm))
+
+    def spconv_own(*args: Any, **kwargs: Any) -> None:
+        """Stands for spconv's ops.indice_conv (an earlier test on a GTX 10xx profile may have replaced it already)."""
+    monkeypatch.delenv("PIXAL3D_PRECISION", raising=False)
+    try:
+        for sm, products in (("61", True), ("75", False), ("86", False), ("89", False), ("100", False),
+                             ("120", False)):
+            monkeypatch.setenv("PIXAL3D_CARD_SM", sm)
+            monkeypatch.setattr(conv_spconv, "_torch_products", None)
+            monkeypatch.setattr(conv_spconv.spconv_ops, "indice_conv", spconv_own)
+            precision.reset()
+            model = network()
+            assert (conv_spconv.path() == "products") == products, sm
+            assert hi3d.native_convolutions(model) == (2 if products else 0), sm
+            want = spconv.ConvAlgo.Native if products else spconv.ConvAlgo.MaskImplicitGemm
+            assert [m.algo for m in model.modules() if hasattr(m, "algo")] == [want, want], sm
+            assert (conv_spconv.spconv_ops.indice_conv is conv_spconv.indice_conv_torch) == products, sm
+            assert hi3d.native_convolutions(model) == 0
+    finally:
+        precision.reset()
+
+
+def test_hi3ds_attention_in_fp32_on_a_gtx_10xx() -> None:
+    """hi3d.fp32_attention: one sequence's attention (q [1, N, H, D], k / v [1, L, H, D]) by SDPA on fp32 copies, the
+    answer in q's dtype and layout - self- and cross-attention alike."""
+    g = torch.Generator().manual_seed(0)
+    q = torch.randn((1, 50, 3, 16), generator=g)
+    k, v = torch.randn((1, 20, 3, 16), generator=g), torch.randn((1, 20, 3, 16), generator=g)
+    want = torch.nn.functional.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2),
+                                                            v.transpose(1, 2)).transpose(1, 2)
+    got = hi3d.fp32_attention(q, k, v)
+    assert got.shape == q.shape and torch.allclose(got, want, atol=1e-6)
+    half = hi3d.fp32_attention(q.half(), k.half(), v.half())
+    assert half.dtype == torch.float16 and torch.allclose(half.float(), want, atol=2e-3)
+
+
+def test_hi3ds_attention_on_the_old_cards_pads_the_heads_for_sageattention(monkeypatch: pytest.MonkeyPatch) -> None:
+    """hi3d.old_card_attention: SageAttention's kernel takes heads of 128 channels and scales by 1 / sqrt(128); Hi3D's
+    heads of 96 go in padded with zeros and q times sqrt(128 / 96), which gives the 96-channel attention. The kernel
+    is an exact stand-in here (fp64 SDPA at the kernel's scale): this shows the padding's and the scale's algebra and
+    the fallbacks - fp32 SDPA on a GTX 10xx, the transformer's own path (None) on an RTX 20xx -, not the kernel's
+    accuracy (int8 Q.K^T), which was judged on the cards against real tensors and whole refinements."""
+    from pixal3d.modules import sage
+
+    def kernel(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, int8pv: bool = False) -> torch.Tensor:
+        assert q.shape[-1] == k.shape[-1] == v.shape[-1] == sage.HEAD_DIM
+        return torch.nn.functional.scaled_dot_product_attention(
+            q.double().transpose(1, 2), k.double().transpose(1, 2), v.double().transpose(1, 2),
+            scale=sage.HEAD_DIM ** -0.5).transpose(1, 2).to(q.dtype)
+
+    g = torch.Generator().manual_seed(1)
+    q = torch.randn((1, 100, 3, 96), generator=g, dtype=torch.float64)
+    k, v = torch.randn((1, 80, 3, 96), generator=g, dtype=torch.float64), torch.randn((1, 80, 3, 96), generator=g,
+                                                                                    dtype=torch.float64)
+    want = torch.nn.functional.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2),
+                                                            v.transpose(1, 2)).transpose(1, 2)
+    monkeypatch.setattr(sage, "from_env", lambda: True)
+    monkeypatch.setattr(sage, "ready", lambda device: True)
+    monkeypatch.setattr(sage, "attention", kernel)
+    got = hi3d.old_card_attention(q, k, v)
+    assert got.shape == q.shape and torch.allclose(got, want, rtol=0, atol=1e-12)
+    monkeypatch.setattr(sage, "ready", lambda device: False)
+    for name, answer in (("pascal", "fp32"), ("turing", None)):
+        monkeypatch.setattr(precision, "profile", lambda name=name: type("Profile", (), {"name": name})())
+        got = hi3d.old_card_attention(q.half(), k.half(), v.half())
+        if answer is None:
+            assert got is None
+        else:
+            assert got.dtype == torch.float16 and torch.allclose(got.double(), want, atol=2e-3)

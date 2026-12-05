@@ -34,6 +34,7 @@ from omnitexture_blend import blend
 RES = 128          # the box's texture
 SIZE = 128         # the views' pictures
 GREY = (128, 128, 128)
+FLOOR = ot_sheets.LAYOUTS[ot_sheets.IN_ROWS].floor     # of its size alone: what a view keeps in a sheet
 # (normal, a, b): a x b = normal, so (-a-b, a-b, a+b, -a+b) winds counter-clockwise seen from outside
 FACES = {
     "+Z": ((0, 0, 1), (1, 0, 0), (0, 1, 0)),
@@ -172,6 +173,139 @@ def test_picture_1_is_the_depth_map_and_picture_2_the_model_with_its_own_texture
     assert len(np.unique(shades[:, 0])) > 20
     assert ot_views.DEPTH_FAR == 0.1 and int(shades.max()) == 255 and int(shades.min()) in (25, 26)      # 0.1 x 255
     assert model.mean() < 0.95, "some background is in the picture, and it is black (model: what is not)"
+
+
+def valley(path: Path, inside_out: bool = False) -> Path:
+    """A valley down the model's front, its two sides at a right angle, and a strip far behind it, written as a GLB;
+    inside_out: its normals point into it."""
+    quads = [((-1.0, -1.0, 1.0), (0.0, -1.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 1.0, 1.0), (1.0, 0.0, 1.0)),      # its left side
+             ((0.0, -1.0, 0.0), (1.0, -1.0, 1.0), (1.0, 1.0, 1.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 1.0)),      # its right side
+             ((1.1, -1.0, -3.0), (1.3, -1.0, -3.0), (1.3, 1.0, -3.0), (1.1, 1.0, -3.0), (0.0, 0.0, 1.0))]   # far behind
+    positions, normals, uvs, faces = [], [], [], []
+    for i, (*corners, normal) in enumerate(quads):
+        u0, v0, u1, v1 = island(i)
+        faces += [(len(positions), len(positions) + 1, len(positions) + 2),
+                  (len(positions), len(positions) + 2, len(positions) + 3)]
+        positions += corners
+        normals += [np.array(normal) / np.linalg.norm(normal) * (-1.0 if inside_out else 1.0)] * 4
+        uvs += [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+    buffer = io.BytesIO()
+    Image.new("RGB", (RES, RES), GREY).save(buffer, "PNG")
+    material = glb.Material(name="valley", base_color=glb.Texture(buffer.getvalue(), "basecolor"), metallic_factor=0.0)
+    glb.write_glb(path, [glb.Primitive(positions=np.array(positions), normals=np.array(normals),
+                                       faces=np.array(faces), uv=np.array(uvs))], [material])
+    return path
+
+
+def test_the_depth_map_is_shaded_by_ambient_occlusion_which_shows_a_crease(tmp_path: Path) -> None:
+    """A valley down the model's front, its two sides at a right angle, and a strip far behind it: by its depth
+    alone the valley's bottom is only where two even ramps meet. Shaded, it is a dark line - the surface there is
+    half closed in by the other side -, while further from it than the occlusion reaches the greys are the
+    depth's own. The model stays lighter than the background, however deep the shade. A model with its normals
+    inside out (an imported one may have them so) is shaded the same, not all in shade."""
+    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]))) == [255, 140, 26]
+    assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]), np.array([0.5, 1.0, 0.0]))) == [140, 140, 26]
+    work = tmp_path / "work"
+    work.mkdir()
+    inside_out = w.Prop(valley(tmp_path / "inside-out.glb", inside_out=True), work, SIZE, 1)
+    try:
+        turned = np.asarray(Image.open(inside_out.view(0)["render"]).convert("L")).astype(int)
+    finally:
+        inside_out.close()
+    prop = w.Prop(valley(tmp_path / "valley.glb"), work, SIZE, 1)
+    try:
+        cam = prop.cameras[0]
+        shaded = np.asarray(Image.open(prop.view(0)["render"]).convert("L")).astype(int)
+        depth = prop.sight(0).depth
+        unshaded = np.zeros_like(shaded)
+        unshaded[np.isfinite(depth)] = ot_views.depth_grey(depth[np.isfinite(depth)])
+        row = cam.height // 2
+
+        def at(picture: np.ndarray, x: float) -> int:
+            return int(picture[row, int(((np.array([x, 0.0, 0.0]) - cam.eye) @ cam.right - cam.left) * cam.ppu)])
+
+        assert 0.1 < ot_views.OCCLUSION_REACH * prop.scene.diag < 0.3
+        for x in (-0.04, 0.04):
+            assert at(shaded, x) < at(unshaded, x) - 60, "beside the valley's bottom: half closed in"
+            assert at(shaded, x) < at(shaded, 3 * x) < at(shaded, 12 * x)
+        for x in (-0.8, -0.5, 0.5, 0.8, 1.2):
+            assert at(shaded, x) == at(unshaded, x) > 0, "out of the occlusion's reach: the depth's own grey"
+        assert ((shaded > 0) == (unshaded > 0)).all() and int(shaded[shaded > 0].min()) in (25, 26)
+        assert np.array_equal(turned, shaded)
+        # A sheet's views are shaded side by side, each as it is alone.
+        sheet = w.Prop(tmp_path / "valley.glb", work, SIZE, 1)
+        try:
+            assert np.array_equal(np.asarray(Image.open(sheet.sheet(0, mask=False)["render"]).convert("L")), shaded)
+        finally:
+            sheet.close()
+    finally:
+        prop.close()
+
+
+def test_a_load_whose_pictures_show_the_depth_maps_has_them_made_as_the_cameras_are_looked_through(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job's load says its pictures show the depth maps ("depth"): each view's is made as the view is looked
+    through ahead, from the rays its sight is read from, so a picture asked for casts and shades nothing - the
+    first one waits for no occlusion, and a worker started for a job's next prop has them made by its turn. The
+    pictures are byte for byte those of a load that does not say so, which makes none before it is asked (a
+    result composed again shows none)."""
+    glb_path = box(tmp_path / "box.glb")
+
+    def unasked(*args: Any) -> None:
+        raise AssertionError("made again for a picture")
+
+    pictures: dict[bool, list[bytes]] = {}
+    for depth in (False, True):
+        load = {"cmd": "load", "glb": str(glb_path), "work": str(tmp_path / f"work{depth:d}"), "size": SIZE,
+                "views": 3, "together": [SIZE, 2 * SIZE], **({"depth": True} if depth else {})}
+        prop = w._load(load)
+        try:
+            for early in list(prop._sights.values()):
+                early.result()
+            assert sorted(prop.shades) == ([0, 1, 2] if depth else [])
+            if depth:
+                monkeypatch.setattr(w, "meet", unasked)
+                monkeypatch.setattr(w, "openness", unasked)
+            pictures[depth] = [Path(prop.sheet(j, mask=False)["render"]).read_bytes() for j in range(len(prop.sheets))]
+        finally:
+            prop.close()
+    assert pictures[True] == pictures[False] and pictures[True]
+
+
+def test_a_first_picture_waits_for_its_own_sheets_views_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Of what the worker makes ahead, a job's first picture waits for its own sheet's views alone: those are looked
+    through before any other sheet's, whatever their numbers, and all at once, however many more than SEEING they
+    are; and its pictures are drawn while the other sheets' cameras are still looked through."""
+    model = box(tmp_path / "box.glb")
+    meet = w.meet
+    monkeypatch.setattr(w, "SEEING", 2)
+    at_once = threading.Barrier(6, timeout=30)          # (broken unless six cameras are looked through together)
+    begun: list[ot_views.Camera] = []
+    let_go: list[ot_views.Camera] = []                  # a later sheet's cameras, held, that waited in vain
+
+    def watched(cam: ot_views.Camera, scene: Any, mesh: Any) -> ot_views.Met:
+        begun.append(cam)
+        if len(sheets) == 1:
+            at_once.wait()
+        elif len(begun) > len(sheets[0]) and not later.wait(30):
+            let_go.append(cam)
+        return meet(cam, scene, mesh)
+
+    monkeypatch.setattr(w, "meet", watched)
+    for together, sheets in (([SIZE, 2 * SIZE, 4 * SIZE], [[0, 1, 2, 3, 4, 5]]),
+                             ([SIZE, 2 * SIZE], [[0, 2], [1, 5, 3, 4]])):
+        work = tmp_path / f"work{len(together)}"
+        work.mkdir()
+        begun.clear()
+        later = threading.Event()
+        prop = w.Prop(model, work, SIZE, 6, together=together, depth_shown=True)
+        try:
+            assert [sheet.views for sheet in prop.sheets] == sheets
+            assert Path(prop.sheet(0, mask=False)["render"]).is_file() and not let_go
+            assert {id(cam) for cam in begun[:len(sheets[0])]} == {id(prop.cameras[k]) for k in sheets[0]}
+        finally:
+            later.set()
+            prop.close()
 
 
 def test_the_settings_test_may_show_the_models_own_texture_in_place_of_the_depth_map(prop: w.Prop) -> None:
@@ -906,16 +1040,18 @@ def test_two_views_painted_together_lie_in_one_sheet_and_each_takes_its_own_part
     try:
         assert len(prop.sheets) == 1 and prop.sheets[0].views == [0, 1]
         side = prop.sheets[0].side
-        assert side == 2 * SIZE and ot_sheets.FIT <= prop.sheets[0].scale < 1.2, "no larger a sheet than the views need"
+        assert side == 2 * SIZE and 1.0 <= prop.sheets[0].scale < 1.2, "no larger a sheet than the views need"
         alone = ot_views.camera_alone(prop.mesh.positions, 0.0, 0.0, SIZE)
         assert abs(prop.cameras[0].ppu / alone.ppu - prop.sheets[0].scale) < 1e-6
         assert prop.cameras[0].ppu == prop.cameras[1].ppu, "one scale for all of a sheet's views"
         made = prop.sheet(0)
         assert made["size"] == side and [view["name"] for view in made["views"]] == ["front", "back"]
         (fx, fy, fw, fh), (bx, by, bw, bh) = (view["window"] for view in made["views"])
-        room = ot_sheets.GAP * side - 2 * ot_sheets.PAD - side / 128     # (the windows' padding, a cell of the layout's grid)
-        assert max(bx - (fx + fw), by - (fy + fh)) >= room, "the gap apart: beside each other, or one above the other"
-        assert min(fx, fy, bx, by, side - fx - fw, side - fy - fh, side - bx - bw, side - by - bh) >= room
+        outline_px = prop.cameras[0].ppu * outline_unit(prop)       # a pixel of the layout's outlines, in the sheet
+        assert max(bx - (fx + fw), by - (fy + fh)) >= ot_sheets.BETWEEN * outline_px - 2 * ot_sheets.PAD - 1, \
+            "the gap apart (but the windows' padding): beside each other, or one above the other"
+        assert min(fx, fy, bx, by, side - fx - fw, side - fy - fh, side - bx - bw, side - by - bh) \
+            >= ot_sheets.EDGE * outline_px - ot_sheets.PAD - 1
         for key in ("render", "model", "mask"):
             picture = np.asarray(Image.open(made[key]).convert("L"))
             assert picture.shape == (side, side)
@@ -936,6 +1072,7 @@ def test_two_views_painted_together_lie_in_one_sheet_and_each_takes_its_own_part
         result = prop.finish(tmp_path / "out.glb")
         assert result["stats"]["sheets"] == [{"side": side, "views": ["front", "back"],
                                               "scale": round(prop.sheets[0].scale, 3), "matched": 0}]
+        assert result["stats"]["layout"] == prop.loaded()["layout"] == ot_sheets.IN_ROWS, "what composes it again asks for"
         assert [view["name"] for view in result["stats"]["views"]] == ["front", "back"]
         with Image.open(work / "whole.png") as whole:
             assert whole.size == (side, side)
@@ -1094,11 +1231,37 @@ def test_six_views_together_paint_each_face_from_its_best_camera_as_alone(tmp_pa
         prop.close()
 
 
+def outline_unit(prop: w.Prop) -> float:
+    """What a pixel of the outlines the prop's layout is found from spans, in the model's units."""
+    return max(max(x1 - x0, y1 - y0) for _, (x0, x1, y0, y1) in (
+        ot_views.frame(prop.mesh.positions, azimuth, elevation) for _, _, azimuth, elevation in prop.sides)) / ot_sheets.OUTLINE
+
+
+def test_a_result_painted_on_the_grid_is_laid_out_again_as_it_was(tmp_path: Path) -> None:
+    """A result is composed again from its paintings, so its views must lie where they were painted: asked for the
+    layout of results from before the views stood in rows, the worker gives the box's front and back the windows
+    it gave them then - 3 % of the sheet apart, so a little smaller - and says so."""
+    work = tmp_path / "work"
+    work.mkdir()
+    glb = box(tmp_path / "box.glb")
+    sides = [SIZE, 2 * SIZE, 4 * SIZE]
+    then, now = w.Prop(glb, work, SIZE, 2, together=sides, layout=ot_sheets.ON_GRID), w.Prop(glb, work, SIZE, 2, together=sides)
+    try:
+        loaded = then.loaded()
+        assert (loaded["layout"], now.loaded()["layout"]) == (ot_sheets.ON_GRID, ot_sheets.IN_ROWS)
+        assert loaded["sheets"] == [{"size": 2 * SIZE, "views": [0, 1], "scale": 1.132}]
+        assert loaded["windows"] == [[58, 6, 140, 120], [58, 130, 140, 120]]
+        assert then.sheets[0].scale < now.sheets[0].scale
+    finally:
+        then.close()
+        now.close()
+
+
 def test_every_view_of_a_sheet_keeps_its_own_size_and_the_sheets_come_in_the_views_order(tmp_path: Path) -> None:
     """A pillar from all eight cameras, in sheets no larger than a single view's picture: from above and below it
     is far larger alone than from the side, so those two never share a sheet with the cameras around it (there
-    they would be shrunk to the others' scale); every view keeps FLOOR of its own size alone; and the sheets are
-    painted in the views' order - the front's first - whatever order the layout looked through them in."""
+    they would be shrunk to the others' scale); every view keeps the layout's floor of its own size alone; and the
+    sheets are painted in the views' order - the front's first - whatever order the layout looked through them in."""
     work = tmp_path / "work"
     work.mkdir()
     prop = w.Prop(box(tmp_path / "pillar.glb", (1.0, 4.0, 1.0)), work, SIZE, 8, together=[SIZE])
@@ -1113,9 +1276,9 @@ def test_every_view_of_a_sheet_keeps_its_own_size_and_the_sheets_come_in_the_vie
                 _, _, azimuth, elevation = ot_views.VIEWS[k]
                 alone = ot_views.camera_alone(prop.mesh.positions, azimuth, elevation, SIZE)
                 kept.append(prop.cameras[k].ppu / alone.ppu)
-            assert min(kept) >= ot_sheets.FLOOR - 1e-9 and abs(sheet.scale - min(kept)) < 1e-6, (sheet.views, kept)
+            assert min(kept) >= FLOOR - 1e-9 and abs(sheet.scale - min(kept)) < 1e-6, (sheet.views, kept)
             assert len(sheet.views) == 1 or not {6, 7} & set(sheet.views) or set(sheet.views) <= {6, 7}
-        assert ot_sheets.FLOOR == 0.9
+        assert FLOOR == 0.9
     finally:
         prop.close()
 
@@ -1132,7 +1295,7 @@ def test_the_views_that_fit_together_are_found_whatever_their_order(tmp_path: Pa
     prop = w.Prop(box(tmp_path / "beam.glb", (0.3, 0.3, 3.0)), work, SIZE, 6, together=[SIZE])
     try:
         assert sorted(sorted(sheet.views) for sheet in prop.sheets) == [[0, 1], [2, 5], [3, 4]]
-        assert all(sheet.scale >= ot_sheets.FLOOR - 1e-9 for sheet in prop.sheets)
+        assert all(sheet.scale >= FLOOR - 1e-9 for sheet in prop.sheets)
         assert [min(sheet.views) for sheet in prop.sheets] == [0, 2, 3], "the sheets in the views' order"
     finally:
         prop.close()
@@ -1318,6 +1481,116 @@ def test_a_later_picture_goes_on_in_the_earlier_ones_tone_whatever_its_backgroun
     for label in ("white", "black"):
         assert seen[label][1] == pairs and np.array_equal(seen[label][0], side), label
     assert seen["apart"][1] == 0 and (seen["apart"][0] == later).all(), "told to leave them: its own colour"
+
+
+def test_a_pictures_tone_is_then_read_place_by_place_on_the_model() -> None:
+    """tone_by_place: a picture in the earlier ones' tone overall, but a quarter darker than them on one part of
+    the model (the Ork's top view on his upper back) - its gains there bring it up to them, leave the rest as it
+    is, and change evenly from the one part to the other; a part it alone shows takes the change of the shared
+    surface next to it. Texel by texel the two pictures differ far more than that (each has its own detail), so
+    the dark part's texels are told by that part's own middle difference: set against the whole picture's, most
+    of them would count as another thing. Too little lit surface in common: None."""
+    rng = np.random.default_rng(5)
+    side = 240
+    x, y = (v.reshape(-1) for v in np.meshgrid(np.linspace(0, 1, side), np.linspace(0, 1, side)))
+    points = np.stack([x, y, np.zeros_like(x)], axis=1)
+    dark = x < 0.3
+    ours = np.clip(np.array((95, 140, 60)) * rng.uniform(0.75, 1.3, (len(x), 1)), 0, 255).astype(np.uint8)
+    theirs = np.clip(np.array((95, 140, 60)) * rng.uniform(0.75, 1.3, (len(x), 1)) * np.where(dark, 0.86, 1.0)[:, None],
+                     0, 255).astype(np.uint8)                    # (levels: 0.86 ** 2.2 = 0.72 of the light)
+    both = y < 0.8                                              # the strip above is the later picture's alone
+    gains = ot_tone.tone_by_place(points, theirs, ours, both)
+    assert gains.shape == (len(x), 3) and gains.dtype == np.float32
+
+    def off(part: np.ndarray, gains: np.ndarray) -> float:
+        """How far the later picture's light lies from the earlier ones' on a part (their sums: 0 the same)."""
+        light = lambda rgb: float((ot_tone._linear(rgb) @ ot_tone.LUMA).sum())
+        return light(ot_tone.retone(theirs[part], gains[part])) / light(ours[part]) - 1.0
+
+    inner_dark, inner_light = x < 0.2, x > 0.45
+    assert off(inner_dark & both, np.ones_like(gains)) < -0.25, "as it came: a quarter darker there"
+    assert abs(off(inner_dark & both, gains)) < 0.03 and abs(off(inner_light & both, gains)) < 0.03
+    alone = ~both & (y < 0.83)                                 # (right beside the surface both show)
+    assert abs(float(gains[alone & inner_dark].mean()) - float(gains[both & inner_dark].mean())) < 0.06, \
+        "its own part beside the dark one: that part's change"
+    assert abs(float(gains[alone & inner_light].mean()) - 1.0) < 0.04
+    far = ~both & (y > 0.97) & inner_dark                       # deeper into its own part: of more of the surroundings
+    assert 1.05 < float(gains[far].mean()) < float(gains[alone & inner_dark].mean()) - 0.05
+    across = gains.reshape(side, side, 3)[side * 2 // 5, :, 1]  # along a line from the dark part into the rest
+    assert np.abs(np.diff(across)).max() < 0.05, "no step: the change goes over evenly"
+    # A part too far apart to be one tone's difference is changed by AGREE_LIMIT at the most.
+    darker = theirs.copy()
+    darker[dark] = (theirs[dark] * 0.55).astype(np.uint8)
+    capped = ot_tone.tone_by_place(points, darker, ours, both)
+    assert float(capped.max()) <= ot_tone.AGREE_LIMIT[1] + 1e-6 < float(capped[inner_dark & both].mean()) + 0.05
+    assert ot_tone.tone_by_place(points[:900], theirs[:900], ours[:900], both[:900]) is None, "too little in common"
+    # Where the two show other things - a lamp in the earlier ones, none in this one - the patch has few texels that
+    # differ as most of its do, and takes the change of the surface around it: the lamp is not laid into this one.
+    lamp = (np.abs(x - 0.7) < 0.04) & (np.abs(y - 0.4) < 0.04)
+    lit = ours.copy()
+    lit[lamp] = rng.integers(0, 256, (int(lamp.sum()), 3))
+    assert np.abs(ot_tone.tone_by_place(points, theirs, lit, both)[lamp] - 1.0).max() < 0.12
+
+
+def test_a_later_pictures_own_part_takes_the_tone_the_earlier_ones_have_next_to_it(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The box's front painted lighter above than below, then the front right view in one colour between the two:
+    one change for the whole picture cannot make it meet the front both above and below. Read place by place it
+    does, and the side face - the front right picture's alone - comes out lighter above than below beside the
+    front, as the front is there; the picture kept of what went on shows the same. Without that step the side is
+    one colour."""
+    monkeypatch.setattr(ot_tone, "AGREE_PAIRS", 500)                # (the box's faces are small: 128 px of texture)
+    above, below, between = (150, 160, 180), (110, 118, 132), (128, 137, 154)
+    seen = {}
+    for label in ("by place", "whole picture alone"):
+        if label != "by place":
+            monkeypatch.setattr(w, "tone_by_place", lambda *given: None)
+        work = tmp_path / label
+        work.mkdir()
+        prop = w.Prop(box(tmp_path / f"{label}.glb"), work, SIZE, 3)
+        try:
+            for k in (0, 1):
+                prop.view(k)
+                picture = np.empty((SIZE, SIZE, 3), np.uint8)
+                picture[:SIZE // 2], picture[SIZE // 2:] = above, below
+                Image.fromarray(picture).save(work / f"{k}.png")
+                prop.project(k, work / f"{k}.png")
+            prop.view(2)
+            prop.project(2, solid(work / "2.png", between), keep=work / "went-on.png")
+            # the side face's texels beside the front (its island's first columns: FACES' +X runs from +z), above
+            # and below the box's middle
+            u0, v0, u1, v1 = island(list(FACES).index("+X"))
+            cols = np.arange(int(u0 * RES) + 3, int((u0 + (u1 - u0) * 0.2) * RES))
+            top, mid, bottom = (int((1 - v) * RES) for v in (v1, (v0 + v1) / 2, v0))
+            part = lambda rows: prop.paint[(rows[:, None] * RES + cols[None, :]).reshape(-1)]
+            light = lambda colours: float((ot_tone._linear(colours) @ ot_tone.LUMA).mean())
+            went = np.asarray(Image.open(work / "went-on.png").convert("RGB"))
+            assert tuple(went[1, 1]) == between, "the picture's empty part stays as it came"
+            shown = lambda rows: prop.shown[np.searchsorted(prop.texel, (rows[:, None] * RES + cols[None, :]).reshape(-1))]
+            if label == "by place":     # (what a picture after this one would be matched to: as it went on)
+                assert light(shown(np.arange(top + 6, mid - 6))) > 1.4 * light(shown(np.arange(mid + 6, bottom - 6)))
+            seen[label] = (light(part(np.arange(top + 6, mid - 6))) / light(part(np.arange(mid + 6, bottom - 6))),
+                           prop.matched[prop.sheet_of[2]],
+                           light(went[SIZE // 4:SIZE // 2 - 8]) / light(went[SIZE // 2 + 8:3 * SIZE // 4]))
+        finally:
+            prop.close()
+    by_place, alone = seen["by place"], seen["whole picture alone"]
+    assert by_place[1] > 500 and alone[1] == by_place[1]
+    assert abs(alone[0] - 1.0) < 0.01, "one change for the whole picture: the side in one colour"
+    assert by_place[0] > 1.4, f"lighter above than below, as the front beside it: {by_place[0]}"
+    assert by_place[2] > 1.2 and abs(alone[2] - 1.0) < 0.01, f"the picture kept shows what went on: {by_place[2]}"
+
+
+def test_texels_gains_become_a_pictures_also_one_larger_than_its_sheet() -> None:
+    """_pictured: a pixel of the sheet has the mean of the gains of the texels read in it, one none is read in the
+    gains around it; of a picture twice the sheet's side (the detail pass's), every pixel of that sheet pixel."""
+    gains = np.array([[2.0, 2.0, 2.0], [4.0, 4.0, 4.0], [1.0, 1.0, 1.0]], np.float32)
+    plain = w._pictured(gains, np.array([5, 5, 10]), 4, 1)             # two texels in (1, 1), one in (2, 2)
+    assert plain.shape == (4, 4, 3) and plain[1, 1].tolist() == [3.0] * 3 and plain[2, 2].tolist() == [1.0] * 3
+    assert 1.0 < plain[0, 0, 0] <= 3.0, "filled from those around it"
+    twice = w._pictured(gains, np.array([2 * 8 + 2, 3 * 8 + 3, 5 * 8 + 4]), 8, 2)    # the same sheet pixels, in a picture of 8
+    assert twice.shape == (8, 8, 3) and np.array_equal(twice[::2, ::2], plain)
+    assert np.array_equal(twice[2:4, 2:4], np.full((2, 2, 3), 3.0, np.float32))
 
 
 def test_what_no_camera_painted_takes_the_paintings_tone_in_the_finished_model(tmp_path: Path) -> None:
@@ -2421,7 +2694,8 @@ def test_a_picture_is_mirrored_without_a_model(tmp_path: Path) -> None:
 
 def test_the_props_other_pictures_stand_together_in_one_without_a_model(tmp_path: Path) -> None:
     """The examples after the front share one picture: each cut to what it shows, all at one scale, on white - tall
-    figures side by side in a row, wide ones one above the other -, none over another."""
+    figures side by side in a row, wide ones one above the other -, none over another, and as large as the picture
+    lets them: Qwen-Image sees it small, and its white shows it nothing."""
     def figure(name: str, width: int, height: int, colour: tuple[int, int, int]) -> Path:
         pixels = np.zeros((300, 300, 4), np.uint8)              # see-through around what it shows
         pixels[20:20 + height, 30:30 + width] = (*colour, 255)
@@ -2446,11 +2720,53 @@ def test_the_props_other_pictures_stand_together_in_one_without_a_model(tmp_path
         sizes = {(x1 - x0, y1 - y0) for x0, y0, x1, y1 in boxes}
         assert len(sizes) == 1, "all at one scale"
         (wide, high), = sizes
-        assert max(wide, high) > 900 and abs(wide / high - width / height) < 0.02, "as large as a third of it lets"
+        assert max(wide, high) > 950 and abs(wide / high - width / height) < 0.02, "as large as the picture lets"
         along = 0 if case == "tall" else 1                      # tall ones in a row, wide ones in a column
         starts = sorted(box[along] for box in boxes)
-        assert all(b - a >= (wide, high)[along] for a, b in zip(starts, starts[1:])), "none over another"
+        between = w.TOGETHER_GAP * max(wide, high)              # the white left between two of them, at the least
+        apart = [b - a - (wide, high)[along] for a, b in zip(starts, starts[1:])]
+        assert min(apart) > between - 6 and abs(apart[0] - apart[1]) < 6, "apart, the room left shared out evenly"
+        assert abs(starts[0] - (1024 - starts[-1] - (wide, high)[along])) < 6
         assert tuple(sheet[2, 2]) == (255, 255, 255)
+
+
+def test_examples_are_moved_together_by_their_outlines_and_one_alone_fills_its_picture(tmp_path: Path) -> None:
+    """Two figures whose boxes would keep them far apart - one's arm high on its right, the other's low on its
+    left - stand by their outlines: the arm over the room the other leaves, TOGETHER_GAP of white between them
+    everywhere (also aslant), so they still read as two. One picture alone: its figure as large as the picture
+    lets it."""
+    def figure(name: str, arm_rows: slice, arm_cols: slice, body_cols: slice, colour: tuple[int, int, int],
+               rows: slice = slice(40, 360)) -> Path:
+        pixels = np.zeros((400, 300, 4), np.uint8)
+        pixels[rows, body_cols] = (*colour, 255)
+        pixels[arm_rows, arm_cols] = (*colour, 255)
+        Image.fromarray(pixels, "RGBA").save(tmp_path / name)
+        return tmp_path / name
+
+    red = figure("red.png", slice(40, 100), slice(40, 240), slice(40, 100), (255, 0, 0))       # its arm high, to the right
+    # (shorter, its arm low and to the left: beside the red one its top lies under the red arm - moved under it, the
+    # two would be far nearer than the gap, though no line of the row holds both there)
+    green = figure("green.png", slice(260, 320), slice(150, 260), slice(200, 260), (0, 255, 0), rows=slice(140, 320))
+    sheet = np.asarray(Image.open(w.together([red, green], tmp_path / "two.png"))).astype(int)
+    reds, greens = (np.abs(sheet - colour).sum(2) < 60 for colour in ((255, 0, 0), (0, 255, 0)))
+    box = lambda mask: (np.nonzero(mask.any(axis=0))[0][[0, -1]], np.nonzero(mask.any(axis=1))[0][[0, -1]])
+    (red_x, red_y), (green_x, _green_y) = box(reds), box(greens)
+    tall = red_y[1] + 1 - red_y[0]
+    assert tall > 0.9 * 1024, "as tall as the picture lets them"
+    assert green_x[0] < red_x[1], "the one's arm reaches over the room the other leaves: their boxes overlap"
+    gap = w.TOGETHER_GAP * tall                             # (the figures are taller than wide)
+    assert not (ot_masks.grow(reds, int(gap) - 4) & greens).any(), "white between their outlines everywhere"
+    alone = np.asarray(Image.open(w.together([red], tmp_path / "one.png"))).astype(int)
+    (x0, x1), (y0, y1) = box(np.abs(alone - (255, 0, 0)).sum(2) < 60)
+    assert y1 + 1 - y0 > 0.93 * 1024 and abs((x0 + x1) / 2 - 512) < 4 and tuple(alone[2, 2]) == (255, 255, 255)
+    # A picture with nothing see-through (one the artist gave, on its own ground) has no figure to cut out: alone
+    # it goes as it is, not made smaller for a rim of white.
+    given = np.full((300, 200, 3), (90, 90, 90), np.uint8)
+    given[60:240, 50:150] = (255, 0, 0)
+    Image.fromarray(given).save(tmp_path / "given.jpg", quality=100, subsampling=0)
+    with Image.open(tmp_path / "given.jpg") as source:
+        as_given = np.asarray(source.convert("RGB"))
+    assert np.array_equal(np.asarray(Image.open(w.together([tmp_path / "given.jpg"], tmp_path / "same.png"))), as_given)
 
 
 def test_the_settings_test_blurs_the_props_pictures_without_a_model(tmp_path: Path) -> None:

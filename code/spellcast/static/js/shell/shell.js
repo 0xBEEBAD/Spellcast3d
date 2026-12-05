@@ -406,6 +406,7 @@ export async function mountShell(host) {
   on('status', refresh);
   on('status', warmStage);
   on('models', refresh);
+  on('export', refresh);        // (the Export page's saving went on to the next prop)
   // A stage changed what a prop is (Images: its picture picked, or a picture made a prop): its tile rings.
   on('pulse-prop', ({ id } = {}) => {
     list.reveal(id, true);

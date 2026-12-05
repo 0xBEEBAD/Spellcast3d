@@ -37,7 +37,7 @@ from .jobs import JobError, JobQueue
 from .procman import INSTALLING, NOT_INSTALLED, READY, UNSUPPORTED, ProcessManager, ToolError, ToolProcess
 from .projects import (MAX_IMAGE_UPLOADS, MAX_IMPORT_FILES, MAX_MODEL_UPLOAD_BYTES, MAX_PAINT_BYTES, MAX_PAINT_SIZE,
                        MAX_REFERENCES, MAX_SHAPE_VERTICES, MAX_THUMB_BYTES, MAX_UPLOAD_BYTES, MAX_VIEWPORT_BYTES,
-                       ProjectError,
+                       REFINE_SIDES, ProjectError,
                        ProjectStore, box_name_from_file, save_model_files, omnitexture_fresh, omnitexture_own,
                        retopo_size_of, too_many_references)
 from .settings import SettingsError, SettingsStore
@@ -232,11 +232,12 @@ class Hub:
             raise ProjectError("This prop is being OmniTextured. Wait until it is done.", 409)
         self.check_not_fading(project, [prop_id])
 
-    def check_front_stays(self, project: str, prop_id: str, side: Any) -> None:
-        """409 while a 3D job of the prop waits or runs, for its Front picture: a refinement reads its shape by it."""
-        if side == "front" and prop_id in self.jobs.active_props(project, "mesh"):
-            raise ProjectError("This prop's 3D model is being made or refined, by its Front picture. Wait until it is "
-                               "done.", 409)
+    def check_shape_pictures_stay(self, project: str, prop_id: str, side: Any) -> None:
+        """409 while a 3D job of the prop waits or runs, for its Front and Back pictures: a refinement reads its shape
+        by one of them."""
+        if side in REFINE_SIDES and prop_id in self.jobs.active_props(project, "mesh"):
+            raise ProjectError("This prop's 3D model is being made or refined, by its Front or Back picture. Wait until "
+                               "it is done.", 409)
 
     def check_not_fading(self, project: Any, prop_ids: Any) -> None:
         """409 while the Omni-Texture of one of the props is being made again without the image generator (a
@@ -401,7 +402,7 @@ class Hub:
     def check_model_stays(self, project: str, prop_id: str, status: int = 409,
                           then: str = "Wait until that is done.") -> None:
         """`status` while a job of the prop waits or runs that replaces its 3D model or reads it (MODEL_STAGES): the
-        model's file must not change under it - by a brush, a reset to the original, another import."""
+        model's file must not change under it - by a brush, another of its kept models picked, another import."""
         if any(prop_id in self.jobs.active_props(project, stage) for stage in MODEL_STAGES):
             raise ProjectError(f"This prop is being worked on, so its 3D model cannot change now. {then}", status)
 
@@ -1019,12 +1020,15 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         return saved.answer(opened)
 
     @app.post("/api/projects/{project}/export-all")
-    async def export_all(project: str, request: Request) -> dict[str, Any]:
+    async def export_all(project: str, body: dict[str, Any] | None = Body(None)) -> dict[str, Any]:
         """Every prop's best result (the bake, else the retopo, else the 3D model) into the project's export
-        folder, each prop in its own folder there -> {"folder", "folder_path", "files", "props", "opened": false,
-        "warnings"}. The folder is not opened: the artist goes on to the Export stage to place the props, and its
-        panel has the button that opens it."""
-        saved = await saving(project, lambda: hub.exporter.save_all(project))
+        folder, each prop in its own folder there - or {"props": [prop ids]} those alone (the Export page saves them
+        one by one, to say how far it is) -> {"folder", "folder_path", "files", "props", "opened": false,
+        "warnings"}. The folder is not opened: the Export page has the button that opens it."""
+        only = (body or {}).get("props")
+        if only is not None and not (isinstance(only, list) and all(isinstance(i, str) for i in only)):
+            raise ProjectError("Name the props to save by their ids.")
+        saved = await saving(project, lambda: hub.exporter.save_all(project, only))
         return {**saved.answer(False), "props": saved.props, "warnings": saved.warnings}
 
     @app.post("/api/pick-folder")
@@ -1141,15 +1145,17 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                 hub.check_sculpt(project, prop_id)
                 return await asyncio.to_thread(hub.store.unsculpt, project, prop_id, glb)
 
-    @app.post("/api/projects/{project}/props/{prop_id}/mesh/unrefine")
-    async def unrefine_model(project: str, prop_id: str, glb: str) -> dict[str, Any]:
-        """The prop's 3D model (?glb=) is again the one it was before Hi3D refined it -> the prop, without
-        mesh.refined (ProjectStore.unrefine). 404 never refined, 409 made again meanwhile or a job of the prop
-        waiting or running (check_model_stays), 423 the file held by another program."""
+    @app.post("/api/projects/{project}/props/{prop_id}/mesh/refinement")
+    async def use_refinement(project: str, prop_id: str, glb: str, use: int) -> dict[str, Any]:
+        """One of the models kept of the prop becomes its 3D model, in the place of ?glb= (the one on the page):
+        ?use=0 the model as it was made, n the one the n-th pass of its refinements made -> the prop
+        (ProjectStore.use_refinement); the model that was the prop's is kept in its turn. 404 not kept, 409 made
+        again meanwhile or a job of the prop waiting or running (check_model_stays), 423 a file held by another
+        program."""
         async with hub.export_lock:
             with hub.importing_into(project):
                 hub.check_model_stays(project, prop_id)
-                return await asyncio.to_thread(hub.store.unrefine, project, prop_id, glb)
+                return await asyncio.to_thread(hub.store.use_refinement, project, prop_id, glb, use)
 
     @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/mask")
     async def put_omnitexture_mask(project: str, prop_id: str, request: Request, glb: str) -> dict[str, Any]:
@@ -1230,12 +1236,12 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.put("/api/projects/{project}/props/{prop_id}/omnitexture/examples/{side}")
     async def put_omnitexture_example(project: str, prop_id: str, side: str, request: Request) -> dict[str, Any]:
         """Body: a picture (PNG, JPG or WebP) of the prop's `side` ("front" | "back" | "left" | "right") for
-        Omni-Texture to go by (and of its front, for 3D-Refine too), in the place of the prop's own of that side ->
-        {"prop", "examples"}. 409 while an Omni-Texture job of the prop waits or runs (it is reading them), or for the
-        front a 3D job; 413 too big, 415 no picture."""
+        Omni-Texture to go by (and of its front or back, for 3D-Refine too), in the place of the prop's own of that
+        side -> {"prop", "examples"}. 409 while an Omni-Texture job of the prop waits or runs (it is reading them), or
+        for the front and the back a 3D job; 413 too big, 415 no picture."""
         await asyncio.to_thread(hub.store.get_prop, project, prop_id)       # 404 before the picture is read
         hub.check_steps_stay(project, prop_id)
-        hub.check_front_stays(project, prop_id, side)
+        hub.check_shape_pictures_stay(project, prop_id, side)
         data = await _read_body(request, MAX_UPLOAD_BYTES, f"This picture is too big. It can be "
                                 f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB at most.")
         prop = await asyncio.to_thread(hub.store.give_omnitexture_example, project, prop_id, side, data)
@@ -1244,10 +1250,10 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.delete("/api/projects/{project}/props/{prop_id}/omnitexture/examples/{side}")
     def delete_omnitexture_example(project: str, prop_id: str, side: str) -> dict[str, Any]:
         """The picture the artist gave of `side` goes: the prop's own of that side is gone by again, when it has
-        one -> {"prop", "examples"}. 409 while an Omni-Texture job of the prop waits or runs, or for the front a 3D
-        job."""
+        one -> {"prop", "examples"}. 409 while an Omni-Texture job of the prop waits or runs, or for the front and the
+        back a 3D job."""
         hub.check_steps_stay(project, prop_id)
-        hub.check_front_stays(project, prop_id, side)
+        hub.check_shape_pictures_stay(project, prop_id, side)
         return omnitexture_examples(project, prop_id, hub.store.take_omnitexture_example(project, prop_id, side))
 
     @app.post("/api/projects/{project}/props/{prop_id}/omnitexture/own")

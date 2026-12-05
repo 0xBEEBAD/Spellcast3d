@@ -40,9 +40,9 @@
   "sha256": "595764bc5f08de1300dffb67d9527a74ee2ba510abd43ff6bb20f2da98d149d8"
  },
  "pixal3d_kernels": {
-  "file": "pixal3d_kernels-0.2.1-cp39-abi3-linux_x86_64.whl",
-  "bytes": 3422879,
-  "sha256": "ae3a8799e774e641b7ae566a0e2f31afced44800825ce02cd4efb39a110bcfba"
+  "file": "pixal3d_kernels-0.2.2-cp39-abi3-linux_x86_64.whl",
+  "bytes": 3421623,
+  "sha256": "3fcf63329f7d2794bbc768962011a05e8fee8cc945a6e02619a10b3e77e29886"
  },
  "pyfqmr_triflow": {
   "file": "pyfqmr_triflow-0.5.0+triflow-cp311-cp311-linux_x86_64.whl",

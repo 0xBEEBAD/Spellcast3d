@@ -44,14 +44,13 @@ export function mountHeader(host) {
     gear.title = notes.length ? ['Settings', ...notes].join('\n') : 'Settings';
   };
   const installSlot = h('div', { class: 'install-slot' });
-  // The stages, first to last, a line from each to the next: the one the artist is in stands out, those before it
-  // are lit, those to come dim, a skipped one is struck through. A narrow window keeps the numbers and the name of
-  // the one they are in. Under a hovered stage that may be skipped: its "Skip" button (no tooltip on such a stage:
-  // it would lie over the button).
-  const steps = STAGES.map((stage, i) => h('button', {
+  // The stages, first to last, by their names, a line from each to the next: the one the artist is in stands out,
+  // those before it are lit, those to come dim, a skipped one fainter still. Under a hovered stage that may be skipped:
+  // its "Skip" button (no tooltip on such a stage: it would lie over the button).
+  const steps = STAGES.map((stage) => h('button', {
     type: 'button', class: 'st-step', title: SKIPPABLE.includes(stage) ? null : STAGE_INFO[stage].tip,
     onclick: () => emit('goto-stage', stage),
-  }, h('span', { class: 'st-n' }, String(i + 1)), h('span', { class: 'st-name' }, STAGE_INFO[stage].title)));
+  }, h('span', { class: 'st-name' }, STAGE_INFO[stage].title)));
   const skips = new Map(SKIPPABLE.map((stage) => {
     const button = h('button', {
       type: 'button', class: 'st-skip',

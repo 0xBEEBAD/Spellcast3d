@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 from omnitexture_masks import window_sum
 from omnitexture_tone import CLAY, GAMMA
+from spellbake import ao
 
 # The cosine a surface must face a camera with to be in its mask and take its picture (`faced`): at less, the
 # picture holds under half the detail of it that it holds of a surface squarely faced.
@@ -40,6 +41,10 @@ VIEWS = (
 )
 AROUND = 6                   # the first of VIEWS are the cameras around the model
 DEPTH_FAR = 0.1              # the farthest surface's grey in the depth map (the nearest is white, the background black)
+# A view's depth map is shaded by the model's ambient occlusion: in the depth alone a crease is a grey level or three
+# and Qwen-Image places its lines by eye; shaded, it is a dark line, and the painting follows the shape far closer.
+OCCLUSION_REACH = 0.04       # of the model's diagonal: how far around a surface what closes it in is looked for
+OCCLUSION_DEPTH = 2.0        # the open share of a surface's surroundings is raised to this: a deeper shade
 # A repaint's "No Facets" (smooth_depth): the depth map blurred so far that the model's facets and the creases
 # between them are gone from it - by this share of the picture's side, so a larger picture loses as much.
 SMOOTH_SIDE = 1.0 / 100.0
@@ -267,11 +272,38 @@ def normal_map(normal: np.ndarray, cam: Camera) -> np.ndarray:
     return np.round(127.5 + 127.5 * np.clip(seen, -1.0, 1.0)).astype(np.uint8)
 
 
-def depth_grey(depth: np.ndarray) -> np.ndarray:
-    """The depth map's grey of each depth a camera sees: white the nearest, DEPTH_FAR the farthest, whatever lies
-    between in a straight line (the background stays black)."""
+def depth_grey(depth: np.ndarray, open_: np.ndarray | None = None) -> np.ndarray:
+    """The depth map's grey of each depth a camera sees: white the nearest, DEPTH_FAR the farthest (the background
+    stays black, so the model never sinks into it), whatever lies between in a straight line. `open_`: per depth
+    how open its surface lies (openness()), which darkens it towards DEPTH_FAR."""
     near, far = (float(depth.min()), float(depth.max())) if depth.size else (0.0, 0.0)
-    return np.round(255.0 - (255.0 - 255.0 * DEPTH_FAR) * (depth - near) / max(far - near, 1e-9)).astype(np.uint8)
+    nearness = 1.0 - (depth - near) / max(far - near, 1e-9)
+    if open_ is not None:
+        nearness = nearness * open_
+    return np.round(255.0 * DEPTH_FAR + (255.0 - 255.0 * DEPTH_FAR) * nearness).astype(np.uint8)
+
+
+def openness(cam: Camera, met: Met, scene: Any, mesh: Any) -> np.ndarray:
+    """Per pixel of `cam` that meets the model (`met`: meet()'s), in order: how open the surface lies there, 1 in
+    the open and less in a crease or under an overhang - its ambient occlusion (spellbake.ao: the share of the
+    directions around its normal that go OCCLUSION_REACH without meeting the model), evened over the pixels beside
+    it on the model (the rays leave a grain) and deepened by OCCLUSION_DEPTH. The side the camera sees is the one
+    looked around, whichever way the model's triangles wind and its normals point: a model with its normals
+    inside out is not all in shade."""
+    corners = mesh.positions[met.corners]
+    flat = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    flat /= np.maximum(np.linalg.norm(flat, axis=1, keepdims=True), 1e-12)
+    flat[flat @ cam.forward > 0.0] *= -1.0
+    around = met.unit(mesh.normals)
+    around[np.einsum("ij,ij->i", around, flat) < 0.0] *= -1.0
+    pixels = np.flatnonzero(met.hit)
+    free = ao.ambient_occlusion(scene, cam.origins()[met.hit] + met.t[:, None] * cam.forward, around, flat, pixels,
+                                np.zeros(pixels.size, dtype=np.intp), supersample=1,
+                                max_distance=OCCLUSION_REACH * scene.diag)
+    model = met.hit.reshape(cam.height, cam.width)
+    spread = np.zeros(model.shape)
+    spread[model] = free
+    return (window_sum(spread, 1)[model] / window_sum(model, 1)[model]) ** OCCLUSION_DEPTH
 
 
 def smooth_depth(depth: np.ndarray, sigma: float, most: float) -> np.ndarray:
@@ -321,26 +353,30 @@ def cast(scene: Any, faces: np.ndarray, origins: np.ndarray, directions: np.ndar
     return Met(hit, faces[hits.prim[hit]], ((1.0 - u - v)[:, None], u[:, None], v[:, None]), hits.t[hit])
 
 
+def meet(cam: Camera, scene: Any, mesh: Any) -> Met:
+    """Where the camera's own rays meet the model: what it sees (see) and how open that lies (openness) are both
+    read from them."""
+    origins = cam.origins()
+    return cast(scene, mesh.faces, origins, np.broadcast_to(cam.forward, origins.shape))
+
+
 @dataclass
 class Sight:
     """What a camera sees of the model, whatever is painted: per pixel whether it meets the model, per such pixel
-    (`ids`, in order) its texel, whether its surface faces the camera at FACING or more, its depth map grey, its
-    lit clay colour and its normal map colour, and the depth each pixel sees (inf: no model)."""
+    (`ids`, in order) its texel, whether its surface faces the camera at FACING or more, its lit clay colour and
+    its normal map colour, and the depth each pixel sees (inf: no model)."""
     hit: np.ndarray
     ids: np.ndarray
     texel: np.ndarray
     facing: np.ndarray
-    grey: np.ndarray
     clay: np.ndarray
     normal: np.ndarray
     depth: np.ndarray
 
 
-def see(cam: Camera, scene: Any, mesh: Any, smooth: np.ndarray, res: int) -> Sight:
-    """What `cam` sees of the model (`mesh`: its faces, uv and own normals; `smooth`: its smoothed normals, which
-    the FACING rule reads) with a texture of `res` texels a side."""
-    origins = cam.origins()
-    met = cast(scene, mesh.faces, origins, np.broadcast_to(cam.forward, origins.shape))
+def see(cam: Camera, met: Met, mesh: Any, smooth: np.ndarray, res: int) -> Sight:
+    """What `cam` sees of the model where its rays meet it (`met`: meet()'s; `mesh`: its uv and own normals;
+    `smooth`: its smoothed normals, which the FACING rule reads) with a texture of `res` texels a side."""
     uv = met.between(mesh.uv)
     col = np.clip((uv[:, 0] * res).astype(np.int64), 0, res - 1)
     row = np.clip(((1.0 - uv[:, 1]) * res).astype(np.int64), 0, res - 1)
@@ -349,5 +385,5 @@ def see(cam: Camera, scene: Any, mesh: Any, smooth: np.ndarray, res: int) -> Sig
     buffer[met.hit] = depth
     facing = faced(cam, met.unit(smooth) @ -cam.forward, depth)
     own = met.unit(mesh.normals)
-    return Sight(met.hit, np.flatnonzero(met.hit), row * res + col, facing, depth_grey(depth), lit_clay(own, cam),
+    return Sight(met.hit, np.flatnonzero(met.hit), row * res + col, facing, lit_clay(own, cam),
                  normal_map(own, cam), buffer.reshape(cam.height, cam.width))

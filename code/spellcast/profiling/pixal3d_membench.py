@@ -53,7 +53,9 @@ a second until it ends, as the hub polls. --props lists the props, each one of:
                                          hub's 3D-Refine: adapters/pixal3d.py _refining) - with "refine_imported":
                                          true it is the artist's own, drawn for its picture (no "picture" then),
                                          from the four sides with "refine_all_round": true;
-                                         "shape_picture": a front picture Hi3D reads the refined shape by;
+                                         "shape_picture": a picture Hi3D reads the refined shape by (the part
+                                         "shape_rect": [x, y, w, h] of it; with "shape_back": true it shows the
+                                         model's back, and Hi3D gets the model turned to face it);
                                          "textured": false makes the shape alone
   mixed4                                 [mv1024, sv1024, mv1024b, sv1536] (design note 10, 4.3.5)
   ten                                    sv1024, mv1024 and 8 more pictures of assets\\images at 1024 (two waves of 8)
@@ -268,7 +270,8 @@ def props_from_file(path: Path) -> list[dict[str, Any]]:
                       "refine_passes": [int(grid) for grid in entry.get("refine_passes") or [1536]],
                       "refine_imported": own, "refine_all_round": own and entry.get("refine_all_round") is True,
                       "textured": entry.get("textured") is not False,
-                      "shape_picture": folder / str(entry["shape_picture"]) if entry.get("shape_picture") else None})
+                      "shape_picture": folder / str(entry["shape_picture"]) if entry.get("shape_picture") else None,
+                      "shape_rect": entry.get("shape_rect"), "shape_back": entry.get("shape_back") is True})
     return props
 
 
@@ -353,10 +356,18 @@ def batch_body(props: list[dict[str, Any]], work: Path, batch_id: str, wave_size
                           "refine_passes": list(prop["refine_passes"])} if prop.get("refine_from") else {}),
                       **({"refine_imported": True} if prop.get("refine_imported") else {}),
                       **({"refine_all_round": True} if prop.get("refine_all_round") else {}),
-                      **({"shape_picture": str(Path(prop["shape_picture"]).resolve())} if prop.get("shape_picture") else {}),
+                      **(shape_of(prop) if prop.get("shape_picture") else {}),
                       **({"textured": False} if prop.get("textured") is False else {})})
     return {"batch_id": batch_id, "work_dir": str((project / "temp" / f"mesh-{batch_id}").resolve()),
             "wave_size": int(wave_size), "resume": bool(resume), "spill": bool(spill), "items": items}
+
+
+def shape_of(prop: dict[str, Any]) -> dict[str, Any]:
+    """What a refining item says of the picture its shape is read by (the launcher's shape_picture, shape_rect,
+    shape_back)."""
+    return {"shape_picture": str(Path(prop["shape_picture"]).resolve()),
+            **({"shape_rect": [int(n) for n in prop["shape_rect"]]} if prop.get("shape_rect") else {}),
+            **({"shape_back": True} if prop.get("shape_back") else {})}
 
 
 # ---- the card, HTTP, processes ---------------------------------------------------------------------------------------

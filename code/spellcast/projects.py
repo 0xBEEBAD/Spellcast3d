@@ -46,7 +46,7 @@ import zipfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import IO, Any, Callable, Collection, Iterable, Iterator, Mapping
+from typing import IO, Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 
 from . import glbshape, paths
 from .settings import atomic_write_json
@@ -315,21 +315,34 @@ BAKED_AGAIN = "This prop was baked again meanwhile, so the painting on the old t
 # as it was made is kept beside it the first time (UNSCULPTED), for "Reset shape".
 MAX_SHAPE_VERTICES = 4_000_000
 UNSCULPTED = "unsculpted.glb"
-# A model that Hi3D refined (a 3D job with the parameter "refine") replaces the prop's; the model as it was before the
-# first refinement is kept beside it (mesh.unrefined), for "Reset to the original mesh" (ProjectStore.unrefine) - and
-# where the brushes had changed that model, its shape as made too (its UNSCULPTED, under a name the refined model's own
-# never takes), so that "Reset shape" works again on the model that is back.
+# A model that Hi3D refined (a 3D job with the parameter "refine") replaces the prop's, and nothing is lost: the model
+# as it was made and the model each refinement made are all kept, one of them being the prop's own - mesh.glb, the one
+# the next stages work with: the latest refinement, until the artist picks another in 3D-Refine
+# (ProjectStore.use_refinement). The others wait beside it in the prop's mesh folder, each under its own name (parked:
+# the original UNREFINED, the n-th refinement's REFINED_KEPT(n)) - and where the brushes had changed one, its shape as
+# made too (_parked_unsculpted), so that "Reset shape" works again on the model that is back. All of them go with a
+# model made anew.
 UNREFINED = "unrefined.glb"
 UNREFINED_UNSCULPTED = "unrefined-unsculpted.glb"
-# What mesh.refined.before keeps of that model's record.
+REFINED_KEPT = "refined-{}.glb".format
+_REFINED_KEPT = re.compile(r"mesh/refined-\d+\.glb")
+# mesh.refined: {"passes": the grids of its passes so far, "sides": the side each read its shape by (refined_sides),
+# "kept": what is kept of each pass's model, oldest first - {"glb": its parked file, and what the record said of it:
+# REFINED_BEFORE}, or None for the prop's own model and for one not kept -, "current": which model is the prop's own
+# (0: the original, n: the n-th pass's), "before": the original's record}. mesh.unrefined: the original's parked file,
+# while it is not the prop's own. Read through refinements().
 REFINED_BEFORE = ("stats", "geometry", "textured", "source", "unsculpted")
 # The passes a refinement request may name, each by the grid it ends at: one, or two with the second at 1536 (Hi3D's
 # finest pass, after its 1024 pass or twice). The launcher (pixal3d_server.py REFINE_PASSES), the engine and the page
 # (rules.js) know the same four; the stage offers the one-pass ones (refine_choices), and a pick of two is one saved
 # before that, which counts as none (refine_passes).
 REFINE_PASSES: tuple[tuple[int, ...], ...] = ((1024,), (1536,), (1024, 1536), (1536, 1536))
+# The sides whose pictures a refinement reads a shape by, in turn (refine_side). Their slots (Omni-Texture's too) stay
+# as they are while a 3D job has the prop (server.py check_shape_pictures_stay).
+REFINE_SIDES = ("front", "back")
 MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of the old one was not saved."
 MODEL_IN_USE = "The 3D model's file is held by another program just now. The shape is saved once it is free."
+MODEL_HELD = "A 3D model file of this prop is held by another program just now. Close it and pick again."
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
 # A bake's own base colour map, kept beside it (maps/) before the first painting is saved over it: one copy, never
 # replaced, gone with the bake's folder. Putting it back as maps/basecolor.png takes the painting off.
@@ -428,7 +441,7 @@ def retopo_size_of(vertices: Any) -> int | float:
     return size
 
 
-# A prop's placement (prop["placement"], set with the Move / Rotate gizmo of the Retopo and Export pages): where its
+# A prop's placement (prop["placement"], set with the Move / Rotate gizmo of the Retopo and All Pivots pages): where its
 # model stands in the files of the export folder - {"move": [x, y, z], "turn": [x, y, z, w]}, a point p of the model
 # going to R p + t in the model's own axes (Y up, the front along +Z) and units, `turn` the unit quaternion of R.
 # None: the model as it was made (centred on its middle). Nothing but the saved files (exports.py) uses it: the bake,
@@ -595,11 +608,14 @@ def mesh_grid(mesh: Mapping[str, Any]) -> int:
 
 
 def refine_textured(mesh: Mapping[str, Any]) -> bool:
-    """A refinement makes the prop's 3D model's texture again (where its job does not ask for the shape alone): the
-    model has a texture of its own - the artist's model, as imported, a base colour map among its maps. rules.js
-    refineTextured gives the same."""
+    """A refinement can make the prop's 3D model's texture (where its job asks for it: "Textures now"). A model made
+    here: always - the texture is painted by the prop's pictures, whether the model refined has one or not. The
+    artist's own model: where it has a texture to be drawn by - as imported, a base colour map among its maps; one of
+    its refinements, the texture that refinement gave it. rules.js refineTextured gives the same."""
     imported = mesh.get("imported")
-    if isinstance(imported, dict) and not mesh.get("refined"):
+    if not isinstance(imported, dict):
+        return True
+    if not refinements(mesh)[1]:
         return any(isinstance(found, dict) and found.get("role") == "basecolor"
                    for material in imported.get("materials") or [] if isinstance(material, dict)
                    for found in material.get("maps") or [])
@@ -620,6 +636,88 @@ def refine_passes(mesh: Mapping[str, Any]) -> tuple[int, ...]:
     picked = (mesh.get("settings") or {}).get("refine_passes")
     picked = tuple(picked) if isinstance(picked, (list, tuple)) else ()
     return picked if picked in refine_choices(mesh) else (1536,) if mesh.get("imported") else (mesh_grid(mesh),)
+
+
+def refined_sides(mesh: Mapping[str, Any]) -> list[str]:
+    """The side each pass of the model's refinements read its shape by (mesh.refined.sides, one a pass of
+    mesh.refined.passes; a pass noted before the sides were went by the front). rules.js refinedSides gives the same."""
+    refined = mesh.get("refined") if isinstance(mesh.get("refined"), dict) else {}
+    passes = refined.get("passes") if isinstance(refined.get("passes"), list) else []
+    sides = [side for side in refined.get("sides") or [] if side in REFINE_SIDES] \
+        if isinstance(refined.get("sides"), list) else []
+    return [*["front"] * (len(passes) - len(sides)), *sides]
+
+
+def parked(index: int) -> str:
+    """The name the model `index` (0: the original, n: the n-th pass's) is kept under in the prop's mesh folder while
+    another one is the prop's own."""
+    return REFINED_KEPT(index) if index else UNREFINED
+
+
+def _parked_unsculpted(index: int) -> str:
+    """... and the name of its shape as made, where the brushes had changed it."""
+    return f"refined-{index}-unsculpted.glb" if index else UNREFINED_UNSCULPTED
+
+
+def _kept(entry: Any) -> dict[str, Any] | None:
+    """One entry of mesh.refined.kept as refinements() gives it: a record that names a parked file of a pass's model
+    (one written before the models' records were kept is the file's name alone), else None."""
+    entry = {"glb": entry} if isinstance(entry, str) else entry
+    file = entry.get("glb") if isinstance(entry, dict) else None
+    return dict(entry) if isinstance(file, str) and _REFINED_KEPT.fullmatch(file) else None
+
+
+def refinements(mesh: Mapping[str, Any]) -> tuple[list[dict[str, Any] | None], int]:
+    """(What is kept of the model each pass of the prop's refinements made, oldest first, which model is the prop's
+    own: 0 the original, n the n-th pass's.) An entry is {"glb": the model's parked file, and what the record said of
+    it}, or None: the prop's own model (that is mesh.glb), or one not kept. ([], 0) for a model never refined. In a
+    record from before the artist could pick one, the last pass's model is the prop's own, and a record from before
+    the models were kept has none of the others."""
+    refined = mesh.get("refined")
+    if not refined or not isinstance(refined, dict) or not mesh.get("glb"):
+        return [], 0
+    passes = refined.get("passes") if isinstance(refined.get("passes"), list) else []
+    kept = refined.get("kept") if isinstance(refined.get("kept"), list) else [None] * max(0, len(passes) - 1)
+    entries = [_kept(entry) for entry in kept]
+    current = refined.get("current")
+    if not isinstance(current, int) or isinstance(current, bool):
+        return [*entries, None], len(entries) + 1
+    current = min(max(current, 0), len(entries))
+    if current:
+        entries[current - 1] = None
+    return entries, current
+
+
+def refined_models(mesh: Mapping[str, Any]) -> list[str | None]:
+    """The file of the model each pass of the prop's refinements made, oldest first: mesh.glb for the prop's own, its
+    parked file for one kept, None for one not kept. [] for a model never refined. rules.js refinedModels gives the
+    same, and refinedCurrent which one is the prop's own."""
+    entries, current = refinements(mesh)
+    return [mesh["glb"] if index == current else entry and entry["glb"] for index, entry in enumerate(entries, 1)]
+
+
+def refined_after(mesh: Mapping[str, Any], passes: Sequence[int], side: str) -> dict[str, Any]:
+    """mesh.refined once the prop's own model has been refined - in `passes`, its shape read by the picture of `side`:
+    the model refined is parked, with what the record says of it (the caller keeps its file under
+    parked(refinements(mesh)[1])), and the last pass's model is the prop's own."""
+    entries, current = refinements(mesh)
+    earlier = mesh.get("refined") if isinstance(mesh.get("refined"), dict) else {}
+    facts = {key: mesh.get(key) for key in REFINED_BEFORE}
+    if current:
+        entries[current - 1] = {"glb": f"mesh/{parked(current)}", **facts}
+    done = earlier.get("passes") if isinstance(earlier.get("passes"), list) else []
+    return {"passes": [*done, *passes], "sides": [*refined_sides(mesh), *[side] * len(passes)],
+            "kept": [*entries, *[None] * len(passes)], "current": len(entries) + len(passes),
+            "before": earlier.get("before") or facts if current else facts}
+
+
+def refine_side(mesh: Mapping[str, Any], back: bool) -> str:
+    """The side whose picture Hi3D reads the next refinement of the prop's 3D model by, "front" or "back". Hi3D reads
+    one picture, so a model that was refined by its front is refined by its back the next time - where the prop has a
+    picture of it (`back`) -, then by its front again; the original, by its front. It goes by the prop's own model
+    (refinements): the one that is refined. rules.js refineSide gives the same."""
+    current = refinements(mesh)[1]
+    return "back" if back and current and refined_sides(mesh)[current - 1:current] == ["front"] else "front"
 
 
 def check_mesh_settings(changes: dict[str, Any]) -> dict[str, Any]:
@@ -667,7 +765,7 @@ def _step_before(steps: list[str], step: str) -> str | None:
 # its painted views made larger by a network before they lie on the model (adapters/omnitexture_detail.py).
 OMNITEXTURE_DETAILS = ("original", "upscaled", "detailed")
 OMNITEXTURE_DETAIL = "detailed"         # ... until the artist picks another (rules.js OMNI_DETAIL_UNSET)
-# The detail and its boldness are the project's, one for all its props (the page's "General Render Settings"): kept
+# The detail and its boldness are the project's, one for all its props (the page's "Global Render Settings"): kept
 # in the project's "omnitexture" and in every prop's settings, which the jobs read. Set on one prop, they are set
 # on all (patch_prop).
 OMNITEXTURE_SHARED = ("detail", "detail_boldness")
@@ -675,6 +773,9 @@ OMNITEXTURE_SHARED = ("detail", "detail_boldness")
 # lessened), up to OMNITEXTURE_BOLDEST - bolder redraws faces - and OMNITEXTURE_BOLDNESS unless set. rules.js
 # OMNI_BOLDNESS says the same.
 OMNITEXTURE_BOLDNESS, OMNITEXTURE_BOLDEST = 0.25, 0.5
+# Settings a page once offered and a project's file may still hold: what Qwen-Image was shown in the depth map's
+# place, and how the depth map was drawn. Dropped when the file is read - a job takes its params from these.
+OMNITEXTURE_RETIRED = ("show", "depth_power", "depth_occlusion")
 
 
 def check_omnitexture_settings(changes: dict[str, Any]) -> dict[str, Any]:
@@ -779,6 +880,11 @@ def _normalize_mesh(block: dict[str, Any], saved: dict[str, Any], says_geometry:
     picked = saved.get("refine_passes")
     block["settings"]["refine_passes"] = picked if isinstance(picked, list) and tuple(picked) in REFINE_PASSES else None
     block["textured"] = block.get("textured") is not False
+    refined = block.get("refined")
+    if isinstance(refined, dict) and type(refined.get("passes")) is int:
+        # (the first records held the number of passes alone: that many, each at the grid the model has)
+        grid = (block.get("stats") or {}).get("resolution")
+        refined["passes"] = [grid if type(grid) is int else REFINE_PASSES[-1][-1]] * max(0, refined["passes"])
     if not says_geometry:
         block["geometry"] = FIRST_GEOMETRY if block.get("glb") and not block.get("imported") else None
     elif block["geometry"] not in GEOMETRIES:
@@ -911,6 +1017,16 @@ def _unlink_quietly(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def _drop_refinements(folder: Path) -> None:
+    """The files refinements keep in the prop's mesh folder `folder` go, once its model is made anew: the original
+    (UNREFINED, UNREFINED_UNSCULPTED) and the model each pass made, with its shape as made (REFINED_KEPT,
+    _parked_unsculpted)."""
+    for name in (UNREFINED, UNREFINED_UNSCULPTED):
+        _unlink_quietly(folder / name)
+    for kept in folder.glob(REFINED_KEPT("*")):
+        _unlink_quietly(kept)
 
 
 def _move_quietly(path: Path, to: Path) -> bool:
@@ -1063,6 +1179,8 @@ MAX_IMAGE_UPLOADS = 16          # pictures in one upload (each read into memory)
 DEFAULT_UI: dict[str, Any] = {"stage": "images"}
 _OLD_UI_KEYS = ("unlocked_row", "active_row", "positions")
 _OLD_UI_ROWS: tuple[str, ...] = ("images", "mesh", "retopo", "projection", "rig")
+# A page renamed: a project saved on it opens on the page it became (the Move / Rotate page was "rig").
+_RENAMED_STAGES = {"rig": "pivots"}
 
 PROP_ID_RE = re.compile(r"^p_[0-9a-f]{6}$")
 # A deleted prop's folder in its project's deleted/ (delete_prop): <prop id>_<time>, and in it the prop's entry and
@@ -1372,11 +1490,11 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
     data.setdefault("updated", data["created"])
     ui = data.get("ui") if isinstance(data.get("ui"), dict) else {}
     stage = ui.get("stage")
-    if stage not in paths.PAGE_STAGES:
+    if stage not in (*paths.PAGE_STAGES, *_RENAMED_STAGES):     # (a hand-edited file may hold anything)
         row = ui.get("active_row")
         old = isinstance(row, int) and not isinstance(row, bool) and 0 <= row < len(_OLD_UI_ROWS)
         stage = _OLD_UI_ROWS[row] if old else DEFAULT_UI["stage"]
-    data["ui"] = {**{k: v for k, v in ui.items() if k not in _OLD_UI_KEYS}, "stage": stage}
+    data["ui"] = {**{k: v for k, v in ui.items() if k not in _OLD_UI_KEYS}, "stage": _RENAMED_STAGES.get(stage, stage)}
     props = data.get("props") if isinstance(data.get("props"), list) else []
     data["props"] = [p for p in props if isinstance(p, dict) and PROP_ID_RE.match(str(p.get("id", "")))]
     old_uv_default = data.get(_UV_DEFAULT_KEY) != UV_LENIENCY
@@ -1486,6 +1604,8 @@ def _normalize(data: dict[str, Any], folder_name: str) -> dict[str, Any]:
     data["omnitexture"] = _omnitexture_shared(data)
     for prop in data["props"]:
         prop["omnitexture"]["settings"].update(data["omnitexture"])
+        for once_set in OMNITEXTURE_RETIRED:
+            prop["omnitexture"]["settings"].pop(once_set, None)
     return data
 
 
@@ -1514,6 +1634,30 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
                 time.sleep(0.1)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _swap_files(path: Path, aside: Path, wanted: Path) -> None:
+    """The file `path` goes to `aside` and `wanted` takes its name - both, or neither. 423 when another program holds
+    one of them (the page may be reading `path` at that moment: tried for a second first)."""
+    def move(source: Path, to: Path) -> None:
+        for attempt in range(10):
+            try:
+                os.replace(source, to)
+                return
+            except PermissionError:
+                if attempt == 9:
+                    raise
+                time.sleep(0.1)
+
+    try:
+        move(path, aside)
+        try:
+            move(wanted, path)
+        except OSError:
+            move(aside, path)
+            raise
+    except OSError as e:
+        raise ProjectError(MODEL_HELD, 423) from e
 
 
 class ProjectStore:
@@ -2068,7 +2212,7 @@ class ProjectStore:
                                       else FIRST_RETOPO_METHOD)
             was_stale = block.get("stale") is True
             was_used = omnitexture_used(prop)
-            was_refined = bool(block.get("refined"))
+            was_current = refinements(block)[1]
             block.update(patch)
             prop[stage] = block
             if stage == "mesh" and "glb" in patch and "imported" not in patch:
@@ -2081,15 +2225,14 @@ class ProjectStore:
                 kept = self.prop_dir(project, prop_id) / "mesh"
                 if block.pop("unsculpted", None):       # the model before this one, as IT was made
                     as_made = self.prop_dir(project, prop_id) / PurePosixPath(patch["glb"] or "x").parent / UNSCULPTED
-                    if patch.get("refined") and not was_refined:    # (it stays with the original kept: unrefine)
-                        _move_quietly(as_made, kept / UNREFINED_UNSCULPTED)
+                    if patch.get("refined"):            # (it stays with that model, parked: use_refinement)
+                        _move_quietly(as_made, kept / _parked_unsculpted(was_current))
                     else:
                         _unlink_quietly(as_made)
                 if not patch.get("refined"):            # a model made anew: nothing of an earlier refinement is its
                     block.pop("refined", None)
                     block.pop("unrefined", None)
-                    _unlink_quietly(kept / UNREFINED)
-                    _unlink_quietly(kept / UNREFINED_UNSCULPTED)
+                    _drop_refinements(kept)
             if stage == "projection" or (stage == "omnitexture" and "glb" in patch):
                 # A new result says itself whether its inputs changed while it was made. A repaint of a
                 # Omni-Texture, or the fade of one, is no new result: it never makes a stale one fresh (the 3D
@@ -2427,34 +2570,50 @@ class ProjectStore:
         _unlink_quietly(original)
         return out
 
-    def unrefine(self, project: str, prop_id: str, glb: Any) -> dict[str, Any]:
-        """The prop's 3D model `glb` is again the one it was before Hi3D refined it (mesh.unrefined) -> the prop,
-        without mesh.refined, its numbers those of the model that is back - sculpted as it was then, with its shape
-        as made beside it again (UNREFINED_UNSCULPTED), where the brushes had changed it. What was made from the
-        refined model is of an older one now. 404 / 409 as _sculpted_model; 404 when it was never refined or the kept
-        file is gone; 423 when the file cannot be written just now."""
+    def use_refinement(self, project: str, prop_id: str, glb: Any, index: Any) -> dict[str, Any]:
+        """One of the prop's kept models becomes its own, in the place of its 3D model `glb`: `index` 0 the model as it
+        was made, n the one the n-th pass of its refinements made (refinements) -> the prop, its record that of the
+        model picked - sculpted as it was, with its shape as made beside it again where the brushes had changed it.
+        The model that was the prop's own is parked in its turn: nothing is lost, and the artist can pick it again.
+        What was made from the prop's model is of an older one now. Nothing changes when `index` is the prop's own
+        already. 404 / 409 as _sculpted_model; 404 for a model that is not kept; 423 when a file is held by another
+        program."""
         model = self._sculpted_model(project, prop_id, glb)
+        folder = model.parent
         with self._editing(project) as proj:
             prop = _find_prop(proj, prop_id, copy_=False)
             block = prop["mesh"]
             if block.get("glb") != glb:
                 raise ProjectError(MADE_AGAIN, 409)
-            original = self.prop_dir(project, prop_id) / PurePosixPath(str(block.get("unrefined") or "x"))
-            if not block.get("unrefined") or not original.is_file():
-                raise ProjectError("This 3D model is as it was made: nothing refined it.", 404)
-            self._write_model(model, original.read_bytes())
-            before = (block.pop("refined", None) or {}).get("before") or {}
-            block.pop("unrefined", None)
-            block.update({key: before[key] for key in REFINED_BEFORE if key in before})
+            entries, current = refinements(block)
+            known = isinstance(index, int) and not isinstance(index, bool) and 0 <= index <= len(entries)
+            if known and index == current:
+                return copy.deepcopy(prop)
+            taken = None if not known else entries[index - 1] if index else block["refined"].get("before") or {}
+            if taken is None or not (index or block.get("unrefined")) or not (folder / parked(index)).is_file():
+                raise ProjectError("That model of this prop is not kept any more. Reload the page.", 404)
+            _swap_files(model, aside=folder / parked(current), wanted=folder / parked(index))
+            facts = {key: block.get(key) for key in REFINED_BEFORE}
             as_made = model.with_name(UNSCULPTED)
-            _unlink_quietly(as_made)                        # (the refined model as the brushes found it)
-            sculpted = bool(before.get("unsculpted")) and _move_quietly(model.with_name(UNREFINED_UNSCULPTED), as_made)
+            if facts["unsculpted"] and not _move_quietly(as_made, folder / _parked_unsculpted(current)):
+                facts["unsculpted"] = None
+            refined = dict(block["refined"])
+            if current:
+                entries[current - 1] = {"glb": f"mesh/{parked(current)}", **facts}
+            else:
+                refined["before"] = facts
+            if index:
+                entries[index - 1] = None
+            block.update({key: taken[key] for key in REFINED_BEFORE if key in taken})
+            if "textured" not in taken:         # (parked before the models' records were kept: taken as one without a
+                block["textured"] = False       #  texture of its own, which Omni-Texture can always work from)
+            block["unrefined"] = f"mesh/{UNREFINED}" if index else None
+            block["refined"] = {**refined, "kept": entries, "current": index}
+            sculpted = bool(taken.get("unsculpted")) and _move_quietly(folder / _parked_unsculpted(index), as_made)
             if sculpted:
                 block["unsculpted"] = f"{PurePosixPath(glb).parent}/{UNSCULPTED}"
             _shape_changed(prop, sculpted=sculpted)
-            out = copy.deepcopy(prop)
-        _unlink_quietly(original)
-        return out
+            return copy.deepcopy(prop)
 
     @staticmethod
     def _write_model(path: Path, data: bytes) -> None:

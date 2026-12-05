@@ -45,9 +45,9 @@ import httpx
 
 from .. import gpu, paths
 from ..install import models
-from ..projects import (GEOMETRIES, REFINED_BEFORE, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views,
-                        front_given, mesh_fresh, mesh_geometry, mesh_source, refine_passes, refine_textured,
-                        tileable_prop)
+from ..projects import (GEOMETRIES, UNREFINED, VIEW_NAMES, VIEW_ORDER, ProjectError, effective_views, front_given,
+                        mesh_fresh, mesh_geometry, mesh_source, parked, refine_passes, refine_side, refine_textured,
+                        refined_after, refinements, tileable_prop)
 from .base import (PROP_CANCELLED, RESTING, WAITING, WORKING, BatchContext, BatchItem, LaunchSpec, StageError,
                    ToolAdapter, ToolNeedsRestart)
 
@@ -94,8 +94,10 @@ CLOSE_GPU_PROGRAMS = "Close other programs that use the graphics card"
 # A 3D job's parameter "refine" (true): Hi3D goes over each prop's 3D model in the prop's own passes
 # (projects.refine_passes: at the grid the model was made at unless the artist picked others), and the model is then of
 # the last pass's grid. Hi3D reads the shape by the Front picture the artist gave (projects.front_given), else by the
-# prop's own; the texture is painted by the picture that lies over the model - the prop's own, or for the artist's own
-# model one Pixal3D draws of it (refine_imported), which is refined only with a Front picture given.
+# prop's own - and a model refined once more by a picture of its back, where the prop has one (back_picture), then by
+# its front again (projects.refine_side). The texture is painted by the picture that lies over the model - the prop's
+# own, or for the artist's own model one Pixal3D draws of it (refine_imported), which is refined only with a Front
+# picture given.
 REFINE_NO_MODEL = "This prop has no 3D model to refine yet: make it in 3D first."
 REFINE_NO_FRONT = ("This 3D model is your own, made from no picture: give it a Front picture in 3D-Refine's panel "
                    "first. Hi3D refines its shape by that picture.")
@@ -113,6 +115,23 @@ class _Request(NamedTuple):
     out: Path                       # mesh/mesh.glb of the prop
     partial: Path                   # where Pixal3D writes: beside `out`, which stays until the new one is complete
     warning: str | None             # what the artist should know about how it is made
+
+
+def back_picture(prop: dict[str, Any], prop_dir: Path) -> tuple[Path, list[int] | None] | None:
+    """The picture of the prop's back that Hi3D reads a refinement's shape by, and the part of it that shows the back
+    ([x, y, w, h]; None: all of it); None for a prop without one. It is what the page's Back slot shows
+    (omnitexture.examples_shown): the picture the artist gave, else the prop's own back view - as Images has it, the
+    slice the 3D generator takes (its framed copy in mesh/views is written anew by the job that would read it)."""
+    from . import omnitexture       # not at the top: omnitexture imports procman, which imports the adapters
+
+    shown = next((e for e in omnitexture.examples_shown(prop_dir, prop) if e["side"] == "back"), None)
+    if shown is None:
+        return None
+    view = None if shown["given"] else next(
+        (v for v in effective_views(prop.get("images") or {}) if v.get("view") == "back"), None)
+    if view is not None and isinstance(view.get("src"), str) and (prop_dir / view["src"]).is_file():
+        return prop_dir / view["src"], view.get("rect")
+    return prop_dir / shown["path"], None
 
 
 def _calibration_due(info: gpu.GpuInfo | None) -> dict[str, str]:
@@ -308,10 +327,12 @@ class Pixal3DAdapter(ToolAdapter):
         """What a request that refines the prop's 3D model says over one that makes it (the parameter "refine": Hi3D's
         passes, the prop's own): the model's file, Hi3D at the last pass's grid, a texture where the model has one
         (refine_textured) and the job did not ask for the shape alone, and the model's own seed where it is known (the
-        same refinement gives the same model again). The Front picture the artist gave is the one Hi3D reads the shape by
-        (shape_picture). The artist's own model is its texture picture's source too: Pixal3D draws it
-        (refine_imported) - from the four sides where the prop's settings say so (refine_all_round). StageError where
-        there is no model, or the artist's own has no Front picture."""
+        same refinement gives the same model again). The picture Hi3D reads the shape by (shape_picture): where this
+        refinement's turn is the back's (projects.refine_side), the prop's picture of its back (back_picture;
+        shape_back: Hi3D gets the model turned to face it); else the Front picture the artist gave, or none named - the
+        prop's own. The artist's own model is its texture picture's source too: Pixal3D draws it (refine_imported) -
+        from the four sides where the prop's settings say so (refine_all_round). StageError where there is no model, or
+        the artist's own has no Front picture."""
         made = prop.get("mesh") or {}
         model = prop_dir / str(made.get("glb") or "missing")
         if not made.get("glb") or not model.is_file():
@@ -326,7 +347,13 @@ class Pixal3DAdapter(ToolAdapter):
         passes = refine_passes(made)
         own = {"image_path": str(model.resolve()), "refine_imported": True,
                "refine_all_round": params.get("refine_all_round") is True} if made.get("imported") else {}
-        shape = {"shape_picture": str(front_file.resolve())} if front_file is not None and front_file.is_file() else {}
+        back = back_picture(prop, prop_dir)
+        if refine_side(made, back is not None) == "back":
+            shape = {"shape_picture": str(back[0].resolve()), "shape_rect": back[1], "shape_back": True}
+        elif front_file is not None and front_file.is_file():
+            shape = {"shape_picture": str(front_file.resolve())}
+        else:                           # (the prop's own front: the picture, or the first view, its model was made from)
+            shape = {}
         return {"geometry": "hi3d", "resolution": passes[-1],
                 "textured": refine_textured(made) and params.get("textured") is not False,
                 "refine_from": str(model.resolve()), "refine_passes": list(passes), **own, **shape,
@@ -357,15 +384,14 @@ class Pixal3DAdapter(ToolAdapter):
                  "textured": result.get("textured") is not False}
         if request.body.get("refine_from"):
             # The model stays the one its geometry made - or the artist's own, with its import's record and source -,
-            # refined: in which passes so far, and what the model said of itself before the first of them
-            # (projects.ProjectStore.unrefine gives that back with the model kept beside it).
+            # refined: the model that was refined is parked beside the new one (_complete kept its file), with the
+            # original and the other refinements' models, and the record says which pass read which side
+            # (projects.refined_after; ProjectStore.use_refinement makes another of them the prop's own).
             was = prop.get("mesh") or {}
-            earlier = was.get("refined") if isinstance(was.get("refined"), dict) else {}
-            before = earlier.get("before") or {key: was.get(key) for key in REFINED_BEFORE}
-            done = earlier.get("passes") if isinstance(earlier.get("passes"), list) else []
+            side = "back" if request.body.get("shape_back") else "front"
             patch.update(geometry=was.get("geometry"), source=was.get("source"), imported=was.get("imported"),
                          unrefined=f"mesh/{UNREFINED}",
-                         refined={"passes": [*done, *request.body["refine_passes"]], "before": before})
+                         refined=refined_after(was, request.body["refine_passes"], side))
         return patch
 
     async def _start(self, ctx: BatchContext, requests: dict[str, _Request]) -> None:
@@ -558,11 +584,12 @@ class Pixal3DAdapter(ToolAdapter):
                     return
                 raise StageError(NO_GLB)
             try:
-                # The model as it was - the file refined - is kept once: a model the record calls refined has its
-                # original beside it (a file of that name without the record's word is an older model's, left by a
-                # save that failed).
-                if request.body.get("refine_from") and not (item.prop.get("mesh") or {}).get("unrefined"):
-                    shutil.copy2(request.body["refine_from"], request.out.with_name(UNREFINED))
+                # The model as it was - the file refined - is kept beside the new one under its own name: the
+                # original's, or that of the refinement that made it (a file of that name without the record's word
+                # is an older model's, left by a save that failed).
+                if request.body.get("refine_from"):
+                    current = refinements(item.prop.get("mesh") or {})[1]
+                    shutil.copy2(request.body["refine_from"], request.out.parent / parked(current))
                 os.replace(request.partial, request.out)
             except OSError:
                 raise StageError(f"Could not save mesh/{request.out.name}: it may be open in another program. "

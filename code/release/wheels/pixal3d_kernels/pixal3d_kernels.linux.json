@@ -1,17 +1,17 @@
 {
-  "wheel": "pixal3d_kernels-0.2.1-cp39-abi3-linux_x86_64.whl",
-  "sha256": "ae3a8799e774e641b7ae566a0e2f31afced44800825ce02cd4efb39a110bcfba",
-  "size_bytes": 3422879,
+  "wheel": "pixal3d_kernels-0.2.2-cp39-abi3-linux_x86_64.whl",
+  "sha256": "3fcf63329f7d2794bbc768962011a05e8fee8cc945a6e02619a10b3e77e29886",
+  "size_bytes": 3421623,
   "tags": [
     "cp39-abi3-linux_x86_64"
   ],
-  "build_seconds": 356,
+  "build_seconds": 123,
   "sources": {
     "repo": "https://github.com/IgorAherne/Pixal3D.git",
     "branch": "spellcast3d",
-    "commit": "e88351469e62175db6c14b864d3dea72a3111f2c",
+    "commit": "f06edeac7b9cc9cccbf2b97e989e272db6e4db2a",
     "folder": "pixal3d_kernels",
-    "how": "blob-less clone with a sparse checkout of pixal3d_kernels; the six files whose sha256 the Windows sidecar lists have those hashes here once their line ends are CRLF (the Windows build read a CRLF checkout)"
+    "how": "the fork's pixal3d_kernels folder at that commit, copied (SRC=) from a Windows worktree (CRLF line ends); the host code's debug information stripped after the build (wheel unpack, strip --strip-debug, wheel pack): the device code is the unstripped build's, byte for byte"
   },
   "patches": [],
   "torch_cuda_arch_list": "6.1;7.0;7.5;8.0;8.6;8.9;9.0;12.0+PTX",
@@ -40,12 +40,12 @@
     "glibc": "ldd (Ubuntu GLIBC 2.35-0ubuntu3.10) 2.35",
     "gcc": "gcc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
     "nvcc": "Build cuda_12.8.r12.8/compiler.35583870_0",
-    "cuda_toolkit": "/usr/local/cuda-12.8",
+    "cuda_toolkit": "a CUDA 12.8 nvcc without the library headers (CPATH: the build venv's nvidia/*/include)",
     "python": "3.11.18",
     "torch": "2.8.0+cu128",
     "torch_cuda": "12.8",
-    "setuptools": "80.9.0",
-    "wheel": "0.45.1",
+    "setuptools": "79.0.1",
+    "wheel": "0.48.0",
     "ninja": "1.13.2.git.kitware.jobserver-pipe-1"
   },
   "build": {
@@ -54,7 +54,7 @@
     "env": {
       "CUDA_HOME": "/usr/local/cuda-12.8",
       "FORCE_CUDA": "1",
-      "MAX_JOBS": "13",
+      "MAX_JOBS": "6",
       "CC": "gcc",
       "CXX": "g++",
       "CFLAGS": "-pthread -O3 -DNDEBUG -fwrapv",
@@ -65,11 +65,11 @@
       "NVCC_THREADS": "1"
     }
   },
-  "build_seconds_note": "wall time on a container held to 7.68 CPU cores and shared with another build at the time: not a figure to plan with",
+  "build_seconds_note": "wall time on a pod shared with another build at the time: not a figure to plan with",
   "shared_objects": {
     "pixal3d_kernels/_C.abi3.so": {
-      "size_bytes": 12710920,
-      "sha256": "664cbf1f1a98c8a1d959fb63d71018d0a9231593937d13c4def19472fc2c7d09",
+      "size_bytes": 12706160,
+      "sha256": "a1671db535314b366691ee20fa3f480a22caba85a0a1b5eca69010560b278efb",
       "needed": [
         "libc10.so",
         "libtorch_cpu.so",
@@ -87,20 +87,6 @@
         "GLIBCXX": "3.4.21",
         "CXXABI": "1.3.9",
         "GCC": "3.0"
-      },
-      "host_instructions": {
-        "total": 33715,
-        "scalar_float_sse2": 43,
-        "scalar_float_vex": 0,
-        "other_vex": 0,
-        "avx2": 0,
-        "fma": 0,
-        "bmi1": 0,
-        "bmi2": 0,
-        "avx512": 0,
-        "f16c": 0,
-        "movbe": 0,
-        "lzcnt_tzcnt": 0
       }
     }
   },
@@ -109,7 +95,7 @@
       "pixal3d_kernels"
     ],
     "Version": [
-      "0.2.1"
+      "0.2.2"
     ],
     "Requires-Dist": [],
     "Requires-Python": [
@@ -118,176 +104,14 @@
   },
   "wheel_files": 6,
   "smoke": {
-    "test128": {
+    "hi3d_widths": {
       "ok": true,
-      "result": {
-        "version": "0.2.1",
-        "ops": [
-          "int8_gemm_group",
-          "int8_gemm_group_q4",
-          "int8_gemm_group_f5",
-          "quantize_rows",
-          "modulate",
-          "residual_gated",
-          "qk_norm_rope",
-          "int8_gemm_group80"
-        ],
-        "int_product_exact_imma": true,
-        "int_product_exact_dp4a": true,
-        "int_product_exact_by_card": true,
-        "fp32_max_rel_err_imma": 4.722062620257322e-05,
-        "fp32_max_rel_err_dp4a": 4.722062620257322e-05,
-        "twin_q4_gelu0_bit_equal": true,
-        "twin_f5_gelu0_bit_equal": true,
-        "imma_vs_dp4a_group_gelu0_max_diff": 0.0,
-        "twin_q4_gelu1_bit_equal": true,
-        "twin_f5_gelu1_bit_equal": true,
-        "imma_vs_dp4a_group_gelu1_max_diff": 0.0,
-        "modulate_float16_bit_equal": true,
-        "residual_gated_float16_bit_equal": true,
-        "modulate_float32_bit_equal": true,
-        "residual_gated_float32_bit_equal": true,
-        "qk_norm_max_diff_against_eager": 0.0,
-        "quantize_rows_g0_float16_equals_torch": true,
-        "quantize_rows_g0_float32_equals_torch": true,
-        "quantize_rows_g0_bfloat16_equals_torch": true,
-        "quantize_rows_g128_float16_equals_torch": true,
-        "quantize_rows_g128_float32_equals_torch": true,
-        "quantize_rows_g128_bfloat16_equals_torch": true,
-        "fork_int8mm_ready": [
-          true,
-          "",
-          "triton"
-        ],
-        "fork_group80_loaded": true,
-        "fork_group_cuda_check_by_tile": {
-          "0": true,
-          "1": true,
-          "2": true,
-          "3": true,
-          "4": true,
-          "6": true
-        },
-        "fork_self_check_cuda_gemm": [
-          true,
-          ""
-        ],
-        "peak_card_mib": 31
-      }
-    },
-    "test126-plain": {
-      "ok": true,
-      "result": {
-        "version": "0.2.1",
-        "ops": [
-          "int8_gemm_group",
-          "int8_gemm_group_q4",
-          "int8_gemm_group_f5",
-          "quantize_rows",
-          "modulate",
-          "residual_gated",
-          "qk_norm_rope",
-          "int8_gemm_group80"
-        ],
-        "int_product_exact_imma": true,
-        "int_product_exact_dp4a": true,
-        "int_product_exact_by_card": true,
-        "fp32_max_rel_err_imma": 4.722062620257322e-05,
-        "fp32_max_rel_err_dp4a": 4.722062620257322e-05,
-        "twin_q4_gelu0_bit_equal": true,
-        "twin_f5_gelu0_bit_equal": true,
-        "imma_vs_dp4a_group_gelu0_max_diff": 0.0,
-        "twin_q4_gelu1_bit_equal": true,
-        "twin_f5_gelu1_bit_equal": true,
-        "imma_vs_dp4a_group_gelu1_max_diff": 0.0,
-        "modulate_float16_bit_equal": true,
-        "residual_gated_float16_bit_equal": true,
-        "modulate_float32_bit_equal": true,
-        "residual_gated_float32_bit_equal": true,
-        "qk_norm_max_diff_against_eager": 0.0,
-        "quantize_rows_g0_float16_equals_torch": true,
-        "quantize_rows_g0_float32_equals_torch": true,
-        "quantize_rows_g0_bfloat16_equals_torch": true,
-        "quantize_rows_g128_float16_equals_torch": true,
-        "quantize_rows_g128_float32_equals_torch": true,
-        "quantize_rows_g128_bfloat16_equals_torch": true,
-        "fork_int8mm_ready": [
-          true,
-          "",
-          "triton"
-        ],
-        "fork_group80_loaded": true,
-        "fork_group_cuda_check_by_tile": {
-          "0": true,
-          "1": true,
-          "2": true,
-          "3": true,
-          "4": true,
-          "6": true
-        },
-        "fork_self_check_cuda_gemm": [
-          true,
-          ""
-        ],
-        "peak_card_mib": 31
-      }
-    },
-    "test126-cuda128rt": {
-      "ok": true,
-      "result": {
-        "version": "0.2.1",
-        "ops": [
-          "int8_gemm_group",
-          "int8_gemm_group_q4",
-          "int8_gemm_group_f5",
-          "quantize_rows",
-          "modulate",
-          "residual_gated",
-          "qk_norm_rope",
-          "int8_gemm_group80"
-        ],
-        "int_product_exact_imma": true,
-        "int_product_exact_dp4a": true,
-        "int_product_exact_by_card": true,
-        "fp32_max_rel_err_imma": 4.722062620257322e-05,
-        "fp32_max_rel_err_dp4a": 4.722062620257322e-05,
-        "twin_q4_gelu0_bit_equal": true,
-        "twin_f5_gelu0_bit_equal": true,
-        "imma_vs_dp4a_group_gelu0_max_diff": 0.0,
-        "twin_q4_gelu1_bit_equal": true,
-        "twin_f5_gelu1_bit_equal": true,
-        "imma_vs_dp4a_group_gelu1_max_diff": 0.0,
-        "modulate_float16_bit_equal": true,
-        "residual_gated_float16_bit_equal": true,
-        "modulate_float32_bit_equal": true,
-        "residual_gated_float32_bit_equal": true,
-        "qk_norm_max_diff_against_eager": 0.0,
-        "quantize_rows_g0_float16_equals_torch": true,
-        "quantize_rows_g0_float32_equals_torch": true,
-        "quantize_rows_g0_bfloat16_equals_torch": true,
-        "quantize_rows_g128_float16_equals_torch": true,
-        "quantize_rows_g128_float32_equals_torch": true,
-        "quantize_rows_g128_bfloat16_equals_torch": true,
-        "fork_int8mm_ready": [
-          true,
-          "",
-          "triton"
-        ],
-        "fork_group80_loaded": true,
-        "fork_group_cuda_check_by_tile": {
-          "0": true,
-          "1": true,
-          "2": true,
-          "3": true,
-          "4": true,
-          "6": true
-        },
-        "fork_self_check_cuda_gemm": [
-          true,
-          ""
-        ],
-        "peak_card_mib": 31
-      }
+      "cards": [
+        "GTX 1070 (sm_61: dp4a and its twins q4, f5)",
+        "RTX 2060 SUPER (sm_75: tensor cores, dp4a)"
+      ],
+      "checks": "M x K x N 300x2112x2112, 4099x2112x6336, 300x8448x2112, 1000x2112x8448, 77x1536x4608, 17x64x32, 130x192x48: the int32 products exact, fp16 / fp32 outputs within their rounding of the fp64 value, the twins the shipped kernel's bits; quantize_rows K 2112 / 8448 / 1536 / 264, per row and per group, fp16 and fp32: the torch reference's bits",
+      "note": "run on the unstripped build (the same device code)"
     }
   }
 }

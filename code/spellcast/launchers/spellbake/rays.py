@@ -142,9 +142,13 @@ class Scene:
         return [slice(start, min(start + size, count)) for start in range(0, count, size)]
 
     def _map(self, work: Callable[[slice], _Part], count: int) -> list[_Part]:
-        pieces = self._pieces(count)
-        if len(pieces) == 1:
-            return [work(pieces[0])]
+        return self.each(work, self._pieces(count))
+
+    def each(self, work: Callable[[slice], _Part], pieces: list[slice]) -> list[_Part]:
+        """``work`` of every piece, in their order: on the pool's threads when there are several
+        of both, else on the caller's. ``work`` itself must ask nothing of the pool."""
+        if self._pool is None or len(pieces) == 1:
+            return [work(piece) for piece in pieces]
         return list(self._pool.map(work, pieces))
 
     def _unit_rays(
@@ -268,13 +272,10 @@ class Scene:
 
     def occluded_units(self, origins: np.ndarray, directions: np.ndarray, reach: np.ndarray) -> np.ndarray:
         """occluded() for rays given as Embree takes them - float32, C-contiguous, origins from
-        to_units, each ray's length from in_units - so nothing is copied on the way. A ray of
-        length 0 is occluded by nothing."""
-
-        def work(piece: slice) -> np.ndarray:
-            return self._scene.run(origins[piece], directions[piece], dists=reach[piece], query="OCCLUDED") != -1
-
-        return np.concatenate(self._map(work, len(origins)))
+        to_units, each ray's length from in_units - so nothing is copied on the way, in one call
+        on the caller's thread: a batch its caller built there (each()). A ray of length 0 is
+        occluded by nothing."""
+        return self._scene.run(origins, directions, dists=reach, query="OCCLUDED") != -1
 
 
 # ---------------------------------------------------------------------- L10

@@ -1,4 +1,6 @@
-"""Several views of one model laid out in one square picture, for Omni-Texture's worker.
+"""Which views of a model share a picture (fewest), and a picture's views laid out on a grid of it: the layout of
+results painted before the views stood in rows (omnitexture_rows), kept so that such a result is composed again with
+its views where they were painted (Grid).
 
 Qwen-Image paints every view of a sheet in one picture, so the views agree in colour (painted one by one, a pair of
 jeans came out greyer in one view and bluer in the next). The views keep one scale - the model is as large in each -
@@ -225,3 +227,21 @@ def pack(outlines: list[np.ndarray], gap: float, limit: float | None = None,
     y1 = max(y + o.shape[0] * scale for (y, _), o in zip(spots, outlines))
     dx, dy = (GRID - x1 - x0) / 2.0, (GRID - y1 - y0) / 2.0
     return Layout(scale / GRID, [((x + dx) / GRID, (y + dy) / GRID) for y, x in spots], min(room) / GRID)
+
+
+class Grid:
+    """The outlines of one model's views laid out by pack(), `gap` of the picture's side apart, with the questions
+    omnitexture_rows.Rows answers: of any of the views, by their numbers."""
+
+    def __init__(self, outlines: list[np.ndarray], gap: float) -> None:
+        self.outlines, self.gap = outlines, gap
+        self._fitted: dict[tuple[int, ...], float] = {}      # per set of views: a scale fits() found them to fit at
+
+    def fits(self, views: list[int], scale: float) -> bool:
+        fitted = fits([self.outlines[k] for k in views], self.gap, scale)
+        if fitted:
+            self._fitted[tuple(views)] = scale
+        return fitted
+
+    def pack(self, views: list[int]) -> Layout | None:
+        return pack([self.outlines[k] for k in views], self.gap, least=self._fitted.get(tuple(views)))

@@ -106,24 +106,25 @@ test('the two big buttons are the way between the stages: the call to action goe
   assert.equal(nextStage('refine'), 'omnitexture');
   assert.equal(nextStage('omnitexture'), 'retopo');
   assert.equal(nextStage('retopo'), 'projection');
-  assert.equal(nextStage('projection'), 'rig', '"Export all" goes down to the last stage');
-  assert.equal(nextStage('rig'), null);
+  assert.equal(nextStage('projection'), 'pivots');
+  assert.equal(nextStage('pivots'), 'export', '"Export all" goes down to the last stage');
+  assert.equal(nextStage('export'), null);
   assert.equal(prevStage('images'), null);
   assert.equal(prevStage('mesh'), 'images');
   assert.equal(prevStage('retopo'), 'omnitexture');
-  assert.equal(prevStage('rig'), 'projection');
+  assert.equal(prevStage('export'), 'pivots');
   // every stage is reached going down from the first, and left going up from the last, until the artist skips one
   const walk = (from, step) => { const seen = []; for (let s = from; s; s = step(s)) seen.push(s); return seen; };
   assert.deepEqual(walk('images', nextStage), STAGES);
-  assert.deepEqual(walk('rig', prevStage), [...STAGES].reverse());
+  assert.deepEqual(walk('export', prevStage), [...STAGES].reverse());
   assert.deepEqual(walk('images', (s) => nextStage(s, ['refine'])), STAGES.filter((s) => s !== 'refine'));
   assert.deepEqual(Object.values(STAGE_INFO).map((s) => s.title), ['Images', '3D', '3D-Refine', 'Omni-Texture', 'Retopo',
-    'Projection', 'Export']);
+    'Projection', 'All Pivots', 'Export']);
 });
 
 test('the props column\'s big heading is what the stage does to every prop, without a number', () => {
   assert.deepEqual(STAGES.map((s) => STAGE_INFO[s].heading),
-    ['All Images', 'All 3D', '3D-Refine All', 'Omni-Texture All', 'All Retopo', 'Project All', 'Export All']);
+    ['All Images', 'All 3D', '3D-Refine All', 'Omni-Texture All', 'All Retopo', 'Project All', 'All Pivots', 'Export All']);
 });
 
 test('a prop with several views is drawn as a deck; one picture, or views that wait, as a single tile', () => {

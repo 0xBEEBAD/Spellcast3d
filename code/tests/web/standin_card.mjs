@@ -172,7 +172,8 @@ export function standInCamera() {
 export function standInViewer(size) {
   const renderer = new StandInRenderer();
   const { pivot, own, picture } = standInModel(size);
-  const viewer = { renderer, camera: standInCamera(), controls: { update() {} }, current: pivot, view: 'all', redraw() {} };
+  const viewer = { renderer, camera: standInCamera(), controls: { update() {} }, current: pivot, view: 'all', redraw() {},
+    holdStill() { this.camera.updateMatrixWorld?.(); } };
   return { viewer, renderer, picture, own };
 }
 

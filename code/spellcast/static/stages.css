@@ -163,7 +163,7 @@
 .sv-with-btn > .input { flex: 1; min-width: 0; }
 .sv-row-btns { display: flex; gap: 8px; }
 
-/* The shown prop: its picture, name and a line under it (3D, Projection, Rig). */
+/* The shown prop: its picture, name and a line under it (3D, Projection, All Pivots). */
 .sv-heading { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .sv-heading-pic {
   display: grid; place-items: center; width: 56px; height: 56px; flex-shrink: 0; overflow: hidden;

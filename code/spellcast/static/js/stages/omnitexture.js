@@ -28,7 +28,7 @@ import { icon } from '../icons.js';
 import { ACTIVE_JOB, boxesOf, getProp, jobFor, projectId, store } from '../store.js';
 import { queueSettings, replaceProp, startJob } from '../actions.js';
 import { field, segmented, spinner } from '../controls.js';
-import { attempt, confirmDialog, modal, toast, toastError } from '../ui.js';
+import { attempt, confirmDialog, modal, toastError } from '../ui.js';
 import {
   INPUTS_KEY, afterMove, boxFile, boxHeading, busyLayer, donateCorner, emptyState, errorLine, fadeIn,
   figure, focusBox, gateLine, gateOpen, jobState, liveDeps, showConfigFile, stageJob, statsBlock, thumbUrl, toolGate,
@@ -94,7 +94,7 @@ const DETAILS = [
   },
 ];
 // Over the settings the next painting takes: they change nothing of the model shown.
-const GENERAL = 'General Render Settings';
+const GENERAL = 'Global Render Settings';
 const GENERAL_HINT = 'Used the next time props are painted.';
 // The result's Detail row: its switch shows the result as painted, or with its Detail.
 const DETAIL_SWITCH = 'Switch between the result with its Detail and as it was painted, before the Detail';
@@ -239,10 +239,12 @@ async function showInputs(prop, shown) {
       + (shown.sheet ? ', every view in its place' : '') + (record.painted_where ? '' : ', earlier views over it')
       : !own && name === 'model.png' ? ': the model with the texture the 3D stage gave it'
         : !own && name === record.mask_image ? ', the mask: white is painted'
-          : own && n === 2 && record.example ? `, the example: the prop’s own picture of its ${record.example}`
+          : record.example && (own ? n === 2 : name === '2-example.png')
+            ? `, the example: the prop’s own picture of its ${record.example}`
             : own && record.examples?.[n - 3] ? `, an example too: the prop’s own picture of its ${record.examples[n - 3]}`
-              : !own && name === '3-examples.png' ? `, more examples in one picture: the prop’s own pictures of its ${
-                (record.examples || []).join(', ')}`
+              : !own && name === '3-examples.png' ? (record.examples?.length === 1
+                ? `, an example too: the prop’s own picture of its ${record.examples[0]}`
+                : `, more examples in one picture: the prop’s own pictures of its ${(record.examples || []).join(', ')}`)
             : `: the prop’s own picture${!own && record.pictures_size
               ? `, blurred (shrunk to ${record.pictures_size} px and enlarged back)` : ''}`);
   // How large Qwen-Image's own copy of a picture is, when the request said (request.json's ref_sides).
@@ -1048,6 +1050,7 @@ export default {
     options: [{ value: SKIP, label: 'Skip', title: 'Left out: it keeps its 3D model’s own texture' },
       { value: INCLUDE, label: 'Include', title: 'Chosen: “Omni-Texture the chosen” paints it' }],
     value: omniChosen(prop) ? INCLUDE : SKIP,
+    chosen: omniChosen(prop),
     title: 'Whether “Omni-Texture the chosen” paints this prop',
   } : null),
 

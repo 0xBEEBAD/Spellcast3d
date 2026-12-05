@@ -496,7 +496,7 @@ test('"Skip | Include" on a tile chooses the prop for Omni-Texture; a click on t
   await mount([plain()]);
   const choice = () => OMNI.tileChoice(store.project.props[0]);
   assert.deepEqual(choice().options.map((o) => [o.value, o.label]), [['skip', 'Skip'], ['include', 'Include']]);
-  assert.equal(choice().value, 'skip');
+  assert.deepEqual([choice().value, choice().chosen], ['skip', false]);
   assert.equal(OMNI.tileCheck, undefined, 'no box beside the tile');
   assert.equal(OMNI.pickTile, undefined, 'a click on the tile only opens the prop');
   assert.equal(OMNI.tileMark, undefined, 'no golden outline');
@@ -506,9 +506,13 @@ test('"Skip | Include" on a tile chooses the prop for Omni-Texture; a click on t
   FakeEl.prototype.animate = function (frames, timing) { rung.push([this.classList.contains('ot-go'), timing?.iterations]); return animate.call(this); };
   OMNI.chooseTile('p_1', 'include');
   assert.equal(store.project.props[0].omnitexture.settings.chosen, true);
-  assert.equal(choice().value, 'include');
+  assert.deepEqual([choice().value, choice().chosen], ['include', true], 'its tile is outlined');
   assert.deepEqual(rung, [[true, 1]]);
+  // Arriving here asks for the image generator alone, and only while a chosen prop waits for it; it takes the card
+  // from no tool, and the retopology tool is never asked for from here (Retopo asks as the artist arrives there).
+  assert.deepEqual(OMNI.warmWish(), { tool: 'qwen', stage: 'omnitexture' });
   OMNI.chooseTile('p_1', 'skip');
+  assert.equal(OMNI.warmWish(), null);
   assert.equal(choice().value, 'skip');
   assert.equal(rung.length, 1);
   FakeEl.prototype.animate = animate;
@@ -753,6 +757,17 @@ test('Alt + click on a painted view or on a repaint shows what Qwen-Image was gi
     assert.ok(told[0].startsWith('Picture 1: the depth map') && told[0].endsWith('(Qwen-Image sees it at 1152 px)'));
     assert.equal(told[1], 'Picture 2, the example: the prop’s own picture of its front (Qwen-Image sees it at 512 px)');
     assert.ok(told[2].startsWith('Not a picture it sees: what the painting starts from, one step in'));
+    // The examples as the worker makes them now (each figure as large as its picture lets it): the files in the
+    // picture's own folder are named the same way, one other side or several.
+    record.ref_sides = [1152, 512, 512];
+    for (const [sides, said] of [[['back'], 'Picture 3, an example too: the prop’s own picture of its back'],
+      [['back', 'right'], 'Picture 3, more examples in one picture: the prop’s own pictures of its back, right']]) {
+      Object.assign(record, { examples: sides,
+        pictures: ['picture 1: 1-render.png', 'picture 2: 2-example.png', 'picture 3: 3-examples.png'] });
+      told = await captions();
+      assert.equal(told[1], 'Picture 2, the example: the prop’s own picture of its front (Qwen-Image sees it at 512 px)');
+      assert.equal(told[2], `${said} (Qwen-Image sees it at 512 px)`);
+    }
   } finally {
     globalThis.fetch = real;
   }
@@ -1184,7 +1199,7 @@ test('the side panel\'s Detail is the project\'s: Detailed until another is pick
   assert.equal(slider.value, 50, 'no bolder than 50 %');
   // Under a heading of their own, apart from the result: the settings the next painting takes.
   const [general] = stage.host.byClass('ot-general');
-  assert.ok(general.textContent.startsWith('General Render SettingsUsed the next time props are painted'));
+  assert.ok(general.textContent.startsWith('Global Render SettingsUsed the next time props are painted'));
   assert.ok(general.byClass('ot-detail')[0] === box && general.byClass('ot-faster').length === 1);
   assert.doesNotMatch(general.textContent, /Ctrl\+Z/);
   // There for a prop that is not chosen too: they are the project's.
@@ -1323,11 +1338,12 @@ test('the pictures a prop is painted by stand in four slots at the top of the pa
   drop('right');
   await settle();
   assert.equal(changes().length, asked);
-  // A 3D job of the prop (a refinement reads its shape by the Front picture): that slot alone waits, as the hub has it.
+  // A 3D job of the prop (a refinement reads its shape by the Front or the Back picture): those two wait, as the hub has it.
   store.jobs = [hubJob({ id: 'j_2', stage: 'mesh', status: 'running', prop_ids: ['p_1'], progress: { fraction: 0.2, message: '' }, errors: {} })];
   s.update();
   await settle();
-  assert.deepEqual(slots().map((e) => e.byClass('ot-slot-zone')[0].disabled), [true, false, false, false]);
+  assert.deepEqual(slots().map((e) => [e.getAttribute('data-view'), e.byClass('ot-slot-zone')[0].disabled]),
+    [['front', true], ['back', true], ['left', false], ['right', false]]);
   store.jobs = [];
   s.update();
   await settle();

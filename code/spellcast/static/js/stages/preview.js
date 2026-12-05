@@ -1,5 +1,5 @@
 // The 3D preview of a stage view: the shared three.js viewer (viewer3d.js, loaded on first use) in a
-// dark stage, with a loading layer, a message layer, badges, "reset the view", the navigation hint in
+// dark stage, with a loading layer, a message layer, badges, the navigation hint (F frames the model) in
 // its bottom-right corner, Donate in its bottom-left one and the map bar under it, on the right (None |
 // All | the model's maps). While the stages swipe, a model waits for them to settle, with the prop's
 // snapshot standing in: loading one takes the page's full attention for a moment.
@@ -38,7 +38,7 @@ export const wireframeOn = (stage, stageDefault) => (wireChoice[stage] ?? stageD
 export const rememberWireframe = (stage, on) => { wireChoice[stage] = !!on; };
 
 /**
- * tools: nodes placed over the model's top right corner, next to "reset the view" (e.g. the High | Low
+ * tools: nodes placed over the model's top right corner (e.g. the High | Low
  * switch). onView(mode): the artist picked a map view. maps: false leaves the map buttons out (the model
  * is shown in the view show() asks for); the Wireframe toggle (maps.offerWireframe) still shows under it,
  * alone, for every model, so the view keeps its size whatever the model has. groundLights: "All" is lit by two lights shining down
@@ -56,15 +56,11 @@ export function modelPane({
   const still = h('img', { class: 'sv-viewer-still', alt: '', draggable: 'false', hidden: true });
   const msg = h('div', { class: 'sv-viewer-msg', hidden: true });
   const badges = h('div', { class: 'sv-badges' });
-  const reset = h('button', {
-    class: 'icon-btn glass', title: 'Reset the view (F frames the model from where you look)', hidden: true,
-    onclick: () => viewer?.frame(),
-  }, icon('reset'));
   const help = h('div', { class: 'sv-viewer-help', hidden: true }, NAV_HINT);
   const maps = mapBar({ onChange: onView, buttons: withMaps });
   const place = placing && placeBar(placing);
   const stage = h('div', { class: 'sv-stagebox dark' }, host, still, loading, msg, badges,
-    h('div', { class: 'sv-viewer-tools' }, tools, reset), place?.el, help, donateCorner(), discord && discordCorner());
+    h('div', { class: 'sv-viewer-tools' }, tools), place?.el, help, donateCorner(), discord && discordCorner());
   // While a model loads, the bar keeps its place (or takes it), so the viewport does not jump.
   const mediabar = h('div', { class: 'sv-mediabar' }, maps);
   const el = h('div', { class: 'sv-model' }, stage, mediabar);   // the bar hides itself when it has nothing to show
@@ -80,7 +76,7 @@ export function modelPane({
     maps.unbind();
     place?.unbind();
     mediabar.classList.remove('reserve');
-    reset.hidden = help.hidden = loading.hidden = still.hidden = true;
+    help.hidden = loading.hidden = still.hidden = true;
   };
   const showStill = (src) => {
     still.hidden = !src;
@@ -96,9 +92,10 @@ export function modelPane({
      * Shows the GLB / OBJ at `url` (see viewer3d.js show()); view: the map view to pick (the one the
      * artist picked last, where the stage keeps it), else DEFAULT_VIEW, else the lit render; after: a
      * promise to wait for first (the stages swiping: stages/common.js afterMove), with the picture
-     * `snapshot` meanwhile. Resolves true once shown, false when superseded; a failure shows a message.
+     * `snapshot` meanwhile; placement: where the model stands in its saved files, shown without handles (a pane with
+     * `placing` reads the prop's own). Resolves true once shown, false when superseded; a failure shows a message.
      */
-    async show(url, kind, { extraMaps, keepView = false, view = DEFAULT_VIEW, after = null, snapshot = null } = {}) {
+    async show(url, kind, { extraMaps, keepView = false, view = DEFAULT_VIEW, after = null, snapshot = null, placement = null } = {}) {
       const mine = ++token;
       shown = false;
       msg.hidden = true;
@@ -122,11 +119,11 @@ export function modelPane({
         viewer.attach(host, stage);
         viewer.setGroundLights(groundLights);
         const ok = await viewer.show(url, kind, {
-          onProgress: (f) => bar.set(f), extraMaps, keepView, placement: placing ? placing.get() : null,
+          onProgress: (f) => bar.set(f), extraMaps, keepView, placement: placing ? placing.get() : placement,
         });
         if (!ok || destroyed || mine !== token) return false;
         showStill(null);
-        reset.hidden = help.hidden = false;
+        help.hidden = false;
         maps.bind(viewer);
         place?.bind(viewer);
         mediabar.classList.toggle('reserve', !maps.hidden);

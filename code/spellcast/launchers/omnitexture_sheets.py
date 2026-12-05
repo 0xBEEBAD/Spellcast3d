@@ -1,27 +1,46 @@
 """The views' cameras and the pictures they are painted in, for Omni-Texture's worker.
 
 Painted one by one, the views differ in colour. So the views that fit are painted together in one square picture,
-a sheet: laid out by their outlines (omnitexture_pack), all at one scale. Views share a sheet only while every
-one of them keeps FLOOR of the size it has alone in a picture (each its own: from above a model is larger alone
-than from the side); the fewest such sheets are looked for among every combination of the views, down to a view a
-picture. A view's camera then looks at its own window of the sheet."""
+a sheet: laid out by their outlines, in rows (omnitexture_rows), all at one scale. Views share a sheet only while
+every one of them keeps most of the size it has alone in a picture (a Layout's floor; each its own: from above a
+model is larger alone than from the side); the fewest such sheets are looked for among every combination of the
+views, down to a view a picture. A view's camera then looks at its own window of the sheet.
+
+A result is composed again from its paintings (a view taken off, a finer picture put on), so its views must lie
+where they lay when they were painted: LAYOUTS keeps the layout results were painted with before this one."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from omnitexture_masks import SPECK
 from omnitexture_model import Model
-from omnitexture_pack import fewest, fits, pack
+from omnitexture_pack import Grid, fewest
+from omnitexture_rows import Rows
 from omnitexture_views import Camera, camera_alone, frame
 
 OUTLINE = 384                # px along the model's longest extent in the outlines the layout is found from
-GAP = 0.03                   # of a sheet's side: the room between two views and to its edge, at the least
-FIT = 0.95                   # a sheet's side is the smallest allowed at which its views keep this of their size alone
-FLOOR = 0.9                  # of its size alone: what every view of a sheet keeps, at the least
+BETWEEN = OUTLINE // 32      # px of the outlines between two views: a 32nd of the model's longest extent
+EDGE = OUTLINE // 48         # ... and between a view and the picture's edge
 PAD = 2                      # px around a view's box in its part of a sheet (a texel reads the four around it)
+
+
+class Layout(NamedTuple):
+    """A way to lay views out in sheets. packer(the views' outlines) answers fits(views, scale) and pack(views);
+    views share a sheet only while each keeps `floor` of its size alone, and the sheet's side is the smallest
+    allowed at which they keep `fit` of it."""
+    packer: Callable[[list[np.ndarray]], Any]
+    floor: float
+    fit: float
+
+
+IN_ROWS, ON_GRID = "rows", "grid"
+LAYOUTS = {IN_ROWS: Layout(lambda outlines: Rows(outlines, BETWEEN, EDGE), floor=0.9, fit=1.0),
+           # results painted before the views stood in rows: 3 % of the sheet's side between two views and to its edge
+           ON_GRID: Layout(lambda outlines: Grid(outlines, 0.03), floor=0.9, fit=0.95)}
 
 
 @dataclass
@@ -94,11 +113,12 @@ def _window(framed: tuple, corner: tuple[float, float], ppu: float, side: int) -
     return Camera(*axes, x0 - (ox - wx) / ppu, y1 + (oy - wy) / ppu, ppu, wx1 - wx, wy1 - wy), (wx, wy)
 
 
-def lay_out(scene: Any, mesh: Model, sides: tuple, size: int,
-            together: list[int] | None) -> tuple[list[Camera], list[int], list[Sheet]]:
+def lay_out(scene: Any, mesh: Model, sides: tuple, size: int, together: list[int] | None,
+            layout: str = IN_ROWS) -> tuple[list[Camera], list[int], list[Sheet]]:
     """The cameras of the views `sides` (rows of VIEWS) and the sheets they are painted in: every view alone in a
-    picture of `size` px (no `together`, or one view), else together in sheets of the sides `together` allows ->
-    per view its camera and the size of a speck its mask is cleaned of, and the sheets in the views' own order."""
+    picture of `size` px (no `together`, or one view), else together in sheets of the sides `together` allows,
+    laid out as `layout` says (of LAYOUTS) -> per view its camera and the size of a speck its mask is cleaned of,
+    and the sheets in the views' own order."""
     pos = mesh.positions
     count = len(sides)
     alone = [camera_alone(pos, az, el, size) for _, _, az, el in sides]
@@ -108,18 +128,19 @@ def lay_out(scene: Any, mesh: Model, sides: tuple, size: int,
     if count > 1 and allowed:
         frames = [frame(pos, az, el) for _, _, az, el in sides]
         unit = OUTLINE / max(max(x1 - x0, y1 - y0) for _, (x0, x1, y0, y1) in frames)
-        outlines = [outline(scene, mesh, framed, unit) for framed in frames]
+        rules = LAYOUTS[layout]
+        packer = rules.packer([outline(scene, mesh, framed, unit) for framed in frames])
 
         def floor(views: list[int]) -> float:
-            """The layout scale at which each of the views keeps FLOOR of its size alone, in the largest sheet."""
-            return FLOOR * max(alone[k].ppu for k in views) / (allowed[-1] * unit)
+            """The layout scale at which each of the views keeps the floor of its size alone, in the largest sheet."""
+            return rules.floor * max(alone[k].ppu for k in views) / (allowed[-1] * unit)
 
         def fit(views: list[int]) -> tuple:
             """The views' layout, their sheet's side, and the least any of them keeps there of its size alone."""
-            layout = pack([outlines[k] for k in views], GAP, least=floor(views))
-            kept = [min(layout.scale * side * unit / alone[k].ppu for k in views) for side in allowed]
-            pick = next((i for i, keep in enumerate(kept) if keep >= FIT), len(allowed) - 1)
-            return layout, allowed[pick], kept[pick]
+            packed = packer.pack(views)
+            kept = [min(packed.scale * side * unit / alone[k].ppu for k in views) for side in allowed]
+            pick = next((i for i, keep in enumerate(kept) if keep >= rules.fit), len(allowed) - 1)
+            return packed, allowed[pick], kept[pick]
 
         def kin(a: int, b: int) -> float:
             """How near two cameras stand (0: a right angle apart or more, or one around the model and the other
@@ -129,17 +150,17 @@ def lay_out(scene: Any, mesh: Model, sides: tuple, size: int,
 
         # Where several ways need as few sheets, the one whose sheets hold neighbouring cameras: the seams
         # between sheets then fall on few lines of the model.
-        groups = [(views, fit(views) if len(views) > 1 else None) for views in fewest(
-            count, lambda views: fits([outlines[k] for k in views], GAP, floor(views)), kin)]
+        groups = [(views, fit(views) if len(views) > 1 else None)
+                  for views in fewest(count, lambda views: packer.fits(views, floor(views)), kin)]
     sheets = []
     for views, plan in sorted(groups, key=lambda group: group[0][0]):    # in the views' own order
         if plan is None:
             sheets.append(Sheet(size, views, {views[0]: (0, 0)}, 1.0))
             continue
-        layout, side, kept = plan
-        ppu = layout.scale * side * unit
+        packed, side, kept = plan
+        ppu = packed.scale * side * unit
         at = {}
-        for k, (fx, fy) in zip(views, layout.places):
+        for k, (fx, fy) in zip(views, packed.places):
             cameras[k], at[k] = _window(frames[k], (fx * side, fy * side), ppu, side)
             speck[k] = max(1, round(SPECK * ppu / alone[k].ppu))
         sheets.append(Sheet(side, _reading_order(views, at, cameras), at, float(kept)))

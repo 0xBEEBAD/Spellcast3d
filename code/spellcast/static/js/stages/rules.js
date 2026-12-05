@@ -54,8 +54,6 @@ export const GEOMETRIES = ['hi3d', 'pixal3d'];
 /** A prop that names none (saved before there was a choice) keeps Pixal3D's: projects.mesh_geometry. */
 export const meshGeometry = (box) => (GEOMETRIES.includes(box?.mesh?.settings?.geometry) ? box.mesh.settings.geometry
   : 'pixal3d');
-/** The geometry that made the prop's 3D model (mesh.geometry), or null: imported, none yet, or made before the choice. */
-export const madeWith = (box) => (box?.mesh?.glb && GEOMETRIES.includes(box.mesh.geometry) ? box.mesh.geometry : null);
 
 /**
  * The passes a refinement may run over a model, each named by the grid it ends at (projects.REFINE_PASSES). The
@@ -68,13 +66,17 @@ export function meshGrid(box) {
   return Number.isInteger(made) && made <= 1024 ? 1024 : 1536;
 }
 /**
- * A refinement makes the prop's 3D model's texture again (where its job does not ask for the shape alone): the model
- * has a texture of its own - the artist's model, as imported, a base colour map among its maps (projects.refine_textured).
+ * A refinement can make the prop's 3D model's texture (where its job asks for it: "Textures now"). A model made here:
+ * always - the texture is painted by the prop's pictures, whether the model refined has one or not. The artist's own
+ * model: where it has a texture to be drawn by - as imported, a base colour map among its maps; one of its
+ * refinements, the texture that refinement gave it (projects.refine_textured).
  */
 export function refineTextured(box) {
   const mesh = box?.mesh || {};
-  if (mesh.imported && typeof mesh.imported === 'object' && !mesh.refined) {
-    return (mesh.imported.materials || []).some((material) => (material?.maps || []).some((found) => found?.role === 'basecolor'));
+  const imported = mesh.imported;
+  if (!imported || typeof imported !== 'object' || Array.isArray(imported)) return true;
+  if (!refinedCurrent(box)) {
+    return (imported.materials || []).some((material) => (material?.maps || []).some((found) => found?.role === 'basecolor'));
   }
   return mesh.textured !== false;
 }
@@ -93,6 +95,63 @@ export function refinePasses(box) {
   const picked = box?.mesh?.settings?.refine_passes;
   const known = Array.isArray(picked) && refineChoices(box).find((passes) => passes.join() === picked.join());
   return known || (box?.mesh?.imported ? [1536] : [meshGrid(box)]);
+}
+/** The sides whose pictures a refinement reads a shape by, in turn (projects.REFINE_SIDES). */
+export const REFINE_SIDES = ['front', 'back'];
+/**
+ * The side each pass of the model's refinements read its shape by (mesh.refined.sides, one a pass; a pass noted before
+ * the sides were went by the front) (projects.refined_sides).
+ */
+export function refinedSides(box) {
+  const refined = box?.mesh?.refined;
+  const passes = Array.isArray(refined?.passes) ? refined.passes : [];
+  const sides = Array.isArray(refined?.sides) ? refined.sides.filter((side) => REFINE_SIDES.includes(side)) : [];
+  return [...Array(Math.max(0, passes.length - sides.length)).fill('front'), ...sides];
+}
+const REFINED_KEPT = /^mesh\/refined-\d+\.glb$/;
+/** The parked file an entry of mesh.refined.kept names, or null (projects._kept). */
+function keptFile(entry) {
+  const file = typeof entry === 'string' ? entry
+    : entry && typeof entry === 'object' && !Array.isArray(entry) ? entry.glb : null;
+  return typeof file === 'string' && REFINED_KEPT.test(file) ? file : null;
+}
+/**
+ * The models kept of the prop's refinements (projects.refinements): {files: the parked file of each pass's model,
+ * oldest first - null for the prop's own model and for one not kept -, current: which model is the prop's own (0: the
+ * original, n: the n-th pass's)}. {files: [], current: 0} for a model never refined.
+ */
+function refinements(box) {
+  const mesh = box?.mesh || {};
+  const refined = mesh.refined;
+  if (!refined || typeof refined !== 'object' || Array.isArray(refined) || !Object.keys(refined).length || !mesh.glb) {
+    return { files: [], current: 0 };
+  }
+  const passes = Array.isArray(refined.passes) ? refined.passes : [];
+  const kept = Array.isArray(refined.kept) ? refined.kept : Array(Math.max(0, passes.length - 1)).fill(null);
+  const files = kept.map(keptFile);
+  if (!Number.isInteger(refined.current)) return { files: [...files, null], current: files.length + 1 };
+  const current = Math.min(Math.max(refined.current, 0), files.length);
+  if (current) files[current - 1] = null;
+  return { files, current };
+}
+/** Which of its kept models is the prop's own - the one the next stages work with: 0 the original, n the n-th pass's. */
+export const refinedCurrent = (box) => refinements(box).current;
+/**
+ * The file of the model each pass of the prop's refinements made, oldest first: mesh.glb for the prop's own, its parked
+ * file for one kept, null for one not kept. [] for a model never refined (projects.refined_models).
+ */
+export function refinedModels(box) {
+  const { files, current } = refinements(box);
+  return files.map((file, index) => (index + 1 === current ? box.mesh.glb : file));
+}
+/**
+ * The side whose picture Hi3D reads the next refinement of the prop's model by: a model that was refined by its front
+ * is refined by its back the next time, where the prop has a picture of it (`back`), then by its front again; the
+ * original, by its front. It goes by the prop's own model, the one that is refined (projects.refine_side).
+ */
+export function refineSide(box, back) {
+  const current = refinedCurrent(box);
+  return back && current && refinedSides(box)[current - 1] === 'front' ? 'back' : 'front';
 }
 
 // ---- views: the sides of the object a prop's pictures show ------------------------------------------
@@ -375,6 +434,19 @@ export const omniTextured = (box) => omnitextureFresh(box) && !omniOwn(box);
  */
 export const omnitextureUsed = (box) => omnitextureFresh(box) && (omniOwn(box)
   ? box.omnitexture.painted === true || (box.omnitexture.repaints || []).length > 0 : omniChosen(box));
+
+/**
+ * Which of the prop's results Export saves - its most finished, as the hub's exports.Exporter.save_all picks it: the
+ * bake, else the clean mesh, else its Omni-Texture while used, else its 3D model (one of the last two when its
+ * retopology is skipped). -> 'projection' | 'retopo' | 'omnitexture' | 'mesh', or null: nothing to save yet.
+ */
+export function finishedStage(box) {
+  const skipped = retopoSkipped(box);
+  if (box?.projection?.glb && !skipped) return 'projection';
+  if (box?.retopo?.obj && !skipped) return 'retopo';
+  if (omnitextureUsed(box)) return 'omnitexture';
+  return box?.mesh?.glb ? 'mesh' : null;
+}
 
 /**
  * The detailed model a prop's bake reads: its Omni-Texture while used, else its 3D model (Retopo always reads the 3D

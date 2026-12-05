@@ -13,7 +13,8 @@ The rays are most of a bake's work (32 per texel), so they are built with as lit
 memory traffic as the arithmetic allows: the rotated sets come from a table made once
 (no square root or cosine per ray), the directions are turned into world space in one
 float32 pass, and they go to Embree as they are, in batches that stay in the
-processor's cache.
+processor's cache. A batch is built and cast on one thread; a scene with threads of its
+own has as many batches under way as it has threads.
 """
 
 from __future__ import annotations
@@ -140,18 +141,27 @@ def ambient_occlusion(
     table = direction_table(rays, subsamples)
     reach = scene.in_units(max_distance)
     lift = 1e-4 * scene.diag
+    # What is per point, for all of them at once: many small steps, which threads cannot take side by side.
+    g = np.asarray(geometric_normals, dtype=np.float64)
+    rotation = (_mix(texel) & np.uint64(ROTATIONS - 1)).astype(np.intp)
+    sample = np.asarray(sub, dtype=np.intp) % subsamples
+    bases = _bases(np.asarray(normals, dtype=np.float32))
+    starts = scene.to_units(points + lift * g)
+    outward = g.astype(np.float32)[:, :, None]
     open_fraction = np.empty(count, dtype=np.float32)
-    step = max(1, _BATCH_RAYS // rays)
-    for start in range(0, count, step):
-        part = slice(start, min(start + step, count))
-        g = np.asarray(geometric_normals[part], dtype=np.float64)
-        rotation = (_mix(texel[part]) & np.uint64(ROTATIONS - 1)).astype(np.intp)
-        sample = np.asarray(sub[part], dtype=np.intp) % subsamples
+
+    def cast(part: slice) -> None:
         # (n, K, 3): each sample's directions around its shading normal
-        directions = np.matmul(table[rotation, sample], _bases(np.asarray(normals[part], dtype=np.float32)))
-        above = np.matmul(directions, g.astype(np.float32)[:, :, None])[..., 0] > 0
-        origins = np.repeat(scene.to_units(points[part] + lift * g), rays, axis=0)
+        directions = np.matmul(table[rotation[part], sample[part]], bases[part])
+        above = np.matmul(directions, outward[part])[..., 0] > 0
+        origins = np.empty_like(directions)
+        for axis in range(3):                       # (np.repeat is slower, and holds the other threads up)
+            origins[..., axis] = starts[part, axis, None]
         # A direction below the surface is not cast (a ray of no length finds nothing): it counts as occluded.
-        hit = scene.occluded_units(origins, directions.reshape(-1, 3), np.where(above, reach, np.float32(0.0)).reshape(-1))
+        hit = scene.occluded_units(origins.reshape(-1, 3), directions.reshape(-1, 3),
+                                   np.where(above, reach, np.float32(0.0)).reshape(-1))
         open_fraction[part] = np.count_nonzero(above & ~hit.reshape(above.shape), axis=1) / rays
+
+    step = max(1, _BATCH_RAYS // rays)
+    scene.each(cast, [slice(start, min(start + step, count)) for start in range(0, count, step)])
     return open_fraction
