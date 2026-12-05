@@ -15,9 +15,10 @@ HOST = "MemTotal:       67108864 kB\nMemFree:         1048576 kB\nMemAvailable: 
 
 
 def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int | None = None, limit: str = "",
-            used: int | None = None, cache: int = 0) -> None:
+            used: int | None = None, cache: int = 0, shared: int = 0) -> None:
     """A Linux machine of 64 GiB with 40 GiB available - and, with `version`, inside a container whose cgroup of
-    that version says `limit`, uses `used` bytes (None: unreadable) and holds `cache` bytes of them as file cache."""
+    that version says `limit`, uses `used` bytes (None: unreadable) and holds `cache` bytes of them as file cache,
+    `shared` of those as tmpfs files and shared memory."""
     tmp_path.mkdir(exist_ok=True)
     meminfo = tmp_path / "meminfo"
     meminfo.write_text(HOST)
@@ -32,7 +33,8 @@ def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: int | None
     limit_file.write_text(limit + "\n")
     if used is not None:
         usage_file.write_text(f"{used}\n")
-        stat_file.write_text(f"anon 5\n{'file' if version == 2 else 'total_cache'} {cache}\nslab 7\n")
+        names = ("file", "shmem") if version == 2 else ("total_cache", "total_shmem")
+        stat_file.write_text(f"anon 5\n{names[0]} {cache}\n{names[1]} {shared}\nslab 7\n")
 
 
 def test_a_pc_has_what_its_meminfo_says(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,6 +50,14 @@ def test_a_container_has_no_more_than_its_cgroup_leaves(tmp_path: Path, monkeypa
     kernel gives back on demand."""
     machine(tmp_path, monkeypatch, version, limit=str(16 * GIB), used=10 * GIB, cache=3 * GIB)
     assert ram.linux() == (16 * GIB, 9 * GIB)
+
+
+@pytest.mark.parametrize("version", [2, 1])
+def test_shared_memory_in_the_file_cache_is_not_free(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     version: int) -> None:
+    """A cgroup counts tmpfs files and shared memory with its file cache, and the kernel does not give those back."""
+    machine(tmp_path, monkeypatch, version, limit=str(16 * GIB), used=10 * GIB, cache=3 * GIB, shared=2 * GIB)
+    assert ram.linux() == (16 * GIB, 7 * GIB)
 
 
 def test_a_cgroup_without_a_limit_of_its_own_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,7 +4,7 @@ it into their own Pythons (stdlib only).
 Windows: GlobalMemoryStatusEx. Linux: /proc/meminfo - and inside a container, where that file is the host's, no more
 than the container's own: its cgroup's limit (version 2's memory.max, version 1's memory.limit_in_bytes), and of that
 what the cgroup does not hold besides its file cache, which the kernel gives back on demand (as Windows counts its
-standby list as available).
+standby list as available) - but for the tmpfs files and shared memory counted in that cache, which it keeps.
 """
 
 from __future__ import annotations
@@ -61,12 +61,18 @@ def linux() -> tuple[int, int]:
             try:
                 used = int(usage_file.read_text().strip())
                 stat = dict(line.split() for line in stat_file.read_text().splitlines() if len(line.split()) == 2)
-                used -= int(stat.get("file", stat.get("total_cache", 0)))       # version 2's name, version 1's
-                free = min(free, max(0, total - used))
+                free = min(free, max(0, total - (used - _given_back(stat))))
             except (OSError, ValueError):
                 free = min(free, total)
         break
     return total, free
+
+
+def _given_back(stat: dict[str, str]) -> int:
+    """What the kernel gives back of a cgroup's use on demand: its file cache without the tmpfs files and shared
+    memory counted in it (version 2's names, else version 1's)."""
+    cache, shared = ("file", "shmem") if "file" in stat else ("total_cache", "total_shmem")
+    return max(0, int(stat.get(cache, 0)) - int(stat.get(shared, 0)))
 
 
 def free_mb() -> int | None:

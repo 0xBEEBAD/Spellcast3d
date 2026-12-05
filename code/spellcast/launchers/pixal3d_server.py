@@ -68,6 +68,11 @@ import pixal3d_guard
 import pixal3d_mv
 from _loopback_guard import LoopbackGuard, is_loopback
 
+_CODE = str(Path(__file__).resolve().parents[2])            # spellcast/ram.py is stdlib only: it imports here too
+if _CODE not in sys.path:
+    sys.path.append(_CODE)
+from spellcast.ram import free_mb as free_ram_mb  # noqa: E402
+
 # How the artist starts Spellcast3D again, as the hub names it on this system (paths.START_AGAIN, handed down in the
 # environment); Windows' words when the tool is started by hand.
 START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcast3d.bat")
@@ -2627,11 +2632,10 @@ def read_ahead_libraries(networks: list[list[Path]] | None = None) -> None:
                 for found in glob.glob(str(site / pattern), recursive=True)]
 
     def roomy(path: Path) -> bool:
+        free = free_ram_mb()
         try:
-            import psutil
-
-            return psutil.virtual_memory().available >= path.stat().st_size + READ_AHEAD_SPARE_BYTES
-        except Exception:       # noqa: BLE001 - no psutil, a file gone: read it as before
+            return free is None or free * 2 ** 20 >= path.stat().st_size + READ_AHEAD_SPARE_BYTES
+        except OSError:         # a file gone: read it as before
             return True
 
     def run() -> None:
