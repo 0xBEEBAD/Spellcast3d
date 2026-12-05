@@ -9,7 +9,7 @@ import { test } from 'node:test';
 const STATIC = new URL('../../spellcast/static/js/', import.meta.url);
 const load = (path) => import(new URL(path, STATIC));
 const {
-  addPoint, brushWidth, createHistory, paintStroke, strokePart, strokeParts, strokeTail, undoKey,
+  addPoint, brushWidth, createHistory, paintMaskedPicture, paintStroke, strokePart, strokeParts, strokeTail, undoKey,
 } = await load('stages/strokes.js');
 
 /** A canvas's 2D context that writes down what it is asked to paint. */
@@ -71,6 +71,26 @@ test('a stroke is painted in its colour, with round ends, each part as wide as t
   assert.deepEqual(ctx.calls.find((c) => c[0] === 'arc').slice(0, 4), ['arc', 0, 0, 2], 'the dot it starts with');
   assert.deepEqual(ctx.calls.filter((c) => c[0] === 'fill'), [['fill', '#16181d']]);
   assert.deepEqual(ctx.calls.filter((c) => c[0] === 'quadraticCurveTo'), [['quadraticCurveTo', 10, 0, 10, 5], ['quadraticCurveTo', 10, 10, 10, 10]]);
+});
+
+test('a Smart Mask picture: the picture, the mask over it in magenta, the marks on top (seen inside the mask too)', () => {
+  const painter = () => {
+    const ctx = fakeCtx();
+    ctx.drawImage = (...args) => ctx.calls.push(['drawImage', ...args]);
+    return ctx;
+  };
+  const picture = { name: 'the picture' };
+  const mask = { kind: 'stroke', colour: '#ff00ff', points: [pt(5, 5, 40)] };
+  const red = { kind: 'stroke', colour: '#ff0000', points: [pt(5, 5, 4)] };
+  const white = { kind: 'stroke', colour: '#ffffff', points: [pt(90, 90, 4)] };
+  const ctx = painter();
+  paintMaskedPicture(ctx, picture, { w: 640, h: 480 }, [mask], [red, white]);
+  const painted = ctx.calls.filter((c) => c[0] === 'drawImage' || c[0] === 'fill').map((c) => c[1]);
+  assert.deepEqual(painted, [picture, '#ff00ff', '#ff0000', '#ffffff']);
+  assert.deepEqual(ctx.calls[0], ['drawImage', picture, 0, 0, 640, 480], 'the picture fills the canvas at its size');
+  const bare = painter();
+  paintMaskedPicture(bare, picture, { w: 640, h: 480 }, [mask], []);
+  assert.deepEqual(bare.calls.filter((c) => c[0] === 'fill').map((c) => c[1]), ['#ff00ff'], 'no marks: the mask alone');
 });
 
 test('undo and redo go stroke by stroke; a new stroke after an undo drops what was taken back', () => {

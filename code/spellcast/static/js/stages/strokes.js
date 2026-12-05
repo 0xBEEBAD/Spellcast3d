@@ -75,6 +75,17 @@ export function paintStroke(ctx, stroke) {
 }
 
 /**
+ * The picture a Smart Mask change is asked with, painted on a canvas of its `size` ({w, h}): the picture, the mask's
+ * strokes over it (flat magenta: nothing of that part shows), and the marker's strokes on top, so the image
+ * generator sees the artist's marks inside the mask as well as outside it.
+ */
+export function paintMaskedPicture(ctx, picture, size, mask, marks) {
+  ctx.drawImage(picture, 0, 0, size.w, size.h);
+  for (const stroke of mask) paintStroke(ctx, stroke);
+  for (const stroke of marks) paintStroke(ctx, stroke);
+}
+
+/**
  * What was painted, step by step, for undo and redo. A step is a stroke ({kind: 'stroke', colour, points}) or
  * "clear" ({kind: 'clear'}: every stroke wiped), which is taken back like a stroke. At most `limit` steps are kept
  * (all by default): add() returns the oldest one when it has to go.
