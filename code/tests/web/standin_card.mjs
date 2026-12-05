@@ -133,31 +133,33 @@ export class StandInRenderer {
 
 /**
  * A model as the viewer shows one (its pivot, with viewer3d.js's ModelViews as far as paint3d.js uses them): a square
- * of `size` texels with a base colour picture and a roughness and metallic one (glTF's: one texture in both slots,
- * and the occlusion's), opaque, every texel its own colour -> {pivot, own (its material), picture and orm (the
- * pictures' RGBA bytes)}.
+ * of `size` texels with a base colour picture, a roughness and metallic one (glTF's: one texture in both slots, and
+ * the occlusion's) and a normal map, opaque, every texel its own colour -> {pivot, own (its material), picture, orm
+ * and normal (the pictures' RGBA bytes)}.
  */
 export function standInModel(size) {
   const pixels = (seed) => Uint8Array.from({ length: size * size * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i * seed) % 256));
   const picture = { width: size, height: size, pixels: pixels(7) };
   const ormPicture = { width: size, height: size, pixels: pixels(5) };
+  const normalPicture = { width: size, height: size, pixels: pixels(3) };
   const map = new THREE.Texture(picture);
   const orm = new THREE.Texture(ormPicture);
-  map.flipY = orm.flipY = false;
-  const own = new THREE.MeshStandardMaterial({ map, roughnessMap: orm, metalnessMap: orm, aoMap: orm });
+  const normalMap = new THREE.Texture(normalPicture);
+  map.flipY = orm.flipY = normalMap.flipY = false;
+  const own = new THREE.MeshStandardMaterial({ map, roughnessMap: orm, metalnessMap: orm, aoMap: orm, normalMap });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), own);
   const pivot = new THREE.Group().add(mesh);
   pivot.userData.views = {
     meshes: [{ mesh, own }],
     replaceMap(from, to, patch) {
-      const slots = ['map', 'roughnessMap', 'metalnessMap', 'aoMap'].filter((slot) => own[slot] === from);
+      const slots = ['map', 'roughnessMap', 'metalnessMap', 'aoMap', 'normalMap', 'emissiveMap'].filter((slot) => own[slot] === from);
       if (!slots.length) return;
       for (const slot of slots) own[slot] = to;
       patch?.(own);
     },
     apply() {},
   };
-  return { pivot, own, picture: picture.pixels, orm: ormPicture.pixels };
+  return { pivot, own, picture: picture.pixels, orm: ormPicture.pixels, normal: normalPicture.pixels };
 }
 
 /**
@@ -176,13 +178,13 @@ export function standInCamera() {
   return camera;
 }
 
-/** A viewer showing a standInModel of `size` texels -> {viewer, renderer, picture, orm, own}. */
+/** A viewer showing a standInModel of `size` texels -> {viewer, renderer, picture, orm, normal, own}. */
 export function standInViewer(size) {
   const renderer = new StandInRenderer();
-  const { pivot, own, picture, orm } = standInModel(size);
+  const { pivot, own, picture, orm, normal } = standInModel(size);
   const viewer = { renderer, camera: standInCamera(), controls: { update() {} }, current: pivot, view: 'all', redraw() {},
     holdStill() { this.camera.updateMatrixWorld?.(); } };
-  return { viewer, renderer, picture, orm, own };
+  return { viewer, renderer, picture, orm, normal, own };
 }
 
 /** The left button pressed with a mouse (a pointer event as far as the painter reads one). */

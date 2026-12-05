@@ -7,10 +7,11 @@
 // two lines, how to use the tool that is up. While a tool is up the left button paints; Alt + left, the middle and the
 // right button still move the camera as everywhere (viewer3d.js dragAction). Shift + moving sideways over the model
 // sizes the brush, as on the Images picture. The marker and the clone stamp paint the map the view shows
-// (paintstroke.js paintedMap): in "Roughness" or "Metallic" that map, in grey (the marker keeps a grey of its own
-// beside its colour); the lit view ("All") paints the base colour, and a tool taken up there moves the view to "Base
-// colour", flat - the stage keeps it for the prop's next models, as a view the artist picked. Any other view stays as
-// it is and is not painted; the hint says so. The hint always names the map painted.
+// (paintstroke.js paintedMap), the marker in that map's ink - grey on roughness, metallic and AO, a normal on the
+// normal map (flat until the artist picks another), a colour elsewhere -, each ink kept apart; the lit view ("All")
+// paints the base colour, and a tool taken up there moves the view to "Base colour", flat - the stage keeps it for the
+// prop's next models, as a view the artist picked. A view that shows no map of its own (None) is not painted; the
+// hint says which views are. The hint always names the map painted.
 // Ctrl+Z / Ctrl+Y take strokes back and bring them back; the painting is saved into the model's files a moment after
 // each change.
 //
@@ -26,8 +27,6 @@
 //     wipe (what the x beside the button does, in words: its tooltip), lost (words added to what the artist is told
 //     when the graphics card is reset: the overlay went with it)}.
 //   foot: a node of the stage's own at the very foot of the tools' column, under its tool (Omni-Texture's lens).
-//   maps: the views whose maps the marker and the clone stamp paint (paintstroke.js PAINTED_MAPS); the base colour
-//     alone by default.
 //   busy() -> true while the stage works on the model: nothing paints, no tool is taken up, Ctrl+Z / Ctrl+Y wait.
 // A model that is not the stage's to paint yet is bound with `begin` (bind): no tool is up on it, and the first one
 // asked for has the stage make it paintable (begin(): awaited; the stage then binds the model anew, without it) -
@@ -48,30 +47,31 @@ import { dialogOpen, toast } from '../ui.js';
 import { isNewest, isUndoKey, undoList, undoStamp } from '../undo.js';
 import { ringCursor } from './marks.js';
 import {
-  DEFAULT_SIZE, createPressureReader, dragSize, greyOf, paintedMap, pickedOn, posToSize, sizeToPos,
+  DEFAULT_SIZE, INKS, PAINTED_MAPS, createPressureReader, dragSize, inkOf, paintedMap, pickedOn, posToSize, sizeToPos,
 } from './paintstroke.js';
 import { undoKey } from './strokes.js';
 
 const SAVE_DELAY = 2500;         // ms of quiet after a change before it is saved (a 4K save rewrites ~100 MB of files)
 const MAX_CURSOR = 120;          // browsers draw a cursor up to 128 px; a bigger brush gets a drawn ring
-const BASE = 'base';             // the layers of paint3d.js: the base colour and ...
-const ORM = 'orm';               // ... the roughness and metallic, both saved, ...
+const BASE = 'base';             // the layers of paint3d.js: the base colour, the other maps' (saved) ...
 const OVERLAY = 'overlay';       // ... and the stage's own (its tool has its name)
+const SAVED = [...new Set(Object.values(PAINTED_MAPS).map((map) => map.layer))];
 // How to use the viewport, in two lines to the left of the glass: to look around, or with a tool up.
 const NAV = ['Orbit: middle or left drag · Pan: right drag', 'Zoom: wheel · F: frame'];
 const KEYS = 'Shift + move sideways: brush size · Alt + drag or middle drag: orbit · Ctrl+Z: undo · Esc: put it down';
 // The first line with the marker or the clone stamp up, painting the map `map` (paintedMap's).
 const HINTS = {
   marker: (map, on) => `Marker on ${on}: drag on the model to paint · Alt + click: pick the `
-    + `${map.grey ? 'grey' : 'colour'} under the pointer`,
+    + `${map.ink === 'colour' ? 'colour' : map.ink} under the pointer`,
   clonePick: (map, on) => `Clone stamp on ${on}: Ctrl+click the model where to copy from, then paint`,
   clone: (map, on) => `Clone stamp on ${on}: paint to copy from the + mark · Ctrl+click: copy from elsewhere`,
 };
-const names = (maps) => maps.map((m) => VIEW_LABELS[m]).join(', ').replace(/, ([^,]*)$/, ' or $1');
+const NO_MAP = 'This view shows no map: switch to '
+  + `${Object.keys(PAINTED_MAPS).map((m) => VIEW_LABELS[m]).join(', ').replace(/, ([^,]*)$/, ' or $1')} to paint`;
 
-// The brush as the artist set it, kept from prop to prop and from stage to stage while the page is open (`grey`: the
-// marker's on a grey map).
-const brush = { tool: null, size: DEFAULT_SIZE, colour: '#e5484d', grey: '#808080', bySize: true, byFade: false };
+// The brush as the artist set it, kept from prop to prop and from stage to stage while the page is open (`inks`: the
+// marker's, per ink: paintstroke.js INKS).
+const brush = { tool: null, size: DEFAULT_SIZE, inks: { ...INKS }, bySize: true, byFade: false };
 const pressure = createPressureReader();
 
 // Saves under way, and bindings with changes still to save: closing the page then asks first.
@@ -183,7 +183,7 @@ export function createSaver({ project, propId, glb, session, save = saveToBake }
 export function createPaintBar(options = {}) {
   const {
     save = saveToBake, patches = false, overlay = null, foot = null, busy = () => false, undo = null,
-    changed: onChange = null, maps = ['basecolor'],
+    changed: onChange = null,
   } = options;
   let viewer = null;        // the viewer while a model is shown and can be painted
   let painter = null;       // paint3d.js's painter on it
@@ -237,14 +237,14 @@ export function createPaintBar(options = {}) {
   }, icon('orbit'));
   // The marker is the colour field itself: a click takes it up and opens the palette (the browser's own).
   const marker = h('input', {
-    type: 'color', class: 'pt-tool pt-marker', value: brush.colour,
+    type: 'color', class: 'pt-tool pt-marker', value: brush.inks.colour,
     title: 'Marker: paint on the model in any colour (a click opens the palette; Alt + click on the model picks its '
       + 'colour)', 'aria-label': 'Marker of any colour',
   });
   marker.addEventListener('click', () => pick('marker'));
   marker.addEventListener('input', () => {
-    if (target()?.grey) brush.grey = greyOf(marker.value);
-    else brush.colour = marker.value;
+    const map = target();
+    brush.inks[map?.ink || 'colour'] = inkOf(map, marker.value);
     pick('marker');
   });
   marker.addEventListener('change', () => marker.blur());
@@ -273,11 +273,11 @@ export function createPaintBar(options = {}) {
   /** The tool up here: the brush's, unless it is a stage's own this bar does not have, or the model is not begun. */
   const toolUp = () => (painter && !binding?.begin && (brush.tool !== OVERLAY || overlay) ? brush.tool : null);
   /** What the marker and the clone stamp paint in the view on screen (paintedMap), or null. */
-  const target = () => (viewer ? paintedMap(viewer.view, maps) : null);
+  const target = () => (viewer ? paintedMap(viewer.view) : null);
   /** The tool up has nothing to paint in this view. */
   const unpaintable = () => !!toolUp() && toolUp() !== OVERLAY && !target();
-  /** The marker's colour as the map painted takes it. */
-  const markerColour = () => (target()?.grey ? brush.grey : brush.colour);
+  /** The marker's colour in the ink of the map painted. */
+  const markerColour = () => brush.inks[target()?.ink || 'colour'];
 
   /** The stage makes the model bound paintable (its `begin`); it binds it anew then, and the tool asked for is up. */
   async function begin() {
@@ -320,7 +320,7 @@ export function createPaintBar(options = {}) {
     const map = target();
     const how = tool === 'marker' ? HINTS.marker : painter?.hasSource() ? HINTS.clone : HINTS.clonePick;
     const words = !tool ? NAV : tool === OVERLAY ? [overlay.hint, KEYS]
-      : !map ? [`This view can’t be painted: switch to ${names(maps)}`, KEYS] : [how(map, VIEW_LABELS[map.name]), KEYS];
+      : !map ? [NO_MAP, KEYS] : [how(map, VIEW_LABELS[map.name]), KEYS];
     lines.forEach((line, i) => { line.textContent = words[i] || ''; });
     marker.value = markerColour();
     hint.classList.toggle('active', !!tool);
@@ -486,8 +486,7 @@ export function createPaintBar(options = {}) {
       source: () => sync(),
       picked: (hex) => {
         const map = target();
-        if (map?.grey) brush.grey = pickedOn(map, hex);
-        else brush.colour = hex;
+        if (map) brush.inks[map.ink] = pickedOn(map, hex);
         marker.value = markerColour();
       },
       lost: () => toast(overlay?.lost ? `${LOST} ${overlay.lost}` : LOST, 'error'),
@@ -552,7 +551,7 @@ export function createPaintBar(options = {}) {
     /** Saves what is not saved yet, now -> once it is in the files (or failed: the toast says so). */
     flush,
     /** The model on screen has strokes on a saved map from this visit (its undo history). */
-    painted: () => [BASE, ORM].some((layer) => session()?.painted(layer)),
+    painted: () => SAVED.some((layer) => session()?.painted(layer)),
     destroy() {
       unbind();
       dropUndo();

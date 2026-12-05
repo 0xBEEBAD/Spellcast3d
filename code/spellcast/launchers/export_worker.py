@@ -13,7 +13,8 @@ and instant_meshes_brush, never the hub. The request is one of
      prop (spellbake.convert.placement_of): every file holds the model moved and turned so, and "outputs"
      may then ask for "glb" too - the model's own GLB with the placement in it
     {"cmd": "repaint", "dir": <bake folder>, "rgba": <raw file>, "width": W, "height": H,
-     "map": "basecolor" (default) | "orm", "unpainted": <file> (optional)}
+     "map": "basecolor" (default) | "orm" | "normal" | "emissive", "unpainted": <file> (optional)}
+    {"cmd": "repaint_model", "models": [<glb>, ...], "rgba", "width", "height", "map"}
 
 convert: each output folder is written as <folder>.tmp and renamed to <folder> once every file of it
 is written (an older <folder> is replaced), so a folder with that name is always complete.
@@ -28,9 +29,10 @@ is there already (the hub asks for it before the bake's first painting). The one
 maps/basecolor.png, projection.glb and projection.fbx (when that embeds its maps): every file is
 written beside itself first, then they are replaced one right after the other. The result is
 {"files": [the files changed, relative to the bake folder]}.
-With "map": "orm" the raw file holds maps/orm.png as painted, the same way: its roughness (G) and metallic
-(B) go into maps/orm.png - its occlusion (R) and alpha stay the bake's -, maps/roughness.png and
-maps/metallic.png (grey), the GLB's metallic-roughness image and the FBX's roughness and metallic maps.
+Another "map" goes the same way into maps/<map>.png, the GLB and the FBX (PAINTED_MAPS): "orm" also into
+maps/ao.png, roughness.png and metallic.png (its channels, grey) and the GLB's occlusion where it shows the same
+image; "normal" also into maps/normal_directx.png (G turned over) where the bake wrote one.
+repaint_model: the same painting into GLB models alone (Omni-Texture's step models), {"files": [...]}.
 
 It prints JSON lines on stdout, as bake_worker.py does: {"progress": 0..1, "message": str} while it
 works, then {"result": {...}} (convert: spellbake.convert.convert's answer) and exit code 0, or
@@ -129,62 +131,78 @@ def run_convert(request: dict[str, Any], out: Output) -> dict[str, Any]:
     return result
 
 
-# The maps a painting is saved into (the request's "map"), as the messages name them.
-PAINTED_MAPS = {"basecolor": "base colour", "orm": "roughness and metallic"}
+# The maps a painting is saved into (the request's "map"): how the messages name each, the GLB slots that show it
+# (the first names its image; the others follow where they show the same), the bake's grey maps taken from its
+# channels, and the FBX maps it gives (the FBX has no AO slot).
+PAINTED_MAPS: dict[str, dict[str, Any]] = {
+    "basecolor": {"words": "base colour", "slots": ("baseColorTexture",), "greys": {}, "fbx": ("basecolor",)},
+    "orm": {"words": "roughness, metallic and AO", "slots": ("metallicRoughnessTexture", "occlusionTexture"),
+            "greys": {"ao": 0, "roughness": 1, "metallic": 2}, "fbx": ("roughness", "metallic")},
+    "normal": {"words": "normal", "slots": ("normalTexture",), "greys": {}, "fbx": ("normal",)},
+    "emissive": {"words": "emissive", "slots": ("emissiveTexture",), "greys": {}, "fbx": ("emissive",)},
+}
 
 
-def run_repaint(request: dict[str, Any], out: Output) -> dict[str, Any]:
-    folder, raw = request.get("dir"), request.get("rgba")
-    width, height = request.get("width"), request.get("height")
-    unpainted = request.get("unpainted")
-    kind = request.get("map", "basecolor")
-    if not isinstance(folder, str) or not folder or not isinstance(raw, str) or not raw:
-        raise RequestError("the request needs the 'dir' and 'rgba' paths")
+def _painting_request(request: dict[str, Any]) -> tuple[str, Path, int, int, Any]:
+    """A repaint request's map, raw file, width and height, and "unpainted", checked (RequestError)."""
+    raw, width, height = request.get("rgba"), request.get("width"), request.get("height")
+    kind, unpainted = request.get("map", "basecolor"), request.get("unpainted")
+    if not isinstance(raw, str) or not raw:
+        raise RequestError("the request needs the 'rgba' path")
     if not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in (width, height)):
         raise RequestError("'width' and 'height' must be positive whole numbers")
     if unpainted is not None and (not isinstance(unpainted, str) or not unpainted):
         raise RequestError("'unpainted' must be a path")
     if kind not in PAINTED_MAPS:
         raise RequestError(f"'map' must be one of {', '.join(PAINTED_MAPS)}")
-    words = PAINTED_MAPS[kind]
-    bake_dir = Path(folder)
-    source, model, fbx_file = bake_dir / "maps" / f"{kind}.png", bake_dir / "projection.glb", \
-        bake_dir / "projection.fbx"
-    out.progress(0.0, "Saving the painting…")
-    try:
-        with Image.open(source) as old:
-            old.load()
-            mode, size = old.mode, old.size
-            before = np.asarray(old)
-            alpha = np.asarray(old.getchannel("A")) if mode == "RGBA" else None
-            # The alpha the page holds: the map's own, an RGB map's colour key (a tRNS chunk), or opaque.
-            keyed = mode == "RGB" and "transparency" in old.info
-            shown = alpha if alpha is not None else np.asarray(old.convert("RGBA").getchannel("A")) if keyed else 255
-    except FileNotFoundError:
-        raise BakeError(f"The bake's {words} map is missing, so the painting could not be saved. Bake the "
-                        f"prop again.") from None
-    except OSError as e:
-        raise BakeError(f"The bake's {words} map could not be read ({e}). Bake the prop again.") from e
+    return kind, Path(raw), width, height, unpainted
+
+
+def _painted(old: Image.Image, raw: Path, width: int, height: int, whose: str, words: str) -> np.ndarray:
+    """The map `old` (read whole) as painted: the colour of the raw RGBA in `raw`, its own alpha and mode kept. The
+    painting's alpha must be the map's as the page holds it (its own, an RGB map's colour key, or opaque): any other
+    is no painting of these maps - a page whose copy was lost (a reset graphics card hands back transparent black).
+    `whose` and `words` name the map in the messages ("bake", "base colour")."""
+    mode, size = old.mode, old.size
     if size != (width, height):
-        raise BakeError(f"The painting is {width} x {height} pixels, but the bake's {words} map is "
-                        f"{size[0]} x {size[1]}. Reload the page and paint again.")
+        raise BakeError(f"The painting is {width} x {height} pixels, but the {whose}'s {words} map is {size[0]} x {size[1]}. "
+                        f"Reload the page and paint again.")
     if mode not in ("RGB", "RGBA"):
-        raise BakeError(f"The bake's {words} map is not an RGB picture, so it cannot be painted. Bake the "
-                        f"prop again.")
+        raise BakeError(f"The {whose}'s {words} map is not an RGB picture, so it cannot be painted.")
+    alpha = np.asarray(old.getchannel("A")) if mode == "RGBA" else None
+    keyed = mode == "RGB" and "transparency" in old.info
+    shown = alpha if alpha is not None else np.asarray(old.convert("RGBA").getchannel("A")) if keyed else 255
     pixels = np.fromfile(raw, np.uint8)
     if pixels.size != width * height * 4:
         raise BakeError("The painting arrived incomplete, so it was not saved. Save it again.")
     painting = pixels.reshape(height, width, 4)
     if not np.all(painting[..., 3] == shown):
-        raise BakeError(f"The painting was not saved: it was not painted on this bake's "
-                        f"{'colours' if kind == 'basecolor' else 'maps'} (the page lost its copy of them, as when the "
+        raise BakeError(f"The painting was not saved: it was not painted on this {whose}'s "
+                        f"{'colours' if words == 'base colour' else 'maps'} (the page lost its copy of them, as when the "
                         f"graphics card is reset), and saving it would have overwritten them. Reload the page (F5) and "
                         f"paint again.")
-    if kind == "basecolor":
-        image = painting[..., :3] if alpha is None else np.concatenate([painting[..., :3], alpha[..., None]], axis=-1)
-    else:                       # roughness (G) and metallic (B) as painted; the occlusion (R) stays the bake's
-        image = before.copy()
-        image[..., 1:3] = painting[..., 1:3]
+    return painting[..., :3] if alpha is None else np.concatenate([painting[..., :3], alpha[..., None]], axis=-1)
+
+
+def run_repaint(request: dict[str, Any], out: Output) -> dict[str, Any]:
+    folder = request.get("dir")
+    if not isinstance(folder, str) or not folder:
+        raise RequestError("the request needs the 'dir' path")
+    kind, raw, width, height, unpainted = _painting_request(request)
+    spec = PAINTED_MAPS[kind]
+    bake_dir = Path(folder)
+    maps = bake_dir / "maps"
+    source, model, fbx_file = maps / f"{kind}.png", bake_dir / "projection.glb", bake_dir / "projection.fbx"
+    out.progress(0.0, "Saving the painting…")
+    try:
+        with Image.open(source) as old:
+            old.load()
+            image = _painted(old, raw, width, height, "bake", spec["words"])
+    except FileNotFoundError:
+        raise BakeError(f"The bake's {spec['words']} map is missing, so the painting could not be saved. Bake the "
+                        f"prop again.") from None
+    except OSError as e:
+        raise BakeError(f"The bake's {spec['words']} map could not be read ({e}). Bake the prop again.") from e
     png = _png(image)
 
     out.progress(0.4, "Saving the painting…")
@@ -192,20 +210,19 @@ def run_repaint(request: dict[str, Any], out: Output) -> dict[str, Any]:
     if unpainted and not Path(unpainted).exists():
         files[Path(unpainted)] = source.read_bytes()      # put in place before the map it keeps is replaced
     files[source] = png
-    if kind == "basecolor":
-        files[model] = glb.set_base_color_image(model.read_bytes(), png)
-        embedded = {"basecolor": png}
-    else:
-        grey = {"roughness": _png(image[..., 1]), "metallic": _png(image[..., 2])}
-        files |= {source.with_name(f"{name}.png"): data for name, data in grey.items()
-                  if source.with_name(f"{name}.png").is_file()}
-        files[model] = glb.set_texture_image(model.read_bytes(), png, "metallicRoughnessTexture")
-        embedded = grey
+    pictures = {kind: png} | {name: _png(image[..., c]) for name, c in spec["greys"].items()}
+    files |= {maps / f"{name}.png": data for name, data in pictures.items() if (maps / f"{name}.png").is_file()}
+    if kind == "normal" and (maps / "normal_directx.png").is_file():     # the bake's FBX and OBJ take this one
+        directx = image.copy()
+        directx[..., 1] = 255 - directx[..., 1]
+        pictures["normal"] = files[maps / "normal_directx.png"] = _png(directx)
+    slot, *also = spec["slots"]
+    files[model] = glb.set_texture_image(model.read_bytes(), png, slot, also=tuple(also))
     if fbx_file.is_file():
         out.progress(0.6, "Saving the painting…")
         data: bytes | None = fbx_file.read_bytes()
-        for key, map_png in embedded.items():
-            data = fbx.set_embedded_map(data, map_png, key)
+        for key in spec["fbx"]:
+            data = fbx.set_embedded_map(data, pictures[key], key)
             if data is None:      # its maps are files beside it, not embedded
                 break
         if data is not None:
@@ -216,14 +233,45 @@ def run_repaint(request: dict[str, Any], out: Output) -> dict[str, Any]:
     return {"files": [path.relative_to(bake_dir).as_posix() for path in files]}
 
 
+def run_repaint_model(request: dict[str, Any], out: Output) -> dict[str, Any]:
+    """A painting of a map other than the base colour saved into GLB models alone (Omni-Texture's step): each of
+    "models" gets the image of that map painted, encoded as its own was (PNG, or lossless WebP)."""
+    models = request.get("models")
+    if not isinstance(models, list) or not models or not all(isinstance(m, str) and m for m in models):
+        raise RequestError("the request needs the 'models' paths")
+    kind, raw, width, height, _unpainted = _painting_request(request)
+    spec = PAINTED_MAPS[kind]
+    slot, *also = spec["slots"]
+    out.progress(0.0, "Saving the painting…")
+    first = Path(models[0]).read_bytes()
+    stored = glb.texture_image(first, slot)
+    if stored is None:
+        raise BakeError(f"This model has no {spec['words']} map, so the painting could not be saved.")
+    with Image.open(io.BytesIO(stored)) as old:
+        old.load()
+        image = _painted(old, raw, width, height, "model", spec["words"])
+        webp = old.format == "WEBP"
+    buffer = io.BytesIO()
+    Image.fromarray(np.ascontiguousarray(image)).save(buffer, "WEBP", lossless=True) if webp else \
+        Image.fromarray(np.ascontiguousarray(image)).save(buffer, "PNG", compress_level=PNG_COMPRESS_LEVEL)
+    files: dict[Path, bytes] = {}
+    for path in map(Path, models):
+        data = first if path == Path(models[0]) else path.read_bytes()
+        files[path] = glb.set_texture_image(data, buffer.getvalue(), slot, also=tuple(also))
+    out.progress(0.9, "Saving the painting…")
+    replace_files(files)
+    out.progress(1.0, "Saved.")
+    return {"files": [str(path) for path in files]}
+
+
 def _png(pixels: np.ndarray) -> bytes:
     buffer = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(pixels)).save(buffer, "PNG", compress_level=PNG_COMPRESS_LEVEL)
     return buffer.getvalue()
 
 
-COMMANDS = {"convert": run_convert, "repaint": run_repaint}
-WHAT = {"convert": "model", "repaint": "painting"}
+COMMANDS = {"convert": run_convert, "repaint": run_repaint, "repaint_model": run_repaint_model}
+WHAT = {"convert": "model", "repaint": "painting", "repaint_model": "painting"}
 
 
 def main(argv: list[str], stdout: TextIO = sys.stdout) -> int:

@@ -1,7 +1,8 @@
 // Painting on the baked low poly in the Projection viewer (stages/paintbar.js is its toolbar): a marker of any colour
-// and a clone stamp, painted into the map the viewer shows - the base colour, or the roughness or the metallic
-// (stages/paintstroke.js PAINTED_MAPS: which view paints which texture and which of its channels) - on the graphics
-// card, the way Blender's and Substance's projection painting does it. Loaded with viewer3d.js (both need three.js).
+// and a clone stamp, painted into the map the viewer shows - the base colour, roughness, metallic, ambient occlusion,
+// normal or emissive map (stages/paintstroke.js PAINTED_MAPS: which view paints which texture and which of its
+// channels) - on the graphics card, the way Blender's and Substance's projection painting does it. Loaded with
+// viewer3d.js (both need three.js).
 //
 // A stroke is painted on the screen first: its dabs (stages/paintstroke.js) go into a screen-sized coverage mask.
 // Then the model is drawn into its own texture, triangle by triangle at their UV places: each texel finds where it
@@ -18,9 +19,10 @@
 //
 // The texture keeps the PNG's own sRGB values (a raw RGBA8 target; the lit material decodes them itself), so every
 // texel a stroke does not touch keeps its exact bytes. Undo keeps, per stroke, the tiles of the texture it may have
-// changed (worked out on the CPU from the triangles under the stroke), as they were before it. The roughness and
-// metallic map (glTF's metallicRoughness texture: roughness in G, metallic in B, occlusion often in R) is a layer of
-// the same kind, made the first time one of the two is painted; a stroke writes its own channel alone.
+// changed (worked out on the CPU from the triangles under the stroke), as they were before it. Every other map's
+// texture is a layer of the same kind, made the first time it is painted, its texels as the file holds them (a normal
+// map's encoding is painted as it is); a stroke writes its map's channels alone (glTF packs roughness, metallic and
+// occlusion in one texture).
 //
 // A third tool, the overlay, paints a layer of its own over the base colour, in one colour (Omni-Texture's mask, in
 // magenta): the same strokes, into a coverage target. It is made the first time it is painted, together with the
@@ -45,7 +47,8 @@
 
 import * as THREE from 'three';
 import {
-  createFootprint, createStroke, createUndo, dabsBox, dirtyTiles, patchOf, screenCorners, texelHex, tileRects,
+  PAINTED_MAPS, createFootprint, createStroke, createUndo, dabsBox, dirtyTiles, patchOf, screenCorners, texelHex,
+  tileRects,
 } from './stages/paintstroke.js';
 import { undoStamp } from './undo.js';
 
@@ -53,16 +56,26 @@ const TILES = 32;            // undo tiles per side of the texture
 const FACING_SOFT = 0.2;     // the paint fades out where the surface turns away from the camera (cos of the angle)
 const SEAM = 0.02;           // UVs this far apart between screen neighbours: a seam (the clone stamp does not blend there)
 const HARDNESS = { marker: 1, clone: 0.55, overlay: 1 };   // the dab's edge: 1 = sharp (antialiased), lower = softer
-const BASE = 'base';         // the layers: the base colour texture (saved into the files) ...
-const ORM = 'orm';           // ... the roughness and metallic texture (saved too) ...
+const BASE = 'base';         // the layers: the base colour texture, the other maps' (SAVED) ...
 const OVERLAY = 'overlay';   // ... and the overlay over the base colour (its tool has its name)
-const LAYERS = [BASE, ORM, OVERLAY];
-// The layers the bake's files keep, and the bake's map each is saved into.
-const SAVED = { [BASE]: 'basecolor', [ORM]: 'orm' };
-const ORM_SLOTS = ['roughnessMap', 'metalnessMap'];   // where a glTF material shows its roughness and metallic
-const NO_ORM = 'This model has no roughness and metallic map to paint.';
-const ORM_SIZE = 'This model’s roughness and metallic map is not the size of its colour texture, so it cannot be '
-  + 'painted.';
+// The layers the files keep (PAINTED_MAPS names them): the map each is saved as, and the slot whose texture the lit
+// material reads as sRGB (decodeSrgb: the painted copy holds the PNG's own bytes).
+const SAVED = {
+  [BASE]: { file: 'basecolor', srgb: 'map' },
+  orm: { file: 'orm' },
+  normal: { file: 'normal' },
+  emissive: { file: 'emissive', srgb: 'emissiveMap' },
+};
+const LAYERS = [...Object.keys(SAVED), OVERLAY];
+const MAP_WORDS = { roughness: 'roughness', metallic: 'metallic', ao: 'AO', normal: 'normal', emissive: 'emissive' };
+const noMap = (map) => `This model has no ${MAP_WORDS[map.name]} map to paint.`;
+const notPainted = (map) => `This model’s ${MAP_WORDS[map.name]} map cannot be painted: it is not one square texture `
+  + 'the size of its colour texture, shared as glTF shares it.';
+/** The first map a layer holds (what makes it, for a painting put back on a model loaded again). */
+const mapOfLayer = (layer) => {
+  const name = Object.keys(PAINTED_MAPS).find((one) => PAINTED_MAPS[one].layer === layer);
+  return { name, ...PAINTED_MAPS[name] };
+};
 const CLICK_PX = 3;          // Alt + a press let go less than this far from where it began: a click (the eyedropper)
 const LOST = 'The graphics card was reset, so what was painted on the model and not saved yet is gone. The model '
   + 'shows again in a moment; paint it again then.';
@@ -241,22 +254,26 @@ void main() {
 	gl_FragColor = vec4( cover * min( 1.0, 2.0 * vRadius ) * vAlpha );
 }`;
 
-// The lit material reads the painted texture's raw sRGB values: decoded here, as three.js does for video.
-const MAP_FRAGMENT_SRGB = THREE.ShaderChunk.map_fragment.replace(
-  'vec4 sampledDiffuseColor = texture2D( map, vMapUv );',
-  'vec4 sampledDiffuseColor = sRGBTransferEOTF( texture2D( map, vMapUv ) );',
-);
+// The lit material reads a painted sRGB texture's raw values: decoded here, as three.js does for video, per slot.
+const SRGB_CHUNKS = {
+  map: ['map_fragment', 'vec4 sampledDiffuseColor = texture2D( map, vMapUv );',
+    'vec4 sampledDiffuseColor = sRGBTransferEOTF( texture2D( map, vMapUv ) );'],
+  emissiveMap: ['emissivemap_fragment', 'vec4 emissiveColor = texture2D( emissiveMap, vEmissiveMapUv );',
+    'vec4 emissiveColor = sRGBTransferEOTF( texture2D( emissiveMap, vEmissiveMapUv ) );'],
+};
 
-function decodeSrgbMap(material) {
+/** The patch of a material whose texture in `slot` becomes a painted copy of an sRGB one. */
+const decodeSrgb = (slot) => (material) => {
+  const [chunk, from, to] = SRGB_CHUNKS[slot];
   const before = material.onBeforeCompile;
   const key = material.customProgramCacheKey;
   material.onBeforeCompile = function onBeforeCompile(shader, renderer) {
     before.call(this, shader, renderer);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', MAP_FRAGMENT_SRGB);
+    shader.fragmentShader = shader.fragmentShader.replace(`#include <${chunk}>`, THREE.ShaderChunk[chunk].replace(from, to));
   };
-  material.customProgramCacheKey = function cacheKey() { return `${key.call(this)}|spellcast-paint-srgb`; };
+  material.customProgramCacheKey = function cacheKey() { return `${key.call(this)}|spellcast-paint-srgb-${slot}`; };
   material.needsUpdate = true;
-}
+};
 
 const fullScreen = () => {
   const g = new THREE.BufferGeometry();
@@ -439,8 +456,9 @@ class Session {
     this.twoSided = found.parts.some(({ own }) => own.side === THREE.DoubleSide);
     this.history = createUndo();   // the strokes of both layers (it forgets its oldest: record, tally)
     this.strokes = perLayer(() => 0);   // strokes on each layer since it was last wiped
-    this.version = { [BASE]: 0, [ORM]: 0 };   // per saved layer: changes with every stroke, undo and redo ...
-    this.saved = { [BASE]: 0, [ORM]: 0 };     // ... and the one in the bake's files (paintbar.js saves the difference)
+    const perSaved = () => Object.fromEntries(Object.keys(SAVED).map((name) => [name, 0]));
+    this.version = perSaved();   // per saved layer: changes with every stroke, undo and redo ...
+    this.saved = perSaved();     // ... and the one in the files (paintbar.js saves the difference)
     this.holds = 0;              // reads and saves under way (dispose waits for them: hold)
     this.disposed = false;
     this.lost = false;           // the context went since the texture was filled: it is not this one's any more
@@ -457,7 +475,7 @@ class Session {
       anisotropy: map.anisotropy,
     };
     this.paint = target(size, size, this.shownOptions);
-    this.orm = null;             // the roughness and metallic texture, once painted (useLayer)
+    this.maps = {};              // the other maps' layers, once painted (useLayer)
     this.before = target(size, size);
     this.islands = target(size, size, { format: THREE.RedFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
     this.overlay = null;         // the overlay's coverage (useOverlay) ...
@@ -528,7 +546,7 @@ class Session {
     this.canvas.addEventListener('webglcontextrestored', this.onRestored);
 
     // The model now shows the painted texture; the one it came with is freed (its picture stays: stored).
-    this.showMap(map, this.paint.texture, decodeSrgbMap);
+    this.showMap(map, this.paint.texture, decodeSrgb('map'));
     map.dispose();
   }
 
@@ -607,27 +625,32 @@ class Session {
 
   /** The target of a layer (null: not made yet). */
   layer(name) {
-    return { [BASE]: this.paint, [ORM]: this.orm, [OVERLAY]: this.overlay }[name];
+    return name === BASE ? this.paint : name === OVERLAY ? this.overlay : this.maps[name] || null;
   }
 
   /**
-   * The saved layer `name` can be painted -> '' or why not. The roughness and metallic texture is made here on first
-   * use, from the one texture the model shows for both (and the model then shows it); it must be the size of the base
-   * colour's, whose islands and undo tiles it shares.
+   * The map `map` (PAINTED_MAPS) can be painted -> '' or why not. Its layer is made here on first use, from the one
+   * texture the model shows in its slot (the model then shows the layer in every slot that showed it); it must be the
+   * size of the base colour's, whose islands and undo tiles it shares.
    */
-  useLayer(name) {
-    if (name !== ORM || this.orm) return '';
-    const shown = new Set(this.parts.flatMap(({ own }) => ORM_SLOTS.map((slot) => own[slot] || null)));
+  useLayer(map) {
+    if (map.layer === BASE) return '';
+    const shown = new Set(this.parts.map(({ own }) => own[map.slot] || null));
     const [texture] = shown;
-    if (shown.size !== 1 || !texture?.image) return NO_ORM;
-    if (texture.image.width !== this.size || texture.image.height !== this.size) return ORM_SIZE;
-    this.orm = target(this.size, this.size, {
+    if (shown.size !== 1 || !texture) return noMap(map);
+    const made = this.layer(map.layer);
+    if (made) return texture === made.texture ? '' : notPainted(map);
+    const { width, height } = texture.image || {};
+    if (width !== this.size || height !== this.size) return notPainted(map);
+    const rt = target(this.size, this.size, {
       ...this.shownOptions, wrapS: texture.wrapS, wrapT: texture.wrapT, anisotropy: texture.anisotropy,
     });
-    this.stored[ORM] = texture.image;
-    this.flips[ORM] = !!texture.flipY;
-    this.fillLayer(ORM);
-    this.showMap(texture, this.orm.texture);
+    this.maps[map.layer] = rt;
+    this.stored[map.layer] = texture.image;
+    this.flips[map.layer] = !!texture.flipY;
+    this.fillLayer(map.layer);
+    const { srgb } = SAVED[map.layer];
+    this.showMap(texture, rt.texture, srgb && decodeSrgb(srgb));
     texture.dispose();
     return '';
   }
@@ -938,7 +961,8 @@ class Session {
     const { tiles, steps, undone } = kept;
     const all = [...tiles, ...steps, ...undone];
     if (all.some((one) => layerOf(one) === OVERLAY)) this.useOverlay(kept.colour);
-    if (all.some((one) => layerOf(one) === ORM) && this.useLayer(ORM)) return false;
+    const others = new Set(all.map(layerOf).filter((layer) => layer !== BASE && layer !== OVERLAY));
+    if ([...others].some((layer) => this.useLayer(mapOfLayer(layer)))) return false;
     for (const layer of LAYERS) {
       const these = tiles.filter((tile) => layerOf(tile) === layer);
       if (these.length) this.write(these, false, layer);
@@ -950,7 +974,7 @@ class Session {
 
   /**
    * The whole of a saved layer (the base colour by default; never the overlay) as RGBA8 in the PNG's row order ->
-   * {width, height, data, version, fills, layer, map (the bake's map it is saved into: SAVED)}, and of the base colour
+   * {width, height, data, version, fills, layer, map (the map it is saved as: SAVED)}, and of the base colour
    * in a session for patches `patch`: what of it differs from the files, as patchOf gives it (null: none). Refused
    * (lostError) when the texture is not intact, before the read or after it: pixels read across a context loss are
    * zeros.
@@ -959,7 +983,7 @@ class Session {
     const { size, fills, files } = this;      // (the card reads the texture as it is at this call)
     const version = this.version[layer];
     const data = await this.readWhole(this.layer(layer), this.flips[layer]);
-    const image = { width: size, height: size, data, version, fills, layer, map: SAVED[layer] };
+    const image = { width: size, height: size, data, version, fills, layer, map: SAVED[layer].file };
     if (files && layer === BASE) image.patch = patchOf(image.data, await files);
     return image;
   }
@@ -1034,7 +1058,9 @@ class Session {
     this.canvas.removeEventListener('webglcontextlost', this.onLost);
     this.canvas.removeEventListener('webglcontextrestored', this.onRestored);
     this.stored = {};
-    for (const rt of [this.paint, this.orm, this.before, this.islands, this.overlay, this.shown]) rt?.dispose();
+    for (const rt of [this.paint, ...Object.values(this.maps), this.before, this.islands, this.overlay, this.shown]) {
+      rt?.dispose();
+    }
     for (const list of Object.values(this.materials)) list.forEach((m) => m.dispose());
     this.compositeMaterial?.dispose();
     this.strokeComposite?.dispose();
@@ -1052,7 +1078,7 @@ class Session {
  * nothing to paint: why, '' for a view that cannot be painted), viewChanged() (the viewer shows another view),
  * size() (brush diameter, CSS px), colour() ('#rrggbb': the marker's as the target takes it, or the overlay's while
  * that tool is up), bySize(), byFade(), pressure(e) -> 0..1 | null, strokeStart(), strokeEnd(), changed(layer) (a
- * stroke of 'base' or 'orm' - something to save - or of 'overlay'), source() (the clone stamp's source was set or
+ * stroke of a saved layer - 'base', 'orm', 'normal', 'emissive': something to save - or of 'overlay'), source() (the clone stamp's source was set or
  * moved), picked('#rrggbb') (the eyedropper picked the colour of the target's texture there), and optionally lost()
  * (the graphics card was reset under a painted model, or a press found it gone: painting waits), restored() (it is
  * back after lost(): the model shows the painting saved last, without an overlay) and patches (true: the sessions it
@@ -1143,7 +1169,7 @@ export function createPainter(viewer, ui) {
     const hit = hitAt(e);
     const s = hit?.uv && session();
     const map = ui.target();
-    if (!s?.intact() || !map || s.useLayer(map.layer)) return;
+    if (!s?.intact() || !map || s.useLayer(map)) return;
     const at = (t) => Math.min(s.size - 3, Math.max(0, Math.floor(Math.min(1, Math.max(0, t)) * s.size) - 1));
     const hex = texelHex(s.read(s.layer(map.layer), { x: at(hit.uv.x), y: at(hit.uv.y), w: 3, h: 3 }));
     if (hex) ui.picked(hex);
@@ -1193,7 +1219,7 @@ export function createPainter(viewer, ui) {
     if (!s) return false;
     const tool = ui.tool();
     const map = tool === OVERLAY ? null : ui.target();
-    const refused = tool === OVERLAY ? '' : map ? s.useLayer(map.layer) : null;
+    const refused = tool === OVERLAY ? '' : map ? s.useLayer(map) : null;
     if (refused !== '') {
       ui.refused?.(refused || '');
       return true;

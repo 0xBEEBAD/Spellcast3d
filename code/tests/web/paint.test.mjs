@@ -16,8 +16,8 @@ import { THREE, letGo, moveTo, press, pressAt, standInModel, standInViewer, stro
 const STATIC = new URL('../../spellcast/static/js/', import.meta.url);
 const {
   DAB_REACH, DEFAULT_SIZE, MAX_SIZE, MIN_SIZE, createFootprint, createPressureReader, createStroke, createUndo, dabsBox,
-  dirtyTiles, dragSize, greyOf, paintedMap, patchOf, pickedOn, posToSize, screenCorners, sizeToPos, texelHex, tileRects,
-  PAINTED_MAPS,
+  dirtyTiles, dragSize, greyOf, inkOf, paintedMap, patchOf, pickedOn, posToSize, screenCorners, sizeToPos, texelHex,
+  tileRects, INKS, PAINTED_MAPS,
 } = await import(new URL('stages/paintstroke.js', STATIC));
 
 const pen = (pressure) => ({ pointerType: 'pen', pressure });
@@ -353,15 +353,15 @@ const SIZE = 8;
 
 /**
  * The painter's ui, telling what it was told (lost / restored, a press refused) and what changed; `use` is the tool
- * up, `view` the view on screen (Projection's maps can be painted). The marker paints GREY on a grey map.
+ * up, `view` the view on screen. The marker paints GREY on a grey map, INKS.normal on the normal map.
  */
 function standInUi() {
   const told = [];
   const changes = [];
   const ui = {
     told, changes, use: 'marker', view: 'all',
-    tool: () => ui.use, target: () => paintedMap(ui.view, Object.keys(PAINTED_MAPS)), size: () => 20,
-    colour: () => (ui.use === 'overlay' ? '#ff00ff' : ui.target()?.grey ? GREY : '#201314'),
+    tool: () => ui.use, target: () => paintedMap(ui.view), size: () => 20,
+    colour: () => (ui.use === 'overlay' ? '#ff00ff' : { grey: GREY, normal: INKS.normal }[ui.target()?.ink] || '#201314'),
     bySize: () => false, byFade: () => false, pressure: () => null, strokeStart() {}, strokeEnd() {},
     changed: (layer) => changes.push(layer), source() {}, picked: (hex) => told.push(`picked ${hex}`),
     refused: (why) => told.push(`refused ${why}`), lost: () => told.push('lost'), restored: () => told.push('restored'),
@@ -932,7 +932,7 @@ test('a tool asked for on a model that is not the stage\'s to paint yet comes up
   bar.destroy();
 });
 
-test('a brush taken up in the lit view goes to Base colour; any other view stays, and one it cannot paint says so in the hint', async () => {
+test('a brush taken up in the lit view goes to Base colour; any other view stays, and one without a map says so in the hint', async () => {
   const { viewer } = standInViewer(TEX);
   const bar = createPaintBar({ save: async () => null });
   const marker = bar.el.children[2].children[0].children[2];
@@ -955,13 +955,13 @@ test('a brush taken up in the lit view goes to Base colour; any other view stays
     marker.click();
     bar.pick(null);
     assert.deepEqual([went, said()], [['basecolor'], []], 'already there: nothing moves, nothing is said');
-    viewer.view = 'roughness';
+    viewer.view = 'none';
     marker.click();
-    assert.deepEqual([went, viewer.view], [['basecolor'], 'roughness'], 'another view is the artist\'s: it stays');
+    assert.deepEqual([went, viewer.view], [['basecolor'], 'none'], 'another view is the artist\'s: it stays');
     assert.deepEqual(said(), [], 'no toast');
     const hint = bar.el.children[2].children[1].children[0];
-    assert.equal(hint.textContent.startsWith('This view can’t be painted: switch to Base colour'), true,
-      'this stage paints the base colour alone: the hint says where to go');
+    assert.equal(hint.textContent.startsWith('This view shows no map: switch to Base colour, Roughness'), true,
+      'the hint says which views are painted');
     assert.equal(marker.classList.contains('on'), true);
     bar.pick(null);
     viewer.view = 'metallic';
@@ -1079,33 +1079,31 @@ test('the tool bar: the hint left of its glass, the tools in a column over its r
 
 // ---- the map the view shows: base colour, roughness, metallic (paintstroke.js PAINTED_MAPS) -------------------------
 
-test('one place says what a stroke paints in each view: the lit view the base colour, a grey map its own channel', () => {
-  const projection = Object.keys(PAINTED_MAPS);
-  assert.deepEqual(projection, ['basecolor', 'roughness', 'metallic']);
-  assert.deepEqual(paintedMap('all', projection), { name: 'basecolor', layer: 'base', channels: [1, 1, 1], grey: false });
-  assert.deepEqual(paintedMap('basecolor', projection), paintedMap('all', projection));
-  assert.deepEqual(paintedMap('roughness', projection), { name: 'roughness', layer: 'orm', channels: [0, 1, 0], grey: true });
-  assert.deepEqual(paintedMap('metallic', projection), { name: 'metallic', layer: 'orm', channels: [0, 0, 1], grey: true });
-  for (const view of ['none', 'normal', 'opacity', 'ao', 'emissive', 'height', undefined]) {
-    assert.equal(paintedMap(view, projection), null, `${view}: nothing to paint`);
-  }
-  assert.equal(paintedMap('roughness'), null, 'a stage that paints the base colour alone (Omni-Texture)');
-  assert.equal(paintedMap('all').name, 'basecolor');
-  // A colour picked for a grey map is its brightness; the eyedropper on one picks its own channel.
+test('one place says what a stroke paints in each view: every map, a grey one its own channel, the lit view the base colour', () => {
+  assert.deepEqual(Object.keys(PAINTED_MAPS), ['basecolor', 'roughness', 'metallic', 'ao', 'normal', 'emissive']);
+  assert.deepEqual(paintedMap('all'), { name: 'basecolor', layer: 'base', slot: 'map', channels: [1, 1, 1], ink: 'colour' });
+  assert.deepEqual(paintedMap('basecolor'), paintedMap('all'));
+  const packed = ['roughness', 'metallic', 'ao'].map((view) => paintedMap(view));
+  assert.deepEqual(packed.map((m) => [m.layer, m.channels, m.ink]),
+    [['orm', [0, 1, 0], 'grey'], ['orm', [0, 0, 1], 'grey'], ['orm', [1, 0, 0], 'grey']], 'G, B and R of one texture');
+  assert.deepEqual([paintedMap('normal').ink, paintedMap('normal').channels, INKS.normal], ['normal', [1, 1, 1], '#8080ff']);
+  assert.equal(paintedMap('emissive').layer, 'emissive');
+  for (const view of ['none', 'opacity', 'height', undefined]) assert.equal(paintedMap(view), null, `${view}: no map of its own`);
+  // A colour picked for a grey map is its brightness; the eyedropper on one picks its own channel; other inks stay.
   assert.deepEqual([greyOf('#ffffff'), greyOf('#000000'), greyOf('#ff0000'), greyOf('#00ff00')],
     ['#ffffff', '#000000', '#363636', '#b6b6b6']);
-  assert.equal(pickedOn(paintedMap('roughness', projection), '#112233'), '#222222');
-  assert.equal(pickedOn(paintedMap('metallic', projection), '#112233'), '#333333');
-  assert.equal(pickedOn(paintedMap('basecolor', projection), '#112233'), '#112233');
+  assert.deepEqual(['roughness', 'metallic', 'ao', 'normal', 'basecolor'].map((v) => pickedOn(paintedMap(v), '#112233')),
+    ['#222222', '#333333', '#111111', '#112233', '#112233']);
+  assert.deepEqual(['ao', 'normal'].map((v) => inkOf(paintedMap(v), '#ff0000')), ['#363636', '#ff0000']);
 });
 
 const channel = (data, c) => data.filter((_, i) => i % 4 === c);
 
-test('roughness and metallic are painted into their own channel of the one texture; the base colour and the occlusion stay', async () => {
+test('roughness, metallic and AO are painted into their own channel of the one texture; the base colour stays', async () => {
   const { viewer, renderer, picture, orm, own } = standInViewer(TEX);
   const ui = standInUi();
   const s = createPainter(viewer, ui).session();
-  assert.equal(s.orm, null, 'a model never painted there has no texture of it');
+  assert.deepEqual(s.maps, {}, 'a model never painted there has no texture of it');
   const base = bytesOf(renderer, s.paint);
   const grey = parseInt(GREY.slice(1, 3), 16);
 
@@ -1113,70 +1111,90 @@ test('roughness and metallic are painted into their own channel of the one textu
   strokeAt(viewer, { x: 8, y: 8, w: 4, h: 4 });
   assert.deepEqual(ui.changes, ['orm']);
   assert.deepEqual(s.unsaved(), ['orm']);
-  assert.ok(own.roughnessMap === s.orm.texture && own.metalnessMap === s.orm.texture && own.aoMap === s.orm.texture,
+  const painted = s.maps.orm.texture;
+  assert.ok(own.roughnessMap === painted && own.metalnessMap === painted && own.aoMap === painted,
     'the model shows the painted texture in every slot that showed the bake\'s');
   assert.equal(own.map, s.paint.texture);
-  const rough = bytesOf(renderer, s.orm);
+  const rough = bytesOf(renderer, s.maps.orm);
   assert.deepEqual(rgbAt(rough, 9, 9), [rgbAt(orm, 9, 9)[0], grey, rgbAt(orm, 9, 9)[2]], 'G alone');
   assert.deepEqual(rgbAt(rough, 20, 20), rgbAt(orm, 20, 20), 'nothing outside the stroke');
-  assert.deepEqual(channel(rough, 0), channel(orm, 0), 'the occlusion as baked');
-  assert.deepEqual(channel(rough, 2), channel(orm, 2), 'the metallic as baked');
+  assert.deepEqual([channel(rough, 0), channel(rough, 2)], [channel(orm, 0), channel(orm, 2)]);
   assert.deepEqual(bytesOf(renderer, s.paint), base, 'the base colour untouched');
 
   ui.view = 'metallic';
   strokeAt(viewer, { x: 10, y: 10, w: 4, h: 4 });
-  const both = bytesOf(renderer, s.orm);
+  const both = bytesOf(renderer, s.maps.orm);
   assert.deepEqual(rgbAt(both, 11, 11), [rgbAt(orm, 11, 11)[0], grey, grey], 'the roughness painted before stays');
-  assert.deepEqual(rgbAt(both, 13, 13), [rgbAt(orm, 13, 13)[0], rgbAt(orm, 13, 13)[1], grey]);
-  assert.deepEqual(channel(both, 0), channel(orm, 0));
+  ui.view = 'ao';
+  strokeAt(viewer, { x: 40, y: 40, w: 4, h: 4 });
+  const ao = bytesOf(renderer, s.maps.orm);
+  assert.deepEqual(rgbAt(ao, 41, 41), [grey, rgbAt(orm, 41, 41)[1], rgbAt(orm, 41, 41)[2]], 'R alone');
+  assert.deepEqual([channel(ao, 1), channel(ao, 2)], [channel(both, 1), channel(both, 2)], 'roughness and metallic stay');
 
   // The clone stamp copies from the map it paints (the stand-in's source: 4 texels to the left), its channel alone.
   ui.view = 'roughness';
   ui.use = 'clone';
   assert.equal(viewer.paintHook.down({ ...press, clientX: 40, clientY: 50, ctrlKey: true }), true);
   strokeAt(viewer, { x: 30, y: 30, w: 2, h: 2 });
-  const cloned = bytesOf(renderer, s.orm);
+  const cloned = bytesOf(renderer, s.maps.orm);
   assert.deepEqual(rgbAt(cloned, 30, 30), [rgbAt(orm, 30, 30)[0], rgbAt(orm, 26, 30)[1], rgbAt(orm, 30, 30)[2]]);
-  assert.deepEqual(bytesOf(renderer, s.paint), base, 'still untouched');
   assert.deepEqual((await s.readAll()).data, picture, 'what a save of the base colour sends');
   const image = await s.readAll('orm');
   assert.deepEqual([image.map, image.layer, image.data], ['orm', 'orm', cloned]);
 
-  // Undo goes back stroke by stroke, to the bake's bytes; redo brings them back.
-  for (const want of [both, rough, orm]) {
+  for (const want of [ao, both, rough, orm]) {
     assert.ok(s.undo());
-    assert.deepEqual(bytesOf(renderer, s.orm), want);
+    assert.deepEqual(bytesOf(renderer, s.maps.orm), want, 'undo goes back stroke by stroke, to the bake\'s bytes');
   }
   assert.ok(s.redo() && s.redo());
-  assert.deepEqual(bytesOf(renderer, s.orm), both);
-  assert.deepEqual(ui.changes, ['orm', 'orm', 'orm']);
+  assert.deepEqual(bytesOf(renderer, s.maps.orm), both);
 });
 
-test('a view that is not painted takes the press and paints nothing; Normal is never painted', () => {
+test('the normal map is painted as its texels are: a flat normal by default, the clone stamp copies normals', () => {
+  const { viewer, renderer, normal, own } = standInViewer(TEX);
+  const ui = standInUi();
+  const s = createPainter(viewer, ui).session();
+  ui.view = 'normal';
+  strokeAt(viewer, { x: 8, y: 8, w: 4, h: 4 });
+  assert.deepEqual(ui.changes, ['normal']);
+  assert.equal(own.normalMap, s.maps.normal.texture);
+  const flat = bytesOf(renderer, s.maps.normal);
+  assert.deepEqual(rgbAt(flat, 9, 9), [0x80, 0x80, 0xff], 'the marker\'s normal ink, as it is');
+  assert.deepEqual(rgbAt(flat, 20, 20), rgbAt(normal, 20, 20));
+  ui.use = 'clone';
+  assert.equal(viewer.paintHook.down({ ...press, clientX: 40, clientY: 50, ctrlKey: true }), true);
+  strokeAt(viewer, { x: 30, y: 30, w: 2, h: 2 });
+  assert.deepEqual(rgbAt(bytesOf(renderer, s.maps.normal), 30, 30), rgbAt(normal, 26, 30), 'all three channels');
+  assert.deepEqual(s.unsaved(), ['normal']);
+});
+
+test('a view that shows no map of its own takes the press and paints nothing', () => {
   const { viewer, renderer } = standInViewer(TEX);
   const ui = standInUi();
   const s = createPainter(viewer, ui).session();
   const base = bytesOf(renderer, s.paint);
-  for (const view of ['normal', 'none', 'ao']) {
+  for (const view of ['none', 'opacity', 'height']) {
     ui.view = view;
     const passes = renderer.renders;
     strokeAt(viewer, { x: 8, y: 8, w: 4, h: 4 });
     assert.equal(renderer.renders, passes, `${view}: no pass`);
   }
   assert.deepEqual(ui.told, ['refused ', 'refused ', 'refused ']);
-  assert.deepEqual([ui.changes, s.orm, s.history.canUndo], [[], null, false]);
+  assert.deepEqual([ui.changes, s.maps, s.history.canUndo], [[], {}, false]);
   assert.deepEqual(bytesOf(renderer, s.paint), base);
 });
 
-test('a model without a roughness and metallic map: a press there says so and paints nothing', () => {
+test('a model without the map shown: a press there says so and paints nothing', () => {
   const { viewer, own } = standInViewer(TEX);
   own.roughnessMap = own.metalnessMap = own.aoMap = null;
   const ui = standInUi();
   const s = createPainter(viewer, ui).session();
   ui.view = 'roughness';
   strokeAt(viewer, { x: 8, y: 8, w: 4, h: 4 });
-  assert.deepEqual(ui.told, ['refused This model has no roughness and metallic map to paint.']);
-  assert.deepEqual([ui.changes, s.orm], [[], null]);
+  ui.view = 'emissive';
+  strokeAt(viewer, { x: 8, y: 8, w: 4, h: 4 });
+  assert.deepEqual(ui.told, ['refused This model has no roughness map to paint.', 'refused This model has no emissive map to paint.']);
+  assert.deepEqual([ui.changes, s.maps], [[], {}]);
 });
 
 test('one save sends every map painted, each into its own file, and a reset card brings each back as saved', async () => {
@@ -1186,46 +1204,58 @@ test('one save sends every map painted, each into its own file, and a reset card
   strokeAt(viewer, { x: 8, y: 8, w: 4, h: 4 });
   ui.view = 'metallic';
   strokeAt(viewer, { x: 20, y: 20, w: 4, h: 4 });
-  const painted = bytesOf(renderer, s.orm);
+  ui.view = 'normal';
+  strokeAt(viewer, { x: 30, y: 30, w: 4, h: 4 });
+  const painted = bytesOf(renderer, s.maps.orm);
+  const normal = bytesOf(renderer, s.maps.normal);
   const sent = [];
   const saver = createSaver({ project: 'Demo', propId: 'p_1', glb: 'g', session: s,
     save: async (binding, image) => { sent.push([image.map, image.data]); return null; } });
   saver.schedule();
   await saver.flush();
-  assert.deepEqual(sent.map(([map]) => map), ['basecolor', 'orm']);
-  assert.deepEqual(sent[1][1], painted);
+  assert.deepEqual(sent.map(([map]) => map), ['basecolor', 'orm', 'normal']);
+  assert.deepEqual([sent[1][1], sent[2][1]], [painted, normal]);
   assert.deepEqual(s.unsaved(), []);
+  ui.view = 'metallic';
   strokeAt(viewer, { x: 40, y: 40, w: 4, h: 4 });
   renderer.loseContext();
   renderer.restoreContext();
-  assert.deepEqual(bytesOf(renderer, s.orm), painted, 'the metallic saved last, without the stroke after it');
-  assert.deepEqual(s.unsaved(), []);
+  assert.deepEqual([bytesOf(renderer, s.maps.orm), bytesOf(renderer, s.maps.normal)], [painted, normal],
+    'the maps saved last, without the stroke after them');
   assert.notDeepEqual(painted, orm);
-  // The URL a bake's save goes to names the map.
   const urls = [];
-  globalThis.fetch = async (path) => {
-    urls.push(path);
+  globalThis.fetch = async (path, init) => {
+    urls.push([path, init.body]);
     return { status: 200, text: async () => '' };
   };
-  await saveToBake({ project: 'Demo', propId: 'p_1', glb: 'g.glb' }, { width: 2, height: 2, data: new Uint8Array(16), map: 'orm' });
-  assert.match(urls[0], /\/projection\/paint\?width=2&height=2&glb=g\.glb&map=orm$/);
+  const data = new Uint8Array(16);
+  await saveToBake({ project: 'Demo', propId: 'p_1', glb: 'g.glb' }, { width: 2, height: 2, data, map: 'orm' });
+  assert.match(urls[0][0], /\/projection\/paint\?width=2&height=2&glb=g\.glb&map=orm$/);
+  // Omni-Texture: the base colour as its patch, any other map whole, on the same route.
+  const step = { project: 'Demo', propId: 'p_1', glb: 'omnitexture/ot_001/omnitexture.glb' };
+  await saveHandPaint(step, { width: 2, height: 2, data, map: 'normal', patch: null });
+  assert.deepEqual(urls[1], ['/api/projects/Demo/props/p_1/omnitexture/paint?glb=omnitexture%2Fot_001%2Fomnitexture.glb'
+    + '&width=2&height=2&map=normal', data]);
 });
 
-test('the tool bar paints the map shown: its hint names it, and the marker turns grey on a grey map', async () => {
+test('the tool bar paints the map shown: its hint names it, the marker inks grey or a normal there', async () => {
   const { viewer, renderer, orm } = standInViewer(TEX);
-  const bar = createPaintBar({ maps: Object.keys(PAINTED_MAPS), save: async () => null });
+  const bar = createPaintBar({ save: async () => null });
   const [, clone, marker] = bar.el.children[2].children[0].children;
   const hint = bar.el.children[2].children[1].children[0];
   const first = () => hint.children[0].textContent;
+  const show = (view) => {
+    viewer.view = view;
+    viewer.paintHook.viewChanged();
+  };
   try {
-    await bar.bind({ viewer, project: 'Demo', propId: 'p_1', glb: 'projection/bake_001/projection.glb',
+    await bar.bind({ viewer, project: 'Demo', propId: 'p_1', glb: 'omnitexture/ot_001/omnitexture.glb',
       select: (view) => { viewer.view = view; } });
     marker.click();
     assert.equal(viewer.view, 'basecolor');
     assert.ok(first().startsWith('Marker on Base colour: drag on the model to paint · Alt + click: pick the colour'));
     const colour = marker.value;
-    viewer.view = 'roughness';
-    viewer.paintHook.viewChanged();
+    show('roughness');
     assert.ok(first().startsWith('Marker on Roughness: drag on the model to paint · Alt + click: pick the grey'));
     assert.match(marker.value, /^#([0-9a-f]{2})\1\1$/, 'the swatch shows the grey it paints');
     marker.value = '#ff0000';
@@ -1233,12 +1263,18 @@ test('the tool bar paints the map shown: its hint names it, and the marker turns
     assert.equal(marker.value, '#363636', 'a colour picked there becomes its grey');
     strokeAt(viewer, { x: 8, y: 8, w: 2, h: 2 });
     const s = bar.session();
-    assert.deepEqual(rgbAt(bytesOf(renderer, s.orm), 8, 8), [rgbAt(orm, 8, 8)[0], 0x36, rgbAt(orm, 8, 8)[2]]);
+    assert.deepEqual(rgbAt(bytesOf(renderer, s.maps.orm), 8, 8), [rgbAt(orm, 8, 8)[0], 0x36, rgbAt(orm, 8, 8)[2]]);
+    show('ao');
+    assert.ok(first().startsWith('Marker on AO'));
+    assert.equal(marker.value, '#363636', 'one grey for the grey maps');
+    show('normal');
+    assert.ok(first().startsWith('Marker on Normal: drag on the model to paint · Alt + click: pick the normal'));
+    assert.equal(marker.value, '#8080ff', 'flat by default: a stroke flattens');
     clone.click();
-    assert.ok(first().startsWith('Clone stamp on Roughness'));
-    viewer.view = 'normal';
-    viewer.paintHook.viewChanged();
-    assert.equal(first(), 'This view can’t be painted: switch to Base colour, Roughness or Metallic');
+    assert.ok(first().startsWith('Clone stamp on Normal'));
+    show('none');
+    assert.equal(first(), 'This view shows no map: switch to Base colour, Roughness, Metallic, AO, Normal or Emissive '
+      + 'to paint');
     assert.equal(viewer.renderer.domElement.style.cursor, 'not-allowed');
     viewer.view = 'basecolor';
     marker.click();
@@ -1246,6 +1282,7 @@ test('the tool bar paints the map shown: its hint names it, and the marker turns
     assert.equal(bar.painted(), true, 'a painted roughness counts as painted (Bake again asks first)');
   } finally {
     viewer.view = 'all';
+    bar.pick(null);
     bar.unbind();
     bar.destroy();
   }

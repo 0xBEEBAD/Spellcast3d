@@ -346,11 +346,12 @@ MODEL_HELD = "A 3D model file of this prop is held by another program just now. 
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
 # A bake's own base colour map, kept beside it (maps/) before the first painting is saved over it: one copy, never
 # replaced, gone with the bake's folder. Putting it back as maps/basecolor.png takes the painting off. The same for
-# its roughness and metallic map (maps/orm.png -> orm.unpainted.png).
+# every other map it paints (maps/orm.png -> orm.unpainted.png).
 UNPAINTED_BASECOLOR = "basecolor.unpainted.png"
-# The bake's maps the artist paints (PUT .../projection/paint?map=): the base colour, and roughness and metallic,
-# packed in one map as the GLB has them.
-PAINTED_MAPS: tuple[str, ...] = ("basecolor", "orm")
+# The bake's maps the artist paints (PUT .../projection/paint?map=), as the messages name them: the base colour, the
+# roughness, metallic and AO packed in one map as the GLB has them, the normal and the emissive map.
+PAINTED_MAPS: dict[str, str] = {"basecolor": "base colour", "orm": "roughness, metallic and AO", "normal": "normal",
+                                "emissive": "emissive"}
 
 
 def retopo_method(settings: Any) -> str:
@@ -2358,10 +2359,14 @@ class ProjectStore:
                     prop["projection"]["stale"] = True
             return copy.deepcopy(prop)
 
-    def omnitexture_paint_target(self, project: str, prop_id: str, glb: Any, width: int, height: int) -> Path:
+    def omnitexture_paint_target(self, project: str, prop_id: str, glb: Any, width: int, height: int,
+                                 kind: str = "basecolor") -> Path:
         """The model a hand painting of the prop's Omni-Texture goes into (PUT .../omnitexture/paint), checked ->
         its file: 404 without an Omni-Texture, 409 when `glb` is none of its kept steps (taken back and gone, or
-        made again by a fade) or its file is gone, 422 when width x height is not its texture's size."""
+        made again by a fade) or its file is gone, 422 when `kind` is no map to paint (PAINTED_MAPS) or width x
+        height is not its texture's size."""
+        if kind not in PAINTED_MAPS:
+            raise ProjectError(f"Only these maps can be painted: {', '.join(PAINTED_MAPS)}.", 422)
         block = self.get_prop(project, prop_id)["omnitexture"]
         if not block.get("glb"):
             raise ProjectError("This prop has nothing to paint on yet. Reload the page and paint again.", 404)
@@ -2465,7 +2470,7 @@ class ProjectStore:
         maps/<kind>.png."""
         if kind not in PAINTED_MAPS:
             raise ProjectError(f"Only these maps can be painted: {', '.join(PAINTED_MAPS)}.", 422)
-        words = "base colour" if kind == "basecolor" else "roughness and metallic"
+        words = PAINTED_MAPS[kind]
         prop = self.get_prop(project, prop_id)
         baked = prop["projection"].get("glb")
         if not baked:

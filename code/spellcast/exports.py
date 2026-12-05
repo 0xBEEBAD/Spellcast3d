@@ -182,6 +182,15 @@ def run_repaint_worker(bake_dir: Path, rgba: Path, width: int, height: int,
                        "the program that saves the painting", REPAINT_TIMEOUT)
 
 
+def run_model_repaint_worker(models: list[Path], rgba: Path, width: int, height: int, kind: str) -> dict[str, Any]:
+    """Save the painting in the raw RGBA file `rgba` of the map `kind` ("orm", "normal" or "emissive") into the GLB
+    `models` alone with launchers/export_worker.py's repaint_model -> its result. Blocking. Raises ProjectError."""
+    request = {"cmd": "repaint_model", "models": [str(m) for m in models], "rgba": str(rgba), "width": width,
+               "height": height, "map": kind}
+    return _run_worker(request, rgba.with_name(f"{rgba.name}.json"), "Saving the painting",
+                       "the program that saves the painting", REPAINT_TIMEOUT)
+
+
 def _run_worker(request: dict[str, Any], request_file: Path, task: str, program: str,
                 timeout: float) -> dict[str, Any]:
     """Run export_worker.py on `request` (in `request_file` while it runs) -> its result. `task` names the work in

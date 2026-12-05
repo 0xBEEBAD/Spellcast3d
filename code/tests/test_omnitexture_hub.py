@@ -2960,6 +2960,42 @@ def _hand_painted(prop_dir: Path, step: str) -> Path:
     return folder / projects.HAND_PAINT
 
 
+def test_another_map_painted_by_hand_goes_into_the_steps_model_and_its_model_as_made(
+        api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PUT .../omnitexture/paint?map=: a map other than the base colour goes whole into the step's model and, where
+    the step keeps one, its model as made (the base colour's paint layer goes over that one again), by the export
+    worker; the thumbnail is drawn again and the bake is out of date as after a base colour painting. 422 for no map
+    to paint."""
+    from spellcast import exports
+
+    app, client, _ = api
+    client.post("/api/projects", json={"name": "Demo"})
+    store = app.state.hub.store
+    pid = _meshed(client, app, "Barrel")
+    first = _give_omnitexture(store, "Demo", pid, stats={"texture": 4})
+    prop_dir = store.prop_dir("Demo", pid)
+    store.set_thumb("Demo", pid, "omnitexture", PNG)
+    calls: list[tuple[list[Path], bytes, int, int, str]] = []
+    monkeypatch.setattr(exports, "run_model_repaint_worker", lambda models, rgba, w, h, kind: calls.append(
+        (list(models), Path(rgba).read_bytes(), w, h, kind)) or {"files": []})
+    url = f"/api/projects/Demo/props/{pid}/omnitexture/paint"
+
+    def paint(kind: str) -> Any:
+        return client.put(url, params={"glb": first, "width": 4, "height": 4, "map": kind}, content=b"\x07" * 64)
+
+    saved = paint("orm")
+    assert saved.status_code == 200, saved.text
+    assert calls == [([prop_dir / first], b"\x07" * 64, 4, 4, "orm")]
+    assert "omnitexture" not in saved.json()["thumbs"] and not list(prop_dir.glob(".paint-*"))
+    _hand_painted(prop_dir, first)
+    assert paint("normal").status_code == 200
+    assert calls[-1][0] == [prop_dir / first, (prop_dir / first).with_name(projects.UNPAINTED_MODEL)]
+    assert calls[-1][4] == "normal"
+    refused = paint("height")
+    assert refused.status_code == 422 and "Only these maps can be painted" in refused.text
+    assert len(calls) == 2
+
+
 def test_a_hand_painting_is_saved_into_its_steps_model_over_the_model_as_made(
         api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """PUT .../omnitexture/paint: the first save keeps the step's model as made (a hard link) and its paint

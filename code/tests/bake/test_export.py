@@ -245,7 +245,7 @@ def test_the_worker_reports_what_went_wrong(tmp_path: Path) -> None:
 
 # ---- the artist's painting saved into a bake ---------------------------------------------------------
 
-def _bake_box(folder: Path, alpha: bool) -> Path:
+def _bake_box(folder: Path, alpha: bool, **settings_: Any) -> Path:
     """A real 512 px bake of _box onto itself: an opaque colour (GLB, FBX, OBJ), or one with alpha (BLEND:
     an RGBA base colour and an opacity map; GLB and OBJ only) -> the bake folder."""
     positions, normals, uvs, faces = _box()
@@ -255,8 +255,8 @@ def _bake_box(folder: Path, alpha: bool) -> Path:
     lines = [f"v {x} {y} {z}" for x, y, z in positions] + [f"vt {u} {v}" for u, v in uvs]
     lines += ["f " + " ".join(f"{i + 1}/{i + 1}" for i in face) for face in faces]
     (folder / "low.obj").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    settings = BakeSettings(texture_size=512, quality=1, ao=False, repack_uvs=False, export_obj=True,
-                            export_fbx=not alpha)
+    settings = BakeSettings(**{"texture_size": 512, "quality": 1, "ao": False, "repack_uvs": False, "export_obj": True,
+                               "export_fbx": not alpha, **settings_})
     return bake(folder / "high.glb", folder / "low.obj", folder / "bake_001", settings, threads=2).folder
 
 
@@ -361,7 +361,7 @@ def test_the_first_painting_keeps_the_bakes_own_map_once(tmp_path: Path) -> None
     assert not [p for p in bake_dir.rglob("*.tmp")]
 
 
-def test_the_worker_paints_roughness_and_metallic_and_keeps_the_occlusion(tmp_path: Path) -> None:
+def test_the_worker_paints_roughness_metallic_and_ao_into_the_orm_map_and_its_grey_maps(tmp_path: Path) -> None:
     bake_dir = _bake_box(tmp_path, alpha=False)
     before = _files(bake_dir)
     _, orm = _read_map(bake_dir / "maps" / "orm.png")
@@ -377,8 +377,7 @@ def test_the_worker_paints_roughness_and_metallic_and_keeps_the_occlusion(tmp_pa
     assert {name for name in after if after[name] != before.get(name)} == set(changed)
     assert after["maps/orm.unpainted.png"] == before["maps/orm.png"]
     mode, pixels = _read_map(bake_dir / "maps" / "orm.png")
-    assert mode == "RGB" and np.array_equal(pixels[..., 0], orm[..., 0])           # the occlusion stays the bake's
-    assert np.array_equal(pixels[..., 1:], painted[..., 1:3])
+    assert mode == "RGB" and np.array_equal(pixels, painted[..., :3]) and not np.array_equal(pixels, orm)
     assert _read_map(bake_dir / "maps" / "roughness.png")[0] == "L"
     assert np.array_equal(_read_map(bake_dir / "maps" / "roughness.png")[1], painted[..., 1])
     assert np.array_equal(_read_map(bake_dir / "maps" / "metallic.png")[1], painted[..., 2])
@@ -393,6 +392,67 @@ def test_the_worker_paints_roughness_and_metallic_and_keeps_the_occlusion(tmp_pa
     # A lost texture (transparent black) is refused here too, and nothing is written.
     code, lines = _repaint(bake_dir, np.zeros((512, 512, 4)), map="orm")
     assert code == 1 and "not painted on this bake's maps" in lines[-1]["error"] and _files(bake_dir) == after
+
+
+def test_the_worker_paints_the_ao_into_the_glbs_occlusion_too(tmp_path: Path) -> None:
+    bake_dir = _bake_box(tmp_path, alpha=False, ao=True)
+    painted = np.random.default_rng(8).integers(0, 256, (512, 512, 4), np.uint8)
+    painted[..., 3] = 255
+    code, lines = _repaint(bake_dir, painted, map="orm")
+    assert code == 0, lines
+    assert "maps/ao.png" in lines[-1]["result"]["files"]
+    assert np.array_equal(_read_map(bake_dir / "maps" / "ao.png")[1], painted[..., 0])
+    document, binary = parse(bake_dir / "projection.glb")
+    material = document["materials"][0]
+    orm = (bake_dir / "maps" / "orm.png").read_bytes()
+    assert image_bytes(document, binary, material["occlusionTexture"]["index"]) == orm
+    assert image_bytes(document, binary, material["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"]) == orm
+    validate(bake_dir / "projection.glb")
+
+
+def test_the_worker_paints_the_normal_map_and_its_directx_twin(tmp_path: Path) -> None:
+    bake_dir = _bake_box(tmp_path, alpha=False, normal_y="directx")
+    before = _files(bake_dir)
+    painted = np.random.default_rng(9).integers(0, 256, (512, 512, 4), np.uint8)
+    painted[..., 3] = 255
+    code, lines = _repaint(bake_dir, painted, map="normal")
+    assert code == 0, lines
+    changed = ["maps/normal.png", "maps/normal_directx.png", "projection.glb", "projection.fbx"]
+    assert lines[-1]["result"]["files"] == changed
+    after = _files(bake_dir)
+    assert {name for name in after if after[name] != before[name]} == set(changed)
+    assert np.array_equal(_read_map(bake_dir / "maps" / "normal.png")[1], painted[..., :3])
+    directx = _read_map(bake_dir / "maps" / "normal_directx.png")[1]
+    assert np.array_equal(directx[..., 1], 255 - painted[..., 1]) and np.array_equal(directx[..., ::2], painted[..., :3:2])
+    document, binary = parse(bake_dir / "projection.glb")
+    assert image_bytes(document, binary, document["materials"][0]["normalTexture"]["index"]) == after["maps/normal.png"]
+    assert _contents(bake_dir / "projection.fbx")["normal"] == after["maps/normal_directx.png"], "the FBX's own"
+    validate(bake_dir / "projection.glb")
+
+
+def test_a_map_painted_on_a_model_alone_goes_into_each_model_in_its_own_format(tmp_path: Path) -> None:
+    bake_dir = _bake_box(tmp_path, alpha=False)
+    model = bake_dir / "projection.glb"
+    twin = tmp_path / "twin.glb"
+    twin.write_bytes(model.read_bytes())
+    painted = np.random.default_rng(10).integers(0, 256, (512, 512, 4), np.uint8)
+    painted[..., 3] = 255
+    raw = tmp_path / "paint.rgba"
+    painted.tofile(raw)
+    path = tmp_path / "model.json"
+    path.write_text(json.dumps({"cmd": "repaint_model", "models": [str(model), str(twin)], "rgba": str(raw),
+                                "width": 512, "height": 512, "map": "orm"}), encoding="utf-8")
+    stdout = io.StringIO()
+    assert export_worker.main([str(path)], stdout) == 0, _lines(stdout)
+    for one in (model, twin):
+        document, binary = parse(one)
+        image = image_bytes(document, binary, document["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"]["index"])
+        assert np.array_equal(np.asarray(Image.open(io.BytesIO(image))), painted[..., :3])
+    path.write_text(json.dumps({"cmd": "repaint_model", "models": [str(model)], "rgba": str(raw), "width": 512,
+                                "height": 512, "map": "emissive"}), encoding="utf-8")
+    stdout = io.StringIO()
+    assert export_worker.main([str(path)], stdout) == 1
+    assert _lines(stdout)[-1]["error"] == "This model has no emissive map, so the painting could not be saved."
 
 
 def test_the_worker_refuses_a_painting_that_does_not_fit(tmp_path: Path) -> None:

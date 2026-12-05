@@ -2175,6 +2175,22 @@ def hand_paint(prop_dir: Path, glb: str, patch: Path, width: int, height: int) -
         let_go()                                # (one that read the model meanwhile: a repaint's, kept again)
 
 
+def hand_paint_map(prop_dir: Path, glb: str, painting: Path, width: int, height: int, kind: str) -> None:
+    """A hand painting of another map than the base colour (`kind`: "orm", "normal", "emissive"; `painting` raw RGBA
+    of the whole texture) saved into the step `glb`: into its model and into the model as it was made beside it
+    (projects.UNPAINTED_MODEL, where the base colour's paint layer goes over again), so the steps made from this one
+    have it. A new Omni-Texture job paints the prop's 3D model anew, without it."""
+    from .. import exports
+
+    model = prop_dir / glb
+    unpainted = model.with_name(projects.UNPAINTED_MODEL)
+    with _fade_lock:
+        if _fading is not None and _fading.prop_dir == prop_dir and _fading.model == glb:
+            _drop_session()
+    exports.run_model_repaint_worker([model, *([unpainted] if unpainted.is_file() else [])], painting, width, height,
+                                     kind)
+
+
 def steps_after(block: Mapping[str, Any], glb: str) -> list[str]:
     """The prop's results to step through once `glb` follows the one it shows now: those up to that one (what was
     taken back with Ctrl+Z before is gone), then `glb`; the newest MAX_STEPS."""

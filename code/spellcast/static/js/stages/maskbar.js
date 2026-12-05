@@ -137,14 +137,15 @@ export function tookOff(project, propId) {
 }
 
 /**
- * Saves the hand paint on the step `glb` of the prop's Omni-Texture: the texels painted alone (readAll's patch, alpha
- * 255 where painted, 0 elsewhere) -> the prop. Nothing is sent when no texel differs from the files (a stroke taken
- * back before it was saved).
+ * Saves the hand paint on the step `glb` of the prop's Omni-Texture -> the prop: of the base colour the texels painted
+ * alone (readAll's patch, alpha 255 where painted, 0 elsewhere; nothing is sent when no texel differs from the files,
+ * as after a stroke taken back before it was saved), of another map its whole texture.
  */
 export function saveHandPaint({ project, propId, glb }, image) {
-  if (!image.patch) return null;
-  const query = `glb=${encodeURIComponent(glb)}&width=${image.width}&height=${image.height}`;
-  return putBytes(`${propApi(project, propId)}/omnitexture/paint?${query}`, image.patch);
+  const url = `${propApi(project, propId)}/omnitexture/paint?glb=${encodeURIComponent(glb)}&width=${image.width}`
+    + `&height=${image.height}`;
+  if (image.map !== 'basecolor') return putBytes(`${url}&map=${image.map}`, image.data);
+  return image.patch ? putBytes(url, image.patch) : null;
 }
 
 /** A mask (a byte per texel) as a PNG's bytes. */

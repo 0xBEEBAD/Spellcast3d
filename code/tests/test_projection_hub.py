@@ -627,13 +627,13 @@ def test_api_paint_saves_roughness_and_metallic_into_the_bakes_orm_map(hub: Any)
     glb = give_bake(store, "Demo", pid)
     bake_dir = (store.prop_dir("Demo", pid) / "projection" / "bake_001").resolve()
     pixels = bytes(range(32))
-    unknown = _paint(client, pid, pixels, glb, map="normal")
+    unknown = _paint(client, pid, pixels, glb, map="height")
     assert unknown.status_code == 422 and "Only these maps can be painted" in unknown.json()["detail"]
     gone = _paint(client, pid, pixels, glb, map="orm")
     assert gone.status_code == 404 and "missing" in gone.json()["detail"]
     (bake_dir / "maps" / "orm.png").write_bytes(tiny_png(2, 2))
     wrong = _paint(client, pid, pixels, glb, map="orm")
-    assert wrong.status_code == 422 and "this bake's roughness and metallic map is 2 x 2" in wrong.json()["detail"]
+    assert wrong.status_code == 422 and "this bake's roughness, metallic and AO map is 2 x 2" in wrong.json()["detail"]
     assert repaint.calls == []
 
     (bake_dir / "maps" / "orm.png").write_bytes(tiny_png(4, 2))
