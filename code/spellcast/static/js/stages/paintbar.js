@@ -47,7 +47,8 @@ import { dialogOpen, toast } from '../ui.js';
 import { isNewest, isUndoKey, undoList, undoStamp } from '../undo.js';
 import { ringCursor } from './marks.js';
 import {
-  DEFAULT_SIZE, INKS, PAINTED_MAPS, createPressureReader, dragSize, inkOf, paintedMap, pickedOn, posToSize, sizeToPos,
+  DEFAULT_SIZE, INKS, PAINTED_LAYERS, PAINTED_MAPS, createPressureReader, dragSize, inkOf, paintedMap, pickedOn,
+  posToSize, sizeToPos,
 } from './paintstroke.js';
 import { undoKey } from './strokes.js';
 
@@ -55,14 +56,14 @@ const SAVE_DELAY = 2500;         // ms of quiet after a change before it is save
 const MAX_CURSOR = 120;          // browsers draw a cursor up to 128 px; a bigger brush gets a drawn ring
 const BASE = 'base';             // the layers of paint3d.js: the base colour, the other maps' (saved) ...
 const OVERLAY = 'overlay';       // ... and the stage's own (its tool has its name)
-const SAVED = [...new Set(Object.values(PAINTED_MAPS).map((map) => map.layer))];
+const SAVED = Object.keys(PAINTED_LAYERS);
 // How to use the viewport, in two lines to the left of the glass: to look around, or with a tool up.
 const NAV = ['Orbit: middle or left drag · Pan: right drag', 'Zoom: wheel · F: frame'];
 const KEYS = 'Shift + move sideways: brush size · Alt + drag or middle drag: orbit · Ctrl+Z: undo · Esc: put it down';
 // The first line with the marker or the clone stamp up, painting the map `map` (paintedMap's).
 const HINTS = {
-  marker: (map, on) => `Marker on ${on}: drag on the model to paint · Alt + click: pick the `
-    + `${map.ink === 'colour' ? 'colour' : map.ink} under the pointer`,
+  marker: (map, on) => `Marker on ${on}: drag on the model to paint · Alt + click: pick the ${map.ink} under the `
+    + 'pointer',
   clonePick: (map, on) => `Clone stamp on ${on}: Ctrl+click the model where to copy from, then paint`,
   clone: (map, on) => `Clone stamp on ${on}: paint to copy from the + mark · Ctrl+click: copy from elsewhere`,
 };

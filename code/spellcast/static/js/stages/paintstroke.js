@@ -200,6 +200,15 @@ export const PAINTED_MAPS = {
   normal: { layer: 'normal', slot: 'normalMap', channels: [1, 1, 1], ink: 'normal' },
   emissive: { layer: 'emissive', slot: 'emissiveMap', channels: [1, 1, 1], ink: 'colour' },
 };
+// The layers of PAINTED_MAPS, saved into the files: the map each is saved as (the hub's projects.PAINTED_MAPS), and
+// the slot whose texture the lit material reads as sRGB (paint3d.js decodeSrgb: the painted copy holds the PNG's own
+// bytes).
+export const PAINTED_LAYERS = {
+  base: { file: 'basecolor', srgb: 'map' },
+  orm: { file: 'orm' },
+  normal: { file: 'normal' },
+  emissive: { file: 'emissive', srgb: 'emissiveMap' },
+};
 // The marker's ink before the artist picks one (kept apart per ink while the page is open).
 export const INKS = { colour: '#e5484d', grey: '#808080', normal: '#8080ff' };
 
@@ -207,6 +216,11 @@ export const INKS = { colour: '#e5484d', grey: '#808080', normal: '#8080ff' };
 export function paintedMap(view) {
   const name = view === 'all' ? 'basecolor' : view;
   return PAINTED_MAPS[name] ? { name, ...PAINTED_MAPS[name] } : null;
+}
+
+/** The first map painted into `layer` (as paintedMap gives it): the one that makes the layer. */
+export function mapOfLayer(layer) {
+  return paintedMap(Object.keys(PAINTED_MAPS).find((name) => PAINTED_MAPS[name].layer === layer));
 }
 
 /** A colour picked for a grey map: its brightness (Rec. 709 weights on its bytes) as a grey '#gggggg'. */

@@ -47,8 +47,8 @@
 
 import * as THREE from 'three';
 import {
-  PAINTED_MAPS, createFootprint, createStroke, createUndo, dabsBox, dirtyTiles, patchOf, screenCorners, texelHex,
-  tileRects,
+  PAINTED_LAYERS, createFootprint, createStroke, createUndo, dabsBox, dirtyTiles, mapOfLayer, patchOf, screenCorners,
+  texelHex, tileRects,
 } from './stages/paintstroke.js';
 import { undoStamp } from './undo.js';
 
@@ -56,26 +56,14 @@ const TILES = 32;            // undo tiles per side of the texture
 const FACING_SOFT = 0.2;     // the paint fades out where the surface turns away from the camera (cos of the angle)
 const SEAM = 0.02;           // UVs this far apart between screen neighbours: a seam (the clone stamp does not blend there)
 const HARDNESS = { marker: 1, clone: 0.55, overlay: 1 };   // the dab's edge: 1 = sharp (antialiased), lower = softer
-const BASE = 'base';         // the layers: the base colour texture, the other maps' (SAVED) ...
+const BASE = 'base';         // the layers: the base colour texture, the other maps' (PAINTED_LAYERS) ...
 const OVERLAY = 'overlay';   // ... and the overlay over the base colour (its tool has its name)
-// The layers the files keep (PAINTED_MAPS names them): the map each is saved as, and the slot whose texture the lit
-// material reads as sRGB (decodeSrgb: the painted copy holds the PNG's own bytes).
-const SAVED = {
-  [BASE]: { file: 'basecolor', srgb: 'map' },
-  orm: { file: 'orm' },
-  normal: { file: 'normal' },
-  emissive: { file: 'emissive', srgb: 'emissiveMap' },
-};
-const LAYERS = [...Object.keys(SAVED), OVERLAY];
+const SAVED = Object.keys(PAINTED_LAYERS);
+const LAYERS = [...SAVED, OVERLAY];
 const MAP_WORDS = { roughness: 'roughness', metallic: 'metallic', ao: 'AO', normal: 'normal', emissive: 'emissive' };
 const noMap = (map) => `This model has no ${MAP_WORDS[map.name]} map to paint.`;
 const notPainted = (map) => `This model’s ${MAP_WORDS[map.name]} map cannot be painted: it is not one square texture `
   + 'the size of its colour texture, shared as glTF shares it.';
-/** The first map a layer holds (what makes it, for a painting put back on a model loaded again). */
-const mapOfLayer = (layer) => {
-  const name = Object.keys(PAINTED_MAPS).find((one) => PAINTED_MAPS[one].layer === layer);
-  return { name, ...PAINTED_MAPS[name] };
-};
 const CLICK_PX = 3;          // Alt + a press let go less than this far from where it began: a click (the eyedropper)
 const LOST = 'The graphics card was reset, so what was painted on the model and not saved yet is gone. The model '
   + 'shows again in a moment; paint it again then.';
@@ -456,7 +444,7 @@ class Session {
     this.twoSided = found.parts.some(({ own }) => own.side === THREE.DoubleSide);
     this.history = createUndo();   // the strokes of both layers (it forgets its oldest: record, tally)
     this.strokes = perLayer(() => 0);   // strokes on each layer since it was last wiped
-    const perSaved = () => Object.fromEntries(Object.keys(SAVED).map((name) => [name, 0]));
+    const perSaved = () => Object.fromEntries(SAVED.map((name) => [name, 0]));
     this.version = perSaved();   // per saved layer: changes with every stroke, undo and redo ...
     this.saved = perSaved();     // ... and the one in the files (paintbar.js saves the difference)
     this.holds = 0;              // reads and saves under way (dispose waits for them: hold)
@@ -649,7 +637,7 @@ class Session {
     this.stored[map.layer] = texture.image;
     this.flips[map.layer] = !!texture.flipY;
     this.fillLayer(map.layer);
-    const { srgb } = SAVED[map.layer];
+    const { srgb } = PAINTED_LAYERS[map.layer];
     this.showMap(texture, rt.texture, srgb && decodeSrgb(srgb));
     texture.dispose();
     return '';
@@ -974,7 +962,7 @@ class Session {
 
   /**
    * The whole of a saved layer (the base colour by default; never the overlay) as RGBA8 in the PNG's row order ->
-   * {width, height, data, version, fills, layer, map (the map it is saved as: SAVED)}, and of the base colour
+   * {width, height, data, version, fills, layer, map (the map it is saved as: PAINTED_LAYERS)}, and of the base colour
    * in a session for patches `patch`: what of it differs from the files, as patchOf gives it (null: none). Refused
    * (lostError) when the texture is not intact, before the read or after it: pixels read across a context loss are
    * zeros.
@@ -983,7 +971,7 @@ class Session {
     const { size, fills, files } = this;      // (the card reads the texture as it is at this call)
     const version = this.version[layer];
     const data = await this.readWhole(this.layer(layer), this.flips[layer]);
-    const image = { width: size, height: size, data, version, fills, layer, map: SAVED[layer].file };
+    const image = { width: size, height: size, data, version, fills, layer, map: PAINTED_LAYERS[layer].file };
     if (files && layer === BASE) image.patch = patchOf(image.data, await files);
     return image;
   }
