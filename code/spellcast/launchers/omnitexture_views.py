@@ -45,10 +45,6 @@ DEPTH_FAR = 0.1              # the farthest surface's grey in the depth map (the
 # and Qwen-Image places its lines by eye; shaded, it is a dark line, and the painting follows the shape far closer.
 OCCLUSION_REACH = 0.04       # of the model's diagonal: how far around a surface what closes it in is looked for
 OCCLUSION_DEPTH = 2.0        # the open share of a surface's surroundings is raised to this: a deeper shade
-# The shade weighs as much as a surface is near, by this power of its nearness: all of it on a view's nearest surface,
-# none on its farthest. A view's far part is dark in the depth map already, and its whole shade on top left its
-# shape no greys: of a head seen from the feet Qwen-Image then painted a face as seen from the front.
-OCCLUSION_FADE = 0.5
 # A repaint's "No Facets" (smooth_depth): the depth map blurred so far that the model's facets and the creases
 # between them are gone from it - by this share of the picture's side, so a larger picture loses as much.
 SMOOTH_SIDE = 1.0 / 100.0
@@ -279,12 +275,11 @@ def normal_map(normal: np.ndarray, cam: Camera) -> np.ndarray:
 def depth_grey(depth: np.ndarray, open_: np.ndarray | None = None) -> np.ndarray:
     """The depth map's grey of each depth a camera sees: white the nearest, DEPTH_FAR the farthest (the background
     stays black, so the model never sinks into it), whatever lies between in a straight line. `open_`: per depth
-    how open its surface lies (openness()), which darkens it towards DEPTH_FAR - the less, the farther the surface
-    (OCCLUSION_FADE)."""
+    how open its surface lies (openness()), which darkens it towards DEPTH_FAR."""
     near, far = (float(depth.min()), float(depth.max())) if depth.size else (0.0, 0.0)
     nearness = 1.0 - (depth - near) / max(far - near, 1e-9)
     if open_ is not None:
-        nearness = nearness * (1.0 - (1.0 - open_) * nearness ** OCCLUSION_FADE)
+        nearness = nearness * open_
     return np.round(255.0 * DEPTH_FAR + (255.0 - 255.0 * DEPTH_FAR) * nearness).astype(np.uint8)
 
 

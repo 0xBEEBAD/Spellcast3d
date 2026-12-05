@@ -202,14 +202,9 @@ def test_the_depth_map_is_shaded_by_ambient_occlusion_which_shows_a_crease(tmp_p
     alone the valley's bottom is only where two even ramps meet. Shaded, it is a dark line - the surface there is
     half closed in by the other side -, while further from it than the occlusion reaches the greys are the
     depth's own. The model stays lighter than the background, however deep the shade. A model with its normals
-    inside out (an imported one may have them so) is shaded the same, not all in shade. The shade weighs less the
-    farther a surface lies: a view's far part keeps greys for its shape (shaded whole, a head seen from the feet was
-    near black, and a face was painted onto it as seen from the front)."""
+    inside out (an imported one may have them so) is shaded the same, not all in shade."""
     assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]))) == [255, 140, 26]
     assert list(ot_views.depth_grey(np.array([0.0, 0.5, 1.0]), np.array([0.5, 1.0, 0.0]))) == [140, 140, 26]
-    closed_in = np.zeros(4)                                     # (nothing open round any of them)
-    assert list(ot_views.depth_grey(np.array([0.0, 0.25, 0.75, 1.0]), closed_in)) == [26, 49, 54, 26], \
-        "the nearest all in shade, the far one at half its depth's own grey above the floor (83)"
     work = tmp_path / "work"
     work.mkdir()
     inside_out = w.Prop(valley(tmp_path / "inside-out.glb", inside_out=True), work, SIZE, 1)
