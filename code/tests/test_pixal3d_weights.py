@@ -40,6 +40,8 @@ sys.path.insert(0, str(paths.PIXAL3D_DIR))
 try:
     from pixal3d.modules import precision      # noqa: E402
     from pixal3d.staged import loader as L     # noqa: E402
+    from pixal3d.staged import parts as P      # noqa: E402
+    from pixal3d.staged import store as S      # noqa: E402
     from pixal3d.staged import stfile           # noqa: E402
     from pixal3d.staged import weights as W     # noqa: E402
     from pixal3d.staged.types import Cancelled  # noqa: E402
@@ -599,14 +601,10 @@ def test_a_load_reads_the_int8_copy_into_the_int8_layers_and_its_hook_still_runs
 
 def test_a_load_takes_over_its_read_ahead_and_a_read_ahead_waits_for_ram(tmp_path: Path,
                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
-    import types
-
-    import psutil
-
     ckpt = write_checkpoint(tmp_path / "flow", "Flow")
     other = write_checkpoint(tmp_path / "other", "Flow", seed=3)
     free = {"bytes": 0}
-    monkeypatch.setattr(psutil, "virtual_memory", lambda: types.SimpleNamespace(available=free["bytes"]))
+    monkeypatch.setattr(S, "_ram_reader", lambda: (16 << 30, free["bytes"]))
     monkeypatch.setattr(L, "PREFETCH_RAM_POLL_S", 0.01)
     loader = L.NetworkLoader("cpu", prefetch="cache")
     loader.register_checkpoint("flow", ckpt)
@@ -902,3 +900,25 @@ def test_the_calibration_runs_its_triton_step_again_where_the_record_lacks_the_i
     monkeypatch.setattr(int8mm, "capability", lambda device=None: (True, False, "sm_75"))  # no Triton int8 GEMM
     assert stands({"triton": {"int8": True}}, "cuda")
     assert stands({"triton": {"int8": True, "int8_tiles": {**timed, "triton": "0.0"}}}, "cuda")
+
+
+def test_the_engine_reads_the_pcs_ram_through_one_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """store.ram_total / ram_available answer what the reader an embedding program handed in says (Spellcast3D's
+    launcher: spellcast.ram, a container's own limit), psutil where none was handed in or the reader cannot tell;
+    the store's cache sizes, the read-ahead and the parts' RAM tests follow them."""
+    import psutil
+
+    monkeypatch.setattr(S, "_ram_reader", S._ram_reader)        # (the module's own reader back afterwards)
+    host = psutil.virtual_memory()
+    S.read_ram_with(None)
+    assert abs(S.ram_total() - host.total) < 1 << 20
+    for total, free, defaults in ((15 << 30, 9 << 30, (256, 128)), (64 << 30, 40 << 30, (768, 256)),
+                                  (24 << 30, 1 << 30, (768, 256))):
+        S.read_ram_with(lambda total=total, free=free: (total, free))
+        assert (S.ram_total(), S.ram_available()) == (total, free)
+        assert S.ram_defaults() == defaults
+        assert P.ram_available_mib() == free >> 20
+    S.read_ram_with(lambda: None)                               # a reader that cannot tell: psutil answers
+    assert abs(S.ram_total() - host.total) < 1 << 20
+    S.read_ram_with(None)
+    assert S._ram_reader is S._psutil_ram

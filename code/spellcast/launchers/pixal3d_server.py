@@ -71,7 +71,7 @@ from _loopback_guard import LoopbackGuard, is_loopback
 _CODE = str(Path(__file__).resolve().parents[2])            # spellcast/ram.py is stdlib only: it imports here too
 if _CODE not in sys.path:
     sys.path.append(_CODE)
-from spellcast.ram import free_mb as free_ram_mb  # noqa: E402
+from spellcast.ram import free_mb as free_ram_mb, total_and_free  # noqa: E402
 
 # How the artist starts Spellcast3D again, as the hub names it on this system (paths.START_AGAIN, handed down in the
 # environment); Windows' words when the tool is started by hand.
@@ -1612,8 +1612,11 @@ def engine_options(models_root: Path, spill: bool = False) -> Any:
 def build_engine(options: Any, hooks: Any) -> Any:
     """The staged engine the batches run on. Making it reads the pipeline's settings and the headers of the
     network files: no weights, and nothing touches the card. BatchRunner looks this function up on the module
-    every time, so a tool that measures or checks the launcher replaces it from outside to reach the engine."""
-    return staged_module().StagedEngine(options, hooks)
+    every time, so a tool that measures or checks the launcher replaces it from outside to reach the engine. The
+    engine's RAM rules read the PC's RAM as the hub does (spellcast.ram: inside a container, its own limit)."""
+    staged = staged_module()
+    staged.read_ram_with(total_and_free)
+    return staged.StagedEngine(options, hooks)
 
 
 def estimate_camera(px: ModuleType, moge: Any, image_path: str, device: str = "cuda") -> dict[str, float]:

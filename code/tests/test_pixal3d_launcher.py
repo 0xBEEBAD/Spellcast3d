@@ -3067,3 +3067,17 @@ def test_the_artists_own_model_refined_with_its_texture_is_a_prop_of_four_views_
         [asked] = rig.engine.runs[0]["props"]
         assert (asked.multi, told["items"]["p_own"]["result"]["views"]) == expected, (several, chosen)
         assert asked.refine_passes == (1024,)
+
+
+def test_the_engine_reads_the_pcs_ram_as_the_hub_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    """build_engine hands the fork's RAM rules spellcast.ram's reader (inside a container its limit and what it
+    holds, where psutil would read the host) before it makes the engine."""
+    calls: list = []
+    staged = types.SimpleNamespace(read_ram_with=lambda reader: calls.append(("reader", reader)),
+                                   StagedEngine=lambda options, hooks: calls.append(("engine", options)) or "engine")
+    monkeypatch.setattr(server, "staged_module", lambda: staged)
+    assert server.build_engine("options", "hooks") == "engine"
+    assert calls == [("reader", server.total_and_free), ("engine", "options")]
+    from spellcast import ram
+
+    assert server.total_and_free is ram.total_and_free

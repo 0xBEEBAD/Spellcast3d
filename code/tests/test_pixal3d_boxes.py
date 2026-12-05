@@ -1138,21 +1138,134 @@ def test_a_box_of_the_encoder_on_spconv_runs_on_its_own_pair_table(level: dict, 
 
 
 def test_the_room_foreseen_for_hi3ds_shape_encoder_follows_the_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    """hi3d.encode_mib: the boxes' bytes a fine voxel on flex_gemm and on spconv's implicit GEMM, the products'
-    bytes and a window's rows beside them on spconv's products on torch.mm (the card's recorded floor where that is
-    above the encoder's window: a GTX 1070's 1,160,440 rows), the whole-table forward's where nothing encodes in
-    boxes; a tree's 22 M voxels at 1536 fit an 8 GB card only in boxes."""
-    tree = 22_000_000
-    monkeypatch.setattr(chunked, "backend", lambda: "flex_gemm")
-    assert hi3d.encode_mib(tree) == tree * hi3d.ENCODE_BYTES_PER_VOXEL / 2**20
+    """hi3d.encode_mib against what the shape encoder took (its peak beside its weights, encbench at 1536): on
+    spconv's products on torch.mm (a GTX 1070, its recorded floor 1,160,440 rows) never below and at most 12 % above
+    each of five measurements; on a card whose floor is the default the products' window is the encoder's own,
+    0.8 GB less; the boxes on flex_gemm and spconv's implicit GEMM at most 25 % above the 216 bytes a fine voxel
+    measured; the whole-table forward's 953-958 bytes a fine voxel (a tree's 22 M voxels then pass an 8 GB card)."""
     monkeypatch.setattr(chunked, "backend", lambda: "spconv")
-    monkeypatch.setattr(cs, "path", lambda: "igemm")
-    assert hi3d.encode_mib(tree) == tree * hi3d.ENCODE_BYTES_PER_VOXEL / 2**20
     monkeypatch.setattr(cs, "path", lambda: "products")
-    for floor, window in ((pf.DEFAULT_FLOOR, lean_encode.CONV_WINDOW), (1_160_440, 1_160_440)):
-        monkeypatch.setattr(pf, "floor", lambda kind="products", device=None, floor=floor: floor)
-        assert hi3d.encode_mib(tree) == (tree * hi3d.PRODUCTS_ENCODE_BYTES_PER_VOXEL
-                                         + window * hi3d.PRODUCTS_ENCODE_BYTES_PER_WINDOW_ROW) / 2**20
-    assert 4_865 < hi3d.encode_mib(21_900_000) < 5_500       # a GTX 1070 measured 4,865 MiB at 21.9 M voxels
+    monkeypatch.setattr(pf, "floor", lambda kind="products", device=None: 1_160_440)
+    for voxels, measured in ((5_500_000, 1_875), (7_933_791, 2_322), (8_100_000, 2_426), (21_900_000, 4_865),
+                             (22_374_194, 4_952)):
+        assert measured <= hi3d.encode_mib(voxels) <= 1.12 * measured, voxels
+    on_1070 = hi3d.encode_mib(22_374_194)
+    monkeypatch.setattr(pf, "floor", lambda kind="products", device=None: pf.DEFAULT_FLOOR)
+    assert 700 < on_1070 - hi3d.encode_mib(22_374_194) < 900
+    for backend, path_ in (("flex_gemm", "igemm"), ("spconv", "igemm")):
+        monkeypatch.setattr(chunked, "backend", lambda backend=backend: backend)
+        monkeypatch.setattr(cs, "path", lambda path_=path_: path_)
+        assert 216 <= hi3d.encode_mib(6_900_000) * 2**20 / 6_900_000 <= 1.25 * 216
     monkeypatch.setattr(chunked, "backend", lambda: "")
-    assert hi3d.encode_mib(tree) == tree * hi3d.WHOLE_ENCODE_BYTES_PER_VOXEL / 2**20 > 8_192
+    assert 958 <= hi3d.encode_mib(1_000_000) * 2**20 / 1_000_000 <= 1.1 * 958
+    assert hi3d.encode_mib(22_000_000) > 8_192
+
+
+def _per_offset_products(features: torch.Tensor, filters: torch.Tensor, pairs: torch.Tensor, counts: torch.Tensor,
+                         n_out: int, subm: bool, bias: torch.Tensor) -> torch.Tensor:
+    """indice_conv_torch's sums as fresh tensors of each offset's size (its form before the buffers)."""
+    co, ci = filters.shape[0], filters.shape[-1]
+    w = filters.reshape(co, -1, ci)
+    centre = KV // 2
+    out = torch.mm(features, w[:, centre].t()) if subm else features.new_zeros((n_out, co))
+    for i, n in enumerate(counts.tolist()):
+        if subm and i == centre:
+            continue
+        n = counts[KV - i - 1].item() if subm and i > centre else n
+        if n > 0:
+            out.index_add_(0, pairs[1, i, :n].long(), torch.mm(features.index_select(0, pairs[0, i, :n].long()),
+                                                               w[:, i].t()))
+    return out + bias
+
+
+@pytest.mark.parametrize("subm", [True, False])
+def test_indice_conv_torch_runs_every_offset_through_one_set_of_buffers(subm: bool) -> None:
+    """conv_spconv.indice_conv_torch gathers, multiplies and indexes every offset in buffers sized for the fullest
+    one (a fresh tensor of each offset's size left the caching allocator a block of every size: a GTX 1070's Hi3D
+    decode reserved 7.1 GB for 3.8 GB allocated); its sums are the per-offset tensors' bit for bit, random values."""
+    g = torch.Generator().manual_seed(5)
+    n, ci, co = 3000, 16, 8
+    f = torch.randn((n, ci), generator=g)
+    w = torch.randn((co, 3, 3, 3, ci), generator=g) / 4
+    b = torch.randn((co,), generator=g)
+    counts = torch.randint(1, n, (KV,), generator=g, dtype=torch.int32)
+    pairs = torch.stack([torch.randint(0, n, (KV, n), generator=g, dtype=torch.int32),
+                         torch.stack([torch.randperm(n, generator=g).int() for _ in range(KV)])])
+    got = cs.indice_conv_torch(f, w, pairs, counts, n, subm=subm, bias=b)
+    assert torch.equal(got, _per_offset_products(f, w, pairs, counts, n, subm, b))
+
+
+def test_the_streamed_decodes_plan_counts_the_products_and_gives_back_the_cache_before_every_sweep(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """sparc3d's streamed decode on spconv's products (products=True, Hi3D on a GTX 10xx): a convolution sweep's piece
+    row costs, besides what was measured on the implicit GEMM, what conv_spconv.indice_conv_torch allocates for a
+    piece whose fullest offset pairs every row, with spconv's pair table - all of it where the convolution keeps its
+    width, at most that where it narrows (its allocations counted on the CPU, at the decoder's widths); the other
+    sweeps cost as measured. And the plan gives the cache back before every sweep and store, whatever the card
+    reserves (blocks of an earlier sweep's sizes made the next sweep reserve anew beside them)."""
+    sys.path.insert(0, str(paths.HI3D_DIR))
+    try:
+        from sparc3d.models.autoencoders import streamed
+        from sparc3d.pipelines import streamed_decode as sd
+    finally:
+        sys.path.remove(str(paths.HI3D_DIR))
+    plan = object.__new__(sd.BudgetPlan)
+    for kind, channels in (("resnet1", 256), ("upsample", 512), ("conv_out", 128), ("project", 256)):
+        plan.products = False
+        measured = plan.row_cost(kind, channels)
+        assert measured == sd.row_bytes(kind, channels) * sd.COST_SAFETY
+        plan.products = True
+        assert (plan.row_cost(kind, channels) > measured) == (kind != "project"), kind
+    plan.products = True
+    assert plan.row_cost("extract", 40) == sd.row_bytes("extract", 40) * sd.COST_SAFETY
+
+    allocated: list = []
+    new_empty, empty = torch.Tensor.new_empty, torch.empty
+    monkeypatch.setattr(torch.Tensor, "new_empty", lambda self, size, **kw: allocated.append(
+        new_empty(self, size, **kw)) or allocated[-1])
+    monkeypatch.setattr(torch, "empty", lambda *size, **kw: allocated.append(empty(*size, **kw)) or allocated[-1])
+    rows = 2000
+    for ci, co in ((512, 512), (256, 256), (128, 128), (128, 64)):
+        allocated.clear()
+        f = torch.randn((rows, ci))
+        pairs = torch.stack([torch.arange(rows, dtype=torch.int32).repeat(KV, 1)] * 2)
+        cs.indice_conv_torch(f, torch.randn((co, 3, 3, 3, ci)), pairs,
+                             torch.full((KV,), rows, dtype=torch.int32), rows, subm=True)
+        held = sum(t.numel() * t.element_size() for t in allocated) + pairs.numel() * pairs.element_size()
+        term = (sd.PRODUCTS_BYTES_PER_CHANNEL * ci + sd.PRODUCTS_ROW_BYTES) * rows
+        assert held <= term and (held == term) == (ci == co), (ci, co)
+    monkeypatch.undo()
+    memory = {"reserved": 0}
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device=None: memory["reserved"])
+    given_back: list = []
+    decoder = object.__new__(streamed.StreamedDecoder)
+    decoder.device = "cuda"
+    decoder.plan = plan
+    decoder.peaks = type("Peaks", (), {"empty_cache": lambda self: given_back.append(memory["reserved"])})()
+    for reserved in (1 << 20, 3000 << 20, 7000 << 20):
+        memory["reserved"] = reserved
+        decoder._release()
+    assert given_back == [1 << 20, 3000 << 20, 7000 << 20]
+
+
+def test_hi3ds_decode_takes_one_budget_and_tells_the_decode_its_convolutions_path(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """hi3d.decode_budget is the cap less DECODE_MARGIN_MIB (TIGHT_SHARE of that on the tight rung) on every
+    convolution path; on spconv's products hi3d.decode hands the streamed decode products=True, which sizes its
+    pieces for the products' memory itself."""
+    import types
+
+    ctx = types.SimpleNamespace(loader=types.SimpleNamespace(stats=lambda: {"cap_mib": 7471}), device="cuda")
+    seen: list = []
+    mesh = types.SimpleNamespace(decoded_points=1, seconds={"decode": 0.0, "extract": 0.0}, faces=torch.zeros((1, 3)),
+                                 vertices=torch.zeros((1, 3)), matrix=None, peak_reserved_mib=0.0, host_mib=0.0)
+    fake = types.ModuleType("sparc3d.pipelines.streamed_decode")
+    fake.decode_and_extract = lambda *args, **kw: seen.append(kw["products"]) or mesh
+    monkeypatch.setitem(sys.modules, "sparc3d.pipelines.streamed_decode", fake)
+    for path_ in ("products", "igemm"):
+        monkeypatch.setattr(cs, "path", lambda path_=path_: path_)
+        budget = hi3d.decode_budget(ctx, "first")
+        assert budget == 7471 - hi3d.DECODE_MARGIN_MIB
+        assert hi3d.decode_budget(ctx, "tight") == budget * hi3d.TIGHT_SHARE
+        hi3d.decode(None, torch.zeros((1, 4)), torch.zeros((1, 8)), 2, "cuda", budget)
+    assert seen == [True, False]
