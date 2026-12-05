@@ -1096,8 +1096,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
     @app.put("/api/projects/{project}/props/{prop_id}/projection/paint")
     async def put_paint(project: str, prop_id: str, request: Request, width: int, height: int,
                         glb: str, kind: str = Query("basecolor", alias="map")) -> dict[str, Any]:
-        """Body: the bake's map ?map= (projects.PAINTED_MAPS: "basecolor", or "orm" - roughness in G, metallic in
-        B) as the artist painted it, raw RGBA8 (width x height x 4 bytes, row 0 = the first row of maps/<map>.png);
+        """Body: the bake's map ?map= (projects.PAINTED_MAPS; "orm": AO in R, roughness in G, metallic in B) as
+        the artist painted it, raw RGBA8 (width x height x 4 bytes, row 0 = the first row of maps/<map>.png);
         its alpha is the map's own (painting never changes it). ?glb=: the bake it was painted on (the prop's
         projection.glb). It goes into the bake's map files, GLB and FBX (exports.run_repaint_worker; the first
         painting of a map keeps the bake's own beside it, maps/<map>.unpainted.png) -> the prop, with

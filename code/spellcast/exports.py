@@ -65,7 +65,7 @@ NO_EXPLORER_ENV = "SPELLCAST_NO_EXPLORER"
 # export_worker.py's result.
 Converter = Callable[[Path, dict[str, Path], str, "dict[str, Any] | None"], dict[str, Any]]
 # repaint(bake folder, raw RGBA file, width, height, where to keep the bake's own map first or None, the map:
-# "basecolor" or "orm") -> export_worker.py's result: {"files": [...]}.
+# projects.PAINTED_MAPS) -> export_worker.py's result: {"files": [...]}.
 Repainter = Callable[[Path, Path, int, int, Path | None, str], dict[str, Any]]
 
 
@@ -170,23 +170,29 @@ def run_export_worker(src: Path, outputs: dict[str, Path], name: str,
 
 def run_repaint_worker(bake_dir: Path, rgba: Path, width: int, height: int,
                        unpainted: Path | None = None, kind: str = "basecolor") -> dict[str, Any]:
-    """Save the painting in the raw RGBA file `rgba` (width x height) of the bake's map `kind` ("basecolor", or
-    "orm": roughness and metallic) into the bake in `bake_dir` with launchers/export_worker.py -> its result. With
-    `unpainted`, the bake's own map is kept there first (unless a file is there already). Blocking (run it in a
-    thread). Raises ProjectError."""
-    request: dict[str, Any] = {"cmd": "repaint", "dir": str(bake_dir), "rgba": str(rgba), "width": width,
-                               "height": height, "map": kind}
+    """Save the painting in the raw RGBA file `rgba` (width x height) of the bake's map `kind` (projects.PAINTED_MAPS)
+    into the bake in `bake_dir` with launchers/export_worker.py -> its result. With `unpainted`, the bake's own map
+    is kept there first (unless a file is there already). Blocking (run it in a thread). Raises ProjectError."""
+    request: dict[str, Any] = {"cmd": "repaint", "dir": str(bake_dir), **_painting(rgba, width, height, kind)}
     if unpainted is not None:
         request["unpainted"] = str(unpainted)
-    return _run_worker(request, rgba.with_name(f"{rgba.name}.json"), "Saving the painting",
-                       "the program that saves the painting", REPAINT_TIMEOUT)
+    return _run_paint_worker(request, rgba)
 
 
 def run_model_repaint_worker(models: list[Path], rgba: Path, width: int, height: int, kind: str) -> dict[str, Any]:
     """Save the painting in the raw RGBA file `rgba` of the map `kind` ("orm", "normal" or "emissive") into the GLB
     `models` alone with launchers/export_worker.py's repaint_model -> its result. Blocking. Raises ProjectError."""
-    request = {"cmd": "repaint_model", "models": [str(m) for m in models], "rgba": str(rgba), "width": width,
-               "height": height, "map": kind}
+    request = {"cmd": "repaint_model", "models": [str(m) for m in models], **_painting(rgba, width, height, kind)}
+    return _run_paint_worker(request, rgba)
+
+
+def _painting(rgba: Path, width: int, height: int, kind: str) -> dict[str, Any]:
+    """A painting's part of a repaint request: its raw RGBA file, its size and the map it is of."""
+    return {"rgba": str(rgba), "width": width, "height": height, "map": kind}
+
+
+def _run_paint_worker(request: dict[str, Any], rgba: Path) -> dict[str, Any]:
+    """_run_worker on a repaint request, its file beside the painting's raw file."""
     return _run_worker(request, rgba.with_name(f"{rgba.name}.json"), "Saving the painting",
                        "the program that saves the painting", REPAINT_TIMEOUT)
 

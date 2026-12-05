@@ -1514,6 +1514,13 @@ def _drop_session() -> None:
         session.close()
 
 
+def _let_go_of(prop_dir: Path, glb: str) -> None:
+    """The kept session stopped when the model it holds is the prop's `glb` (a hand painting rewrites that file)."""
+    with _fade_lock:
+        if _fading is not None and _fading.prop_dir == prop_dir and _fading.model == glb:
+            _drop_session()
+
+
 def _expire_session(session: FadeSession) -> None:
     """A session's idle time is over: stopped, unless a refade is at work (it leaves the session idle again)."""
     if _fading is session and _fade_lock.acquire(blocking=False):
@@ -2157,13 +2164,7 @@ def hand_paint(prop_dir: Path, glb: str, patch: Path, width: int, height: int) -
     (the page shows it); the kept worker (FadeSession) is let go when that is the model it loaded."""
     model = prop_dir / glb
     unpainted = model.with_name(projects.UNPAINTED_MODEL)
-
-    def let_go() -> None:
-        with _fade_lock:
-            if _fading is not None and _fading.prop_dir == prop_dir and _fading.model == glb:
-                _drop_session()
-
-    let_go()
+    _let_go_of(prop_dir, glb)
     if not unpainted.is_file():
         _link(model, unpainted)                 # (the painted model is written under a new name, then moved)
     worker = Worker()
@@ -2172,7 +2173,7 @@ def hand_paint(prop_dir: Path, glb: str, patch: Path, width: int, height: int) -
                      "height": height, "layer": str(model.with_name(projects.HAND_PAINT)), "out": str(model)})
     finally:
         worker.stop()
-        let_go()                                # (one that read the model meanwhile: a repaint's, kept again)
+        _let_go_of(prop_dir, glb)               # (one that read the model meanwhile: a repaint's, kept again)
 
 
 def hand_paint_map(prop_dir: Path, glb: str, painting: Path, width: int, height: int, kind: str) -> None:
@@ -2184,9 +2185,7 @@ def hand_paint_map(prop_dir: Path, glb: str, painting: Path, width: int, height:
 
     model = prop_dir / glb
     unpainted = model.with_name(projects.UNPAINTED_MODEL)
-    with _fade_lock:
-        if _fading is not None and _fading.prop_dir == prop_dir and _fading.model == glb:
-            _drop_session()
+    _let_go_of(prop_dir, glb)
     exports.run_model_repaint_worker([model, *([unpainted] if unpainted.is_file() else [])], painting, width, height,
                                      kind)
 
