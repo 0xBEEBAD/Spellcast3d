@@ -927,6 +927,7 @@ class World:
             self.now = (event.part, event.prop_id)
         if event.kind == "step":
             where = (event.part, event.prop_id, event.step)
+            self.tap("step", where=where)
             if self.cancel_at == where:
                 self.cancel = True
             if self.fail_step.get(where):
@@ -2302,6 +2303,9 @@ class StepHooks(FakeHooks):
 
     sleep = 0.0                 # seconds a CPU step takes
     cancel_in_cpu1 = False      # the first CPU step asks for a cancel
+    gates: dict = {}            # (prop id, CPU step) -> threading.Event the step waits for before it ends: a test
+                                # holds a step open until the GPU thread got somewhere, whatever the machine's load
+    GATE_WAIT_S = 30.0          # an Event never set fails the step (the runner waited for it: no hang)
 
     def __init__(self, world: "World"):
         super().__init__(world)
@@ -2321,12 +2325,16 @@ class StepHooks(FakeHooks):
         def step(name: str) -> Callable[[dict], None]:
             def run(state: dict) -> None:
                 started = time.perf_counter()
+                self.world.tap("hook_step", prop=req.id, step=name)
                 pending = self.fail_in.get((req.id, name))
                 if pending:
                     raise pending.pop(0)
                 if name.startswith("cpu"):
                     if name == "cpu1" and self.cancel_in_cpu1:
                         self.world.cancel = True
+                    gate = self.gates.get((req.id, name))
+                    if gate is not None and not gate.wait(self.GATE_WAIT_S):
+                        raise AssertionError(f"{req.id} {name}: the GPU thread never got where this step waits for")
                     time.sleep(self.sleep)
                 state[name] = True
                 self.trace.append((req.id, name, threading.current_thread().name, started, time.perf_counter()))
@@ -2965,12 +2973,20 @@ def finish_steps_are_told_the_room_they_may_keep_and_let_go_after_an_out_of_memo
     if REAL_LOADER:
         return          # the worktree's own loader on the CPU has no card to report room on: the rest needs the fake
 
+    def opens(gate: threading.Event, **when: Any) -> Callable[..., None]:
+        """A tap that sets `gate` when the fakes call it with `when`."""
+        return lambda **info: gate.set() if info == when else None
+
     ram = parts.ram_available_mib
     parts.ram_available_mib = lambda: 60_000
     RoomHooks.hold = 700
-    StepHooks.sleep = 0.3
     try:
+        # B's first CPU step (B holds then) ends once A's first step has started, not after a time: on a busy
+        # machine A's decode can take longer than any sleep, and B would have let go
+        a_started = threading.Event()
+        StepHooks.gates = {("B", "cpu1"): a_started}
         world = World()
+        world.taps["hook_step"] = [opens(a_started, prop="A", step="gpu1")]
         world.headroom = 12_000
         world.sizes["tex_flow"] = 100_000       # the pair keeps nothing on the card (tested by itself)
         world.run(requests("AEB"), hooks=RoomHooks)
@@ -2985,7 +3001,12 @@ def finish_steps_are_told_the_room_they_may_keep_and_let_go_after_an_out_of_memo
         assert set(rooms.values()) <= {first, first - 700, first - 1400}, rooms     # up to two others hold
         assert not world.hooks.released
 
+        # A's first CPU step (A holds then) ends once E's decode has run out of memory: A still holds at the
+        # failure however long the decode took to get there
+        e_failed = threading.Event()
+        StepHooks.gates = {("A", "cpu1"): e_failed}
         world = World()
+        world.taps["step"] = [opens(e_failed, where=("finish", "E", 1))]
         world.headroom = 12_000
         world.sizes["tex_flow"] = 100_000
         world.fail_step[("finish", "E", 1)] = [oom()]
@@ -2996,7 +3017,7 @@ def finish_steps_are_told_the_room_they_may_keep_and_let_go_after_an_out_of_memo
     finally:
         parts.ram_available_mib = ram
         RoomHooks.hold = 0
-        StepHooks.sleep = 0.0
+        StepHooks.gates = {}
 
 
 @test
