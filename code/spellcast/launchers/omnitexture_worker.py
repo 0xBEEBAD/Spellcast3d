@@ -68,10 +68,12 @@ paints them in one go and they agree in colour. A view's camera then looks at it
            colour at the albedo's brightness (keep_colour); "keep" saves what was projected; "layer" saves this
            view's share alone as a texture of the model (over LAYER_GREY, which is wherever it painted nothing),
            which the page shows on the model.
-    {"cmd": "finish", "out": <glb to write>, "tone": <optional: false leaves the model's own texture as it is>,
+    {"cmd": "finish", "out": <glb to write>, "maps": <the glb whose other maps it holds>,
+     "tone": <optional: false leaves the model's own texture as it is>,
      "hand_paint": <optional: a paint layer (below) to lay over the texture>, "unpainted": <optional: the glb
                    without it>}
-        -> the 3D model with the new texture (its other maps and the geometry as they were) -> {"glb", "stats"}.
+        -> the model "maps" names (one of this surface) with the new texture as its base colour: Omni-Texture paints
+           that alone, every other map stays as that model holds it -> {"glb", "stats"}.
            Where no camera painted, the model's own texture stays, retinted to the paintings' tone (match_tone);
            stats "own": the share of the texture that is mostly its own
     {"cmd": "look", "eye": [x, y, z], "forward": [..], "up": [..], "tan": <the tangent of half the picture's angle>,
@@ -96,8 +98,8 @@ paints them in one go and they agree in colour. A view's camera then looks at it
            as a seam between views is -> {"painted": texels}; then "finish" with "tone": false
     {"cmd": "fades", "repaints": [{"mask", "picture", "eye", "forward", "up", "tan", "wide", "size", "fade",
                                    "hidden", "layer", "hand_paint", "unpainted"}, ..],
-     "outs": [<glb or null per repaint>] or null, "earlier": [<optional: repaints as above, oldest first>],
-     "gently": <optional>}
+     "outs": [<glb or null per repaint>] or null, "maps": <as "finish"'s, when a model is written>,
+     "earlier": [<optional: repaints as above, oldest first>], "gently": <optional>}
         -> the repaints put onto the model as loaded, one after the other, each as "look" ("pictures": false) and
            "repaint" (its kept picture) with its fade - a "hidden" one puts nothing on -, then what was
            painted by hand on its step over it ("hand_paint": its paint layer, below); the model after each
@@ -114,8 +116,8 @@ paints them in one go and they agree in colour. A view's camera then looks at it
            model, or the pointer is at its pictures or at a repaint's slider). "ahead": the repaint whose weights
            at the slider's other fades are worked out too -> {"painted": [texels per repaint laid]}
     {"cmd": "texture", "glb": <another model of the prop loaded: the same surface>}
-        -> that model in the loaded one's place, for "fades" to put the repaints onto: its file and its texture
-           are read, the surface and what is kept of the repaints stay (the painted views hidden, or shown
+        -> that model in the loaded one's place, for "fades" to put the repaints onto: its texture is read, the
+           surface and what is kept of the repaints stay (the painted views hidden, or shown
            again: the repaints go onto the other texture) -> {"texture": [w, h]}
     {"cmd": "blur", "pictures": [paths], "side": px, "out": <folder>, "size": 1024}   (needs no "load")
     {"cmd": "together", "pictures": [paths], "out": <.png>}   (needs no "load")
@@ -135,6 +137,9 @@ paints them in one go and they agree in colour. A view's camera then looks at it
            model's own), encoded once from the model as made -> {"painted": texels, "texture": [w, h]}.
            Without "patch", "width" and "height": only "out", the model with the layer as it is (a step's hand
            paint on another model of the prop: its painted views hidden, or shown again) -> {"texture": [w, h]}
+           Either way every other map is the model's own: a step's model as made holds the step's.
+    {"cmd": "with_maps", "model": <glb>, "maps": <a glb of the same surface>, "out": <glb>}   (needs no "load")
+        -> "out" the model "maps" names with the base colour of "model", as stored -> {}
 
 The mask is ours alone: Qwen-Image paints the whole model from picture 1 and the start, and the mask picks what of
 it goes onto the model - every surface this camera sees facing it at FACING or more (smoothed normals), the same
@@ -239,8 +244,7 @@ class Prop:
         self.depth_shown = depth_shown
         self.sides = VIEWS if views is None else VIEWS[:max(1, int(views))]      # the cameras used, in order
         self.skip = frozenset(int(k) for k in skip or ())
-        self.data = glb_path.read_bytes()
-        picture, self.kind = open_base_colour(self.data)
+        picture, self.kind = open_base_colour(glb_path.read_bytes())
         if picture.width != picture.height:
             raise BakeError("Only a square colour texture can be painted. Make the 3D model again in the 3D stage.")
         self.res = res = picture.width
@@ -777,20 +781,24 @@ class Prop:
                 fade: float = 1.0) -> dict[str, Any]:
         return self.repaints.repaint(self._looked("repaint"), picture, keep, layer, fade)
 
-    def fades(self, repaints: list[dict[str, Any]], outs: list[str] | None, ahead: int | None = None,
-              earlier: list[dict[str, Any]] | None = None, gently: bool = False) -> dict[str, Any]:
-        return self.repaints.fades(repaints, [_lens(asked) for asked in repaints], outs, ahead,
+    def fades(self, repaints: list[dict[str, Any]], outs: list[str] | None, maps: Path | None = None,
+              ahead: int | None = None, earlier: list[dict[str, Any]] | None = None,
+              gently: bool = False) -> dict[str, Any]:
+        writes = any(outs or ())
+        if writes and maps is None:
+            raise RequestError("'fades' writes models without 'maps'")
+        return self.repaints.fades(repaints, [_lens(asked) for asked in repaints], outs,
+                                   maps.read_bytes() if writes else None, ahead,
                                    [(asked, _lens(asked)) for asked in earlier or ()], gently)
 
     def retexture(self, glb_path: Path) -> dict[str, Any]:
-        """The module doc's "texture": another model of this prop in the loaded one's place - its file and its
-        texture, nothing painted; the surface, and what "fades" keeps of the repaints, stay."""
-        data = glb_path.read_bytes()
-        picture, kind = open_base_colour(data)
+        """The module doc's "texture": another model of this prop in the loaded one's place - its texture,
+        nothing painted; the surface, and what "fades" keeps of the repaints, stay."""
+        picture, kind = open_base_colour(glb_path.read_bytes())
         if picture.size != (self.res, self.res):
             raise BakeError(f"That model's texture is {picture.width} x {picture.height} pixels, not this one's "
                             f"{self.res} x {self.res}.")
-        self.data, self.kind, self.texture = data, kind, pixels(picture)
+        self.kind, self.texture = kind, pixels(picture)
         self.own = self.texture[..., :3].reshape(-1, 3)
         self.paint = self.own.copy()
         self.done[:] = self.filled[:] = self.seen_done[:] = False
@@ -906,11 +914,11 @@ class Prop:
             picture = picture.resize((LAYER_SIDE, LAYER_SIDE), Image.Resampling.BOX)
         picture.save(path, "WEBP", quality=LAYER_QUALITY, method=2)
 
-    def write_model(self, out: Path, pixels: np.ndarray, quick: bool = False) -> None:
-        """The 3D model with `pixels` (res x res x 3, bytes) as its base colour, its other maps and the geometry as
-        they were. quick: as model_with's."""
+    def write_model(self, out: Path, pixels: np.ndarray, maps: bytes, quick: bool = False) -> None:
+        """The model `maps` (a GLB of this surface) with `pixels` (res x res x 3, bytes) as its base colour, its
+        other maps as they are. quick: as model_with's."""
         out.parent.mkdir(parents=True, exist_ok=True)
-        replace_files({out: model_with(self.data, self.kind, self.texture, pixels, quick)})
+        replace_files({out: model_with(maps, self.kind, self.texture, pixels, quick)})
 
     def hand_paint(self, layer: Path) -> tuple[np.ndarray, np.ndarray]:
         """What a step's paint layer holds (painted_texels), read again only when its file changed. Kept as the
@@ -937,10 +945,11 @@ class Prop:
             models.append((Path(out), self.pixels().copy()))
         return models
 
-    def finish(self, out: Path, debug: bool = False, tone: bool = True, hand_paint: Path | None = None,
+    def finish(self, out: Path, maps: Path, debug: bool = False, tone: bool = True, hand_paint: Path | None = None,
                unpainted: Path | None = None) -> dict[str, Any]:
         """The module doc's "finish"."""
         res = self.res
+        held = maps.read_bytes()
         own = self._retint() if tone else float("nan")
         if debug:                                    # white: painted; grey: the model's own; black: no island
             done = np.where(self.seen_done, 255, np.where(self.inside, 90, 0)).astype(np.uint8)
@@ -948,9 +957,9 @@ class Prop:
         pixels = self.pixels() if self.settled else self._with_gutter()
         if hand_paint is not None:
             if unpainted is not None:
-                self.write_model(unpainted, pixels)
+                self.write_model(unpainted, pixels, held)
             pixels = lay_painted(pixels.copy(), self.hand_paint(hand_paint))
-        self.write_model(out, pixels)
+        self.write_model(out, pixels, held)
         for written in self._layers:                 # (a layer that could not be written fails the prop; the last
             written.result()                         # picture's were written beside the retint and the model)
         self._layers.clear()
@@ -992,9 +1001,9 @@ def _pictured(gains: np.ndarray, place: np.ndarray, side: int, scale: int) -> np
 
 
 def model_with(data: bytes, kind: str, texture: np.ndarray, pixels: np.ndarray, quick: bool = False) -> bytes:
-    """The 3D model (`data`, a GLB whose base colour is `texture` as stored, in the format `kind`) with `pixels`
-    (h x w x 3, bytes) as its base colour, in that format (WebP at WEBP_QUALITY, PNG) and with that texture's
-    alpha; its other maps and the geometry as they were.
+    """The model `data` (a GLB) with `pixels` (h x w x 3, bytes) as its base colour, in the format `kind` (WebP at
+    WEBP_QUALITY, PNG) with the alpha of `texture` (the base colour as stored of a model of the same surface); its
+    other maps and the geometry as they were.
     quick: the artist waits for this model (a repaint put on again) - WebP without loss at its least effort, PNG
     at QUICK_PNG: a quarter of the time to write, every pixel as given, the texture some four times the size."""
     if texture.shape[2] == 4:
@@ -1081,6 +1090,17 @@ def painted_by_hand(model: Path, layer: Path, out: Path) -> dict[str, Any]:
     painted = lay_hand_paint(np.array(texture[..., :3]), read_layer(layer, *picture.size))
     replace_files({out: model_with(data, kind, texture, painted, quick=True)})
     return {"texture": list(picture.size)}
+
+
+def with_maps(model: Path, maps: Path, out: Path) -> dict[str, Any]:
+    """The module doc's "with_maps": `out` is the model `maps` with the base colour of `model` (the same surface)
+    as stored, not encoded again."""
+    image = glb.texture_image(model.read_bytes(), "baseColorTexture")
+    if image is None:
+        raise BakeError("That model's colour texture is not stored in its file. Make the 3D model again in the 3D "
+                        "stage.")
+    replace_files({out: glb.set_base_color_image(maps.read_bytes(), image)})
+    return {}
 
 
 def blur(pictures: list[Path], side: int, out: Path, size: int = 1024, first: int = 3) -> list[str]:
@@ -1206,6 +1226,8 @@ def _hand_paint(request: dict[str, Any]) -> dict[str, Any]:
 
 # What is asked without a loaded prop: command -> its answer.
 WITHOUT_LOAD = {"blur": _blur, "hand_paint": _hand_paint,
+                "with_maps": lambda request: with_maps(Path(request["model"]), Path(request["maps"]),
+                                                       Path(request["out"])),
                 "together": lambda request: {"picture": together([Path(p) for p in request["pictures"]],
                                                                  Path(request["out"]))},
                 "mirror": lambda request: {"picture": mirror(Path(request["picture"]), Path(request["out"]))},
@@ -1229,11 +1251,11 @@ COMMANDS: dict[str, Callable[[Prop, dict[str, Any]], dict[str, Any]]] = {
     "left": lambda prop, r: prop.left(Path(r["picture"])),
     "repaint": lambda prop, r: prop.repaint(Path(r["picture"]), _path(r, "keep"), _path(r, "layer"),
                                             float(r.get("fade") or 1.0)),
-    "fades": lambda prop, r: prop.fades(list(r["repaints"]), r.get("outs"), r.get("ahead"), r.get("earlier"),
-                                        r.get("gently") is True),
+    "fades": lambda prop, r: prop.fades(list(r["repaints"]), r.get("outs"), _path(r, "maps"), r.get("ahead"),
+                                        r.get("earlier"), r.get("gently") is True),
     "texture": lambda prop, r: prop.retexture(Path(r["glb"])),
-    "finish": lambda prop, r: prop.finish(Path(r["out"]), bool(r.get("debug")), r.get("tone") is not False,
-                                          _path(r, "hand_paint"), _path(r, "unpainted")),
+    "finish": lambda prop, r: prop.finish(Path(r["out"]), Path(r["maps"]), bool(r.get("debug")),
+                                          r.get("tone") is not False, _path(r, "hand_paint"), _path(r, "unpainted")),
 }
 
 

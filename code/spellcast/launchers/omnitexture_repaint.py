@@ -314,10 +314,11 @@ class Repaints:
 
     # ---- the repaints put on again, each with its fade -------------------------------------------------------------
     def fades(self, repaints: list[dict[str, Any]], lenses: list[PageLens], outs: list[str] | None,
-              ahead: int | None = None, earlier: list[tuple[dict[str, Any], PageLens]] | tuple = (),
-              gently: bool = False) -> dict[str, Any]:
+              maps: bytes | None, ahead: int | None = None,
+              earlier: list[tuple[dict[str, Any], PageLens]] | tuple = (), gently: bool = False) -> dict[str, Any]:
         """The worker's "fades": the repaints (each through its lens) onto the model as loaded, one after the
-        other, each with what was painted by hand on its step over it (Prop.step_models). A "hidden" one puts
+        other, each with what was painted by hand on its step over it (Prop.step_models), the models written with
+        the other maps of `maps` (Prop.write_model; None when none is written). A "hidden" one puts
         nothing on: its step is the model before it with that step's hand paint. Kept from call to call: the
         model as loaded and, per repaint and fade, what it lays (Kept) - so a change of one repaint costs laying
         the pictures on and writing the models asked for.
@@ -368,7 +369,7 @@ class Repaints:
                     writes.append(self.encoders.submit(prop.write_layer, Path(asked["layer"]), laid[0],
                                                        on_clay(*laid[1:])))
                 for path, model in prop.step_models(out, asked.get("hand_paint"), asked.get("unpainted")):
-                    writes.append(self.encoders.submit(prop.write_model, path, model, True))
+                    writes.append(self.encoders.submit(prop.write_model, path, model, maps, True))
         finally:
             wait(writes)                             # (nothing is still being written when the answer goes out)
             for one in reversed(before):

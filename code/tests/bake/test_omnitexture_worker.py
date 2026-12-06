@@ -8,6 +8,7 @@ in 3D), and the GLB.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -52,13 +53,31 @@ SPIN = np.array([[np.cos(TURN), 0.0, np.sin(TURN)], [0.0, 1.0, 0.0], [-np.sin(TU
 TURNED_TO_FRONT_RIGHT = 20.0    # degrees about the upright axis that turn a +z face towards the front right camera
 
 
+OTHER_MAPS = ("metallicRoughnessTexture", "occlusionTexture", "normalTexture", "emissiveTexture")
+
+
+def plain(colour: tuple[int, int, int]) -> bytes:
+    """A PNG of the box's texture size, `colour` all over."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (RES, RES), colour).save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def other_maps(path: Path) -> dict[str, bytes | None]:
+    """The images of a model's maps other than the base colour, as stored."""
+    data = path.read_bytes()
+    return {key: glb.texture_image(data, key) for key in OTHER_MAPS}
+
+
 def island(i: int) -> tuple[float, float, float, float]:
     col, row = i % 3, i // 3
     return col / 3 + PAD, row / 2 + PAD, (col + 1) / 3 - PAD, (row + 1) / 2 - PAD
 
 
-def box(path: Path, size: tuple[float, float, float] = (1.0, 1.0, 1.0)) -> Path:
-    """The box (half sides `size` along x, y, z before its turn), written as a GLB."""
+def box(path: Path, size: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        maps: tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]] | None = None) -> Path:
+    """The box (half sides `size` along x, y, z before its turn), written as a GLB; `maps`: the colours of its
+    packed occlusion-roughness-metallic, normal and emissive maps, one image each (the ORM one shown twice)."""
     positions, normals, uvs, faces = [], [], [], []
     for i, (n, a, b) in enumerate(FACES.values()):
         n, a, b = (np.array(v, float) for v in (n, a, b))
@@ -74,6 +93,11 @@ def box(path: Path, size: tuple[float, float, float] = (1.0, 1.0, 1.0)) -> Path:
     image.save(buffer, "PNG")
     material = glb.Material(name="box", base_color=glb.Texture(buffer.getvalue(), "basecolor"),
                             metallic_factor=0.0)
+    if maps is not None:
+        orm, normal, emissive = (glb.Texture(plain(colour), name)
+                                 for colour, name in zip(maps, ("orm", "normal", "emissive")))
+        material = dataclasses.replace(material, metallic_factor=1.0, metallic_roughness=orm, occlusion=orm,
+                                       normal=normal, emissive=emissive, emissive_factor=(1.0, 1.0, 1.0))
     primitive = glb.Primitive(positions=np.array(positions), normals=np.array(normals), faces=np.array(faces),
                               uv=np.array(uvs))
     glb.write_glb(path, [primitive], [material])
@@ -332,7 +356,7 @@ def test_a_views_layer_holds_its_share_of_the_texture_alone(prop: w.Prop) -> Non
     prop.view(0)
     layer = prop.work / "front.webp"
     prop.project(0, solid(prop.work / "red.png", (255, 0, 0)), layer=layer)
-    prop.finish(prop.work / "out.glb", tone=False)                      # waits for the layers
+    prop.finish(prop.work / "out.glb", prop.work.parent / "box.glb", tone=False)    # waits for the layers
     with Image.open(layer) as opened:
         assert opened.size == (RES, RES)
         pixels = np.asarray(opened.convert("RGB")).astype(int).reshape(-1, 3)
@@ -363,7 +387,7 @@ def test_a_layer_is_no_larger_than_its_side_at_most_whatever_the_textures_size(p
     prop.view(0)
     layer = prop.work / "front.webp"
     prop.project(0, solid(prop.work / "red.png", (255, 0, 0)), layer=layer)
-    prop.finish(prop.work / "out.glb", tone=False)
+    prop.finish(prop.work / "out.glb", prop.work.parent / "box.glb", tone=False)
     with Image.open(layer) as opened:
         assert opened.size == (RES // 2, RES // 2)
         pixels = np.asarray(opened.convert("RGB")).astype(int)
@@ -401,7 +425,7 @@ def test_a_load_may_ask_for_the_first_views_only(tmp_path: Path) -> None:
             two.view(k)
             two.project(k, solid(work / f"{k}.png", (10 + k, 200, 30)))
         assert two._sights == {}, "no camera past the last one is looked through"
-        result = two.finish(tmp_path / "out" / "omnitexture.glb", tone=False)
+        result = two.finish(tmp_path / "out" / "omnitexture.glb", tmp_path / "box.glb", tone=False)
         assert [view["name"] for view in result["stats"]["views"]] == ["front", "back"]
         assert (centre(two.paint, "+Z") == (10, 200, 30)).all() and (centre(two.paint, "-Z") == (11, 200, 30)).all()
         assert (centre(two.paint, "+X") == GREY).all()
@@ -424,7 +448,7 @@ def test_a_view_skipped_paints_nothing_and_leaves_its_surfaces_to_the_next_best_
             assert sorted(three._sights) == [k for k in range(3) if k not in skip]
             for k in range(3):
                 three.project(k, solid(work / f"{k}.png", colours[k]))
-            result = three.finish(tmp_path / "out" / "omnitexture.glb", tone=False)
+            result = three.finish(tmp_path / "out" / "omnitexture.glb", model, tone=False)
             assert [view["name"] for view in result["stats"]["views"]] == ["front", "back", "front_right"][len(skip):]
             # the front faces the box's front best; without it the front right camera (60 degrees off) paints it
             assert agree(centre(three.paint, "+Z"), np.array(colours[2 if skip else 0], np.uint8)) > 0.99
@@ -651,7 +675,7 @@ def test_the_eight_views_paint_every_face_and_the_glb_carries_it(prop: w.Prop, t
     right = (centre(prop.paint, "+X") == colours["back_right"]).all(axis=1).mean()
     assert right > 0.9, right
     expected = {"+Y": "top", "-Y": "bottom"}
-    result = prop.finish(tmp_path / "out" / "omnitexture.glb")
+    result = prop.finish(tmp_path / "out" / "omnitexture.glb", tmp_path / "box.glb")
     assert result["stats"]["painted"] > 0.97
     texture, kind = ot_model.base_colour((tmp_path / "out" / "omnitexture.glb").read_bytes())
     assert kind == "png" and texture.shape == (RES, RES, 3)
@@ -695,7 +719,7 @@ def test_the_work_done_ahead_while_qwen_paints_changes_no_byte(tmp_path: Path) -
                 keep = out / f"{name}_kept.png"
                 prop.project(k, colour, colour=solid(out / f"{name}_c.png", (200, 120, 40)), keep=keep)
                 kept += [keep.read_bytes(), prop.paint.tobytes()]
-            prop.finish(out / "omnitexture.glb")
+            prop.finish(out / "omnitexture.glb", out / "box.glb")
             kept.append((out / "omnitexture.glb").read_bytes())
         finally:
             prop.close()
@@ -752,7 +776,7 @@ def test_what_qwen_is_given_does_not_wait_for_the_plan_and_the_mask_follows_with
                     Image.new("RGB", (sheet.side, sheet.side), colour).save(out / f"{j}.png")
                     prop.paint_sheet(j, out / f"{j}.png")
                 kept.append(prop.paint.tobytes())
-            prop.finish(out / "omnitexture.glb")
+            prop.finish(out / "omnitexture.glb", out / "box.glb")
             kept.append((out / "omnitexture.glb").read_bytes())
         finally:
             may_plan.set()
@@ -1014,7 +1038,7 @@ def test_a_picture_fades_in_inside_the_edge_of_what_its_camera_sees_and_stays_sh
         share = (fade[mixed, 0] - GREY[0]) / (255.0 - GREY[0])
         assert np.allclose(share, 1.0 - fade[mixed, 1] / GREY[1], atol=0.02)
         before = prop.paint[prop.texel].copy()
-        prop.finish(tmp_path / "out.glb", tone=False)
+        prop.finish(tmp_path / "out.glb", tmp_path / "arc.glb", tone=False)
         assert np.array_equal(prop.paint[prop.texel], before), "finish blurs no colour"
     finally:
         prop.close()
@@ -1069,7 +1093,7 @@ def test_two_views_painted_together_lie_in_one_sheet_and_each_takes_its_own_part
         assert [view["name"] for view in done["views"]] == ["front", "back"] and done["painted"] > 0
         assert (centre(prop.paint, "+Z") == (255, 0, 0)).all() and (centre(prop.paint, "-Z") == (0, 0, 255)).all()
         assert (centre(prop.paint, "+Y") == GREY).all() and (centre(prop.paint, "+X") == GREY).all()
-        result = prop.finish(tmp_path / "out.glb")
+        result = prop.finish(tmp_path / "out.glb", tmp_path / "box.glb")
         assert result["stats"]["sheets"] == [{"side": side, "views": ["front", "back"],
                                               "scale": round(prop.sheets[0].scale, 3), "matched": 0}]
         assert result["stats"]["layout"] == prop.loaded()["layout"] == ot_sheets.IN_ROWS, "what composes it again asks for"
@@ -1150,7 +1174,7 @@ def test_a_worker_takes_the_plan_another_kept_and_paints_the_same_without_lookin
                                                                             prop.cameras[k].height]}
                                       for k in prop.sheets[0].views]}, colours, prop.work / "both.png")
         prop.paint_sheet(0, picture, agree=False, parts=[{"index": 0, "layer": str(prop.work / "front.webp")}])
-        prop.finish(prop.work / "out.glb")
+        prop.finish(prop.work / "out.glb", model)
         return prop.paint.astype(int)
 
     first, late = worker("first"), worker("late")
@@ -1606,7 +1630,7 @@ def test_what_no_camera_painted_takes_the_paintings_tone_in_the_finished_model(t
             for k in (0, 1):
                 two.view(k)
                 two.project(k, solid(work / f"{k}.png", painted))
-            result = two.finish(tmp_path / f"out{tone}.glb", tone=tone)
+            result = two.finish(tmp_path / f"out{tone}.glb", tmp_path / f"box{tone}.glb", tone=tone)
             textures[tone], _ = ot_model.base_colour((tmp_path / f"out{tone}.glb").read_bytes())
             assert (result["stats"]["own"] is not None) == tone
             if tone:
@@ -1885,7 +1909,7 @@ def test_what_is_masked_is_painted_again_through_the_pages_camera_and_nothing_el
         u0, _v0, _u1, v1 = island(list(FACES).index("+Z"))
         corner = int((1 - v1 + 0.02) * RES) * RES + int((u0 + 0.02) * RES)       # the front face's corner: far from the mask
         assert tuple(prop.paint[corner]) == GREY
-        result = prop.finish(tmp_path / "out.glb", tone=False)
+        result = prop.finish(tmp_path / "out.glb", tmp_path / "box.glb", tone=False)
         texture, _ = ot_model.base_colour((tmp_path / "out.glb").read_bytes())
         assert (centre(texture, "+Z") == colour).all(axis=1).mean() > 0.3 and (centre(texture, "+X") == GREY).all()
         assert result["stats"]["texture"] == RES
@@ -2051,7 +2075,7 @@ def test_fades_lay_kept_repaints_on_again_as_a_repaint_would_and_work_the_other_
               "picture": str(picture), "fade": 2.0}]
     prop = w.Prop(glb_path, work, SIZE, 6, ahead=False)
     try:
-        made = prop.fades(asked, [str(tmp_path / "two.glb")], ahead=0)
+        made = prop.fades(asked, [str(tmp_path / "two.glb")], glb_path, ahead=0)
         assert made["painted"][0] > 0 and (prop.paint == expected).all(), "as look + repaint put it"
         texture, _ = ot_model.base_colour((tmp_path / "two.glb").read_bytes())
         assert (texture.reshape(-1, 3)[prop.inside] == prop.paint[prop.inside]).all(), "the model written"
@@ -2138,7 +2162,7 @@ def test_a_steps_hand_paint_goes_on_again_after_its_repaint_and_stays_under_the_
         layer = paint_layer(tmp_path / "hand-paint.png", side, (250, 5, 5))
         asked[0] = {**asked[0], "hand_paint": str(layer), "unpainted": str(tmp_path / "one-made.glb")}
         outs = [str(tmp_path / "one.glb"), str(tmp_path / "two.glb")]
-        prop.fades(asked, outs)
+        prop.fades(asked, outs, tmp_path / "box.glb")
 
         def at(path: str, texels: np.ndarray) -> np.ndarray:
             return ot_model.base_colour(Path(path).read_bytes())[0].reshape(-1, 3)[texels]
@@ -2149,18 +2173,61 @@ def test_a_steps_hand_paint_goes_on_again_after_its_repaint_and_stays_under_the_
         assert (at(outs[1], front[[len(front) // 2]]) == (40, 160, 90)).all(), "the next repaint on top"
         time.sleep(0.02)
         paint_layer(layer, side, (9, 9, 250))
-        prop.fades(asked, [None, outs[1]])
+        prop.fades(asked, [None, outs[1]], tmp_path / "box.glb")
         assert (at(outs[1], side) == (9, 9, 250)).all(), "a layer changed since is read again"
     finally:
         prop.close()
     one = w.Prop(box(tmp_path / "plain.glb"), tmp_path / "work", SIZE, 1)
     try:
         one.project(0, solid(tmp_path / "front.png", (40, 160, 90)))
-        one.finish(tmp_path / "result.glb", tone=False, hand_paint=layer, unpainted=tmp_path / "result-made.glb")
+        one.finish(tmp_path / "result.glb", tmp_path / "plain.glb", tone=False, hand_paint=layer,
+                   unpainted=tmp_path / "result-made.glb")
     finally:
         one.close()
     assert (ot_model.base_colour((tmp_path / "result.glb").read_bytes())[0].reshape(-1, 3)[side] == (9, 9, 250)).all()
     assert (ot_model.base_colour((tmp_path / "result-made.glb").read_bytes())[0].reshape(-1, 3)[side] == GREY).all()
+
+
+def test_every_model_written_holds_the_other_maps_of_the_model_named_as_they_are(tmp_path: Path) -> None:
+    """Omni-Texture paints the base colour alone. A job's result and its model as made ("finish"), the steps put on
+    again ("fades") and a model laid under another's maps ("with_maps") hold every other map - roughness, metallic,
+    occlusion, normal, emissive - of the model named "maps" (the prop's step, those maps painted by hand) byte for
+    byte, not the ones of the 3D model the worker loaded; the base colour is the one painted, whichever is named."""
+    mesh = box(tmp_path / "mesh.glb", maps=((255, 200, 0), (128, 128, 255), (0, 0, 0)))
+    step = box(tmp_path / "step.glb", maps=((90, 30, 250), (200, 60, 255), (120, 10, 10)))
+    assert other_maps(step) != other_maps(mesh) and None not in other_maps(step).values()
+
+    def base_colour(name: str) -> bytes | None:
+        return glb.texture_image((tmp_path / name).read_bytes(), "baseColorTexture")
+
+    one = w.Prop(mesh, tmp_path / "work", SIZE, 1)
+    try:
+        one.project(0, solid(tmp_path / "front.png", (40, 160, 90)))
+        layer = paint_layer(tmp_path / "hand-paint.png", centre_texels(one, "+X"), (250, 5, 5))
+        one.finish(tmp_path / "result.glb", step, tone=False, hand_paint=layer, unpainted=tmp_path / "made.glb")
+        one.finish(tmp_path / "own.glb", mesh, tone=False, hand_paint=layer, unpainted=tmp_path / "own-made.glb")
+    finally:
+        one.close()
+    for written, own in (("result.glb", "own.glb"), ("made.glb", "own-made.glb")):
+        assert other_maps(tmp_path / written) == other_maps(step), written
+        assert base_colour(written) == base_colour(own) != base_colour("step.glb"), written
+    w.with_maps(tmp_path / "own.glb", step, tmp_path / "under-step.glb")
+    assert other_maps(tmp_path / "under-step.glb") == other_maps(step)
+    assert base_colour("under-step.glb") == base_colour("own.glb"), "the base colour as stored: not encoded again"
+
+    (tmp_path / "fades").mkdir()
+    prop, asked = two_repaints(tmp_path / "fades")
+    try:
+        outs = [str(tmp_path / "one.glb"), str(tmp_path / "two.glb")]
+        asked[0] = {**asked[0], "hand_paint": str(layer), "unpainted": str(tmp_path / "one-made.glb")}
+        prop.fades(asked, outs, step)
+        with pytest.raises(w.RequestError, match="maps"):
+            prop.fades(asked, outs)
+        assert prop.fades(asked, [None, None])["painted"], "a model only laid needs none"
+    finally:
+        prop.close()
+    for written in ("one.glb", "one-made.glb", "two.glb"):
+        assert other_maps(tmp_path / written) == other_maps(step), written
 
 
 def looks_of(prop: w.Prop) -> list[Path]:
@@ -2212,16 +2279,16 @@ def test_a_hidden_repaint_puts_nothing_on_and_keeps_its_place_and_its_steps_hand
         def at(path: str, texels: np.ndarray) -> np.ndarray:
             return ot_model.base_colour(Path(path).read_bytes())[0].reshape(-1, 3)[texels]
 
-        made = prop.fades([hidden, asked[1]], outs)
+        made = prop.fades([hidden, asked[1]], outs, tmp_path / "box.glb")
         assert made["painted"][0] == 0 and made["painted"][1] > 0
         assert (at(outs[0], middle) == GREY).all(), "nothing of it on its own step"
         assert (at(outs[0], side) == (250, 5, 5)).all() and (at(str(tmp_path / "one-made.glb"), side) == GREY).all()
         assert (at(outs[1], middle) == (40, 160, 90)).all() and (at(outs[1], side) == (250, 5, 5)).all()
         assert (tmp_path / "one.webp").is_file(), "where it would lie"
         # The last one hidden: its step is the one before it.
-        prop.fades([asked[0], {**asked[1], "hidden": True}], outs)
+        prop.fades([asked[0], {**asked[1], "hidden": True}], outs, tmp_path / "box.glb")
         assert (at(outs[1], front) == at(outs[0], front)).all()
-        prop.fades([{**hidden, "hidden": False}, asked[1]], outs)
+        prop.fades([{**hidden, "hidden": False}, asked[1]], outs, tmp_path / "box.glb")
         assert (at(outs[0], middle) == (40, 160, 90)).all(), "shown again"
         # Hidden and only made ready (the page picked it): nothing is worked out for it.
         prop.repaints.kept.clear()
@@ -2279,13 +2346,13 @@ def test_another_model_of_the_prop_takes_the_loaded_ones_place_and_the_repaints_
     looks = looks_of(prop)
     try:
         front, side = centre_texels(prop, "+Z"), centre_texels(prop, "+X")
-        prop.fades(asked[:1], [str(tmp_path / "grey.glb")])
+        prop.fades(asked[:1], [str(tmp_path / "grey.glb")], tmp_path / "box.glb")
         blue = io.BytesIO()
         Image.new("RGB", (RES, RES), (10, 20, 200)).save(blue, "PNG")
         other = tmp_path / "blue.glb"
         other.write_bytes(glb.set_base_color_image((tmp_path / "box.glb").read_bytes(), blue.getvalue()))
         assert w.COMMANDS["texture"](prop, {"glb": str(other)}) == {"texture": [RES, RES]}
-        prop.fades(asked[:1], [str(tmp_path / "on-blue.glb")])
+        prop.fades(asked[:1], [str(tmp_path / "on-blue.glb")], tmp_path / "box.glb")
         painted = ot_model.base_colour((tmp_path / "on-blue.glb").read_bytes())[0].reshape(-1, 3)
         assert (painted[side] == (10, 20, 200)).all() and (painted[front[[len(front) // 2]]] == (40, 160, 90)).all()
         assert len(looks) == 1, "the repaint's look is the surface's: kept"
@@ -2375,11 +2442,11 @@ def test_only_the_model_asked_for_is_written_and_it_is_the_same_as_with_every_st
         layer = paint_layer(tmp_path / "hand-paint.png", centre_texels(prop, "+X"), (250, 5, 5))
         first = {**asked[0], "hand_paint": str(layer)}
         prop.fades([{**first, "unpainted": str(tmp_path / "one-made.glb")}, asked[1]],
-                   [str(tmp_path / "one.glb"), str(tmp_path / "two.glb")])
+                   [str(tmp_path / "one.glb"), str(tmp_path / "two.glb")], tmp_path / "box.glb")
         settled: list[int] = []
         resettle = prop.resettle
         prop.resettle = lambda: settled.append(1) or resettle()
-        prop.fades([first, asked[1]], [None, str(tmp_path / "last.glb")])
+        prop.fades([first, asked[1]], [None, str(tmp_path / "last.glb")], tmp_path / "box.glb")
         assert (tmp_path / "last.glb").read_bytes() == (tmp_path / "two.glb").read_bytes() and len(settled) == 1
     finally:
         prop.close()
@@ -2496,7 +2563,7 @@ def test_no_model_is_still_being_written_when_a_fade_fails(tmp_path: Path) -> No
     prop, asked = two_repaints(tmp_path)
     written: list[str] = []
 
-    def write(out: Path, pixels: np.ndarray, quick: bool = False) -> None:
+    def write(out: Path, pixels: np.ndarray, maps: bytes, quick: bool = False) -> None:
         if out.name == "one.glb":
             raise OSError("the drive is full")
         time.sleep(0.4)
@@ -2505,7 +2572,7 @@ def test_no_model_is_still_being_written_when_a_fade_fails(tmp_path: Path) -> No
     prop.write_model = write
     try:
         with pytest.raises(OSError):
-            prop.fades(asked, [str(tmp_path / "one.glb"), str(tmp_path / "two.glb")])
+            prop.fades(asked, [str(tmp_path / "one.glb"), str(tmp_path / "two.glb")], tmp_path / "box.glb")
         assert written == ["two.glb"]
     finally:
         prop.close()
@@ -2592,7 +2659,7 @@ def test_the_repaint_commands_answer_as_json_lines(tmp_path: Path) -> None:
     lines = [{"cmd": "load", "glb": str(glb_path), "work": str(work), "size": SIZE, "views": 6, "plan": False}, look,
              {"cmd": "left", "picture": answer},
              {"cmd": "repaint", "picture": answer, "keep": str(work / "kept.png")},
-             {"cmd": "finish", "out": str(tmp_path / "out.glb"), "tone": False}, {"cmd": "quit"}]
+             {"cmd": "finish", "out": str(tmp_path / "out.glb"), "maps": str(glb_path), "tone": False}, {"cmd": "quit"}]
     out = io.StringIO()
     assert w.main(io.StringIO("\n".join(json.dumps(line) for line in lines) + "\n"), out) == 0
     answers = [json.loads(line) for line in out.getvalue().splitlines()]
