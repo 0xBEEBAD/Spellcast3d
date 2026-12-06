@@ -499,7 +499,8 @@ def test_a_release_folder_shows_its_own_systems_scripts_alone() -> None:
     assert layout.LEAVES_OUT == layout.leaves_out(layout.HERE) and layout.HERE == ("windows" if os.name == "nt" else "linux")
     # Windows' patterns exactly as every installed copy has them: a change would re-set each copy's sparse checkout
     assert layout.sparse_patterns_for("windows") == (
-        "/*", "!/code/tests/", "!/.gitattributes", "!/.gitignore", "!/.gitmodules", "!/DEVELOPERS.md", "!/LICENSE",
+        "/*", "!/code/tests/", "!/.github/", "!/.gitattributes", "!/.gitignore", "!/.gitmodules", "!/DEVELOPERS.md",
+        "!/LICENSE",
         "!/README.md", "!/prepare_release.py", "!/spellcast_yt_video_demo_banner.jpg",
         "!/spellcast3d-stage-by-stage.gif", "!/run-browser/run-spellcast3d.sh", "!/tools/environment.sh",
         "!/tools/spellcast-internal.sh", "!/tools/update.sh")

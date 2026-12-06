@@ -97,9 +97,9 @@ test('hand paint is saved as its patch into the step painted, and nothing is sen
     return { status: 200, text: async () => '{"id": "p_1"}' };
   };
   const step = { project: 'Demo', propId: 'p_1', glb: 'omnitexture/ot_001/retouch_002/omnitexture.glb' };
-  assert.equal(await saveHandPaint(step, { width: 2, height: 2, data: new Uint8Array(16), patch: null }), null);
+  assert.equal(await saveHandPaint(step, { width: 2, height: 2, data: new Uint8Array(16), patch: null, map: 'basecolor' }), null);
   assert.equal(sent.length, 0);
   const patch = new Uint8Array(16).fill(255, 0, 4);
-  assert.deepEqual(await saveHandPaint(step, { width: 2, height: 2, data: new Uint8Array(16), patch }), { id: 'p_1' });
+  assert.deepEqual(await saveHandPaint(step, { width: 2, height: 2, data: new Uint8Array(16), patch, map: 'basecolor' }), { id: 'p_1' });
   assert.deepEqual(sent, [['/api/projects/Demo/props/p_1/omnitexture/paint?glb=omnitexture%2Fot_001%2Fretouch_002%2Fomnitexture.glb&width=2&height=2', 'PUT', patch]]);
 });

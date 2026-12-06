@@ -140,7 +140,7 @@ test('a 3D snapshot waits while a model is painted by hand: loading a whole mode
   const model = { ...prop({ chosen: SHEET }), mesh: { glb: 'mesh/mesh.glb' } };
   assert.ok(thumbTask('Props', model, 'mesh'), 'drawn while nothing is painted');
   // A painting that waits to be saved (nothing left to save once it is flushed).
-  const session = { version: 1, saved: 1, hold: () => () => {} };
+  const session = { unsaved: () => [], hold: () => () => {} };
   const saver = createSaver({ project: 'Props', propId: 'p_1', glb: 'x.glb', session, save: async () => null });
   saver.schedule();
   assert.ok(paintingNow());

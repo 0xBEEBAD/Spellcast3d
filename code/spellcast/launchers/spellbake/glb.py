@@ -12,9 +12,9 @@ the Khronos glTF-Validator passes with no errors and no warnings (tests/bake/tes
   LINEAR / LINEAR_MIPMAP_LINEAR and wrap as each texture says (a baked atlas clamps; an
   imported map may tile). Emissive factors above 1 go through KHR_materials_emissive_strength.
 
-set_base_color_image swaps the base colour image of a written GLB for another (the artist's painting
-on a bake) and leaves every other byte of meaning as it was. placed moves and turns a GLB's model (the
-prop's placement, for the export folder).
+set_texture_image swaps the image a material's texture slot shows in a written GLB for another (the
+artist's painting on a bake) and leaves every other byte of meaning as it was. placed moves and turns
+a GLB's model (the prop's placement, for the export folder).
 """
 
 from __future__ import annotations
@@ -290,7 +290,7 @@ def _material(material: Material, texture: Callable[[Texture], int], extensions_
     return out
 
 
-# ---------------------------------------------------------------------- the base colour image of a GLB
+# ---------------------------------------------------------------------- a painted image of a GLB
 
 
 def replace_base_color_image(path: str | os.PathLike[str], image: bytes, material: int = 0) -> int:
@@ -301,36 +301,68 @@ def replace_base_color_image(path: str | os.PathLike[str], image: bytes, materia
     return len(data)
 
 
+_SLOT_WORDS = {"baseColorTexture": "base colour", "metallicRoughnessTexture": "metallic-roughness",
+               "occlusionTexture": "occlusion", "normalTexture": "normal", "emissiveTexture": "emissive"}
+
+
+def _slot_image(gltf: dict[str, Any], key: str, material: int) -> tuple[int, int]:
+    """(the image, its bufferView) that ``material``'s texture ``key`` (_SLOT_WORDS: of the material or of its
+    pbrMetallicRoughness) shows. Raises KeyError, TypeError or IndexError when it has none."""
+    textures, images, views = gltf.get("textures") or [], gltf.get("images") or [], gltf.get("bufferViews") or []
+    material_def = gltf["materials"][_index(material, gltf["materials"])]
+    slot = material_def[key] if key in material_def else material_def["pbrMetallicRoughness"][key]
+    source = _index(texture_source(textures[_index(slot["index"], textures)]), images)
+    return source, _index(images[source]["bufferView"], views)
+
+
+def texture_image(data: bytes, key: str, material: int = 0) -> bytes | None:
+    """The bytes of the image ``material``'s texture ``key`` (_SLOT_WORDS) shows, stored in the GLB's binary chunk, or
+    None when it has none there."""
+    gltf, binary, _rest = _read_glb(data)
+    try:
+        view = gltf["bufferViews"][_slot_image(gltf, key, material)[1]]
+    except (KeyError, TypeError, IndexError):
+        return None
+    if view.get("buffer") != 0:
+        return None
+    start = view.get("byteOffset", 0)
+    return binary[start:start + view["byteLength"]]
+
+
 def set_base_color_image(data: bytes, image: bytes, material: int = 0) -> bytes:
-    """The GLB ``data`` with the image that ``material``'s baseColorTexture shows replaced by ``image``
+    """set_texture_image of ``material``'s baseColorTexture."""
+    return set_texture_image(data, image, "baseColorTexture", material)
+
+
+def set_texture_image(data: bytes, image: bytes, key: str, material: int = 0, also: tuple[str, ...] = ()) -> bytes:
+    """The GLB ``data`` with the image that ``material``'s texture ``key`` (_slot_image) shows replaced by ``image``
     (PNG or JPEG bytes).
 
-    Every base colour slot that shows that image gets the new one. When a slot of another kind shows it
-    too (write_glb stores identical images once), that slot keeps it and the base colour gets an image,
-    bufferView and texture of its own. The image's bytes are swapped in place when nothing else uses
-    them (the bufferViews after it move by a multiple of 4), else the new image goes at the end of the
-    binary chunk. Accessors, other images, extras and the JSON's order stay as they were.
+    Every slot of that kind, or of a kind in ``also``, that shows that image gets the new one. When a slot
+    of another kind shows it too (write_glb stores identical images once: an ORM map is also the occlusion
+    texture), that slot keeps it and ``key`` gets an image, bufferView and texture of its own. The image's bytes are swapped
+    in place when nothing else uses them (the bufferViews after it move by a multiple of 4), else the new
+    image goes at the end of the binary chunk. Accessors, other images, extras and the JSON's order stay
+    as they were.
     """
     gltf, binary, rest = _read_glb(data)
     mime = image_mime(image, webp=_WEBP in (gltf.get("extensionsUsed") or []))
     textures, images, views = gltf.get("textures") or [], gltf.get("images") or [], gltf.get("bufferViews") or []
     try:
-        slot = gltf["materials"][_index(material, gltf["materials"])]["pbrMetallicRoughness"]["baseColorTexture"]
-        source = _index(texture_source(textures[_index(slot["index"], textures)]), images)
-        view_index = _index(images[source]["bufferView"], views)
+        source, view_index = _slot_image(gltf, key, material)
     except (KeyError, TypeError, IndexError):
-        raise ValueError("the material has no base colour image stored in the GLB") from None
+        raise ValueError(f"the material has no {_SLOT_WORDS[key]} image stored in the GLB") from None
     buffers = gltf.get("buffers") or []
     if views[view_index].get("buffer") != 0 or not buffers or "uri" in buffers[0]:
-        raise ValueError("the base colour image is not stored in the GLB's binary chunk")
+        raise ValueError(f"the {_SLOT_WORDS[key]} image is not stored in the GLB's binary chunk")
 
     def shows(slot: dict[str, Any]) -> bool:
         index = slot["index"]
         return 0 <= index < len(textures) and texture_source(textures[index]) == source
 
-    slots = [(key, slot) for key, slot in _texture_slots(gltf) if shows(slot)]
-    base = [slot for key, slot in slots if key == "baseColorTexture"]
-    others = [slot for key, slot in slots if key != "baseColorTexture"]
+    slots = [(kind, slot) for kind, slot in _texture_slots(gltf) if shows(slot)]
+    mine = [slot for kind, slot in slots if kind in (key, *also)]
+    others = [slot for kind, slot in slots if kind not in (key, *also)]
     if others:
         binary, new_view = _append_view(binary, image, views)
         entry: dict[str, Any] = {"bufferView": new_view, "mimeType": mime}
@@ -339,7 +371,7 @@ def set_base_color_image(data: bytes, image: bytes, material: int = 0) -> bytes:
         images.append(entry)
         shared = {slot["index"] for slot in others}
         copies: dict[int, int] = {}
-        for slot in base:
+        for slot in mine:
             index = slot["index"]
             if index not in shared:
                 _set_source(textures[index], len(images) - 1)

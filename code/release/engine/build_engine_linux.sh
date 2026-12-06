@@ -2,8 +2,8 @@
 # Spellcast3D's image engine for Linux x64: the stable-diffusion.cpp fork, built like the Windows release
 # (CUDA 12.8, one build for GTX 10xx .. RTX 50xx, a CPU backend per instruction set, no WebP / WebM).
 #
-# Source: https://github.com/IgorAherne/stable-diffusion.cpp  tag spellcast-perf-25d4127
-#         commit 25d412700bd616e4a9118abe6c5b42498de038f4
+# Source: https://github.com/IgorAherne/stable-diffusion.cpp  tag spellcast-perf-15c897b
+#         commit 15c897ba35dc4d4076bbd96c9a9678bbfc434608
 #         its ggml submodule (https://github.com/IgorAherne/ggml) at a7c45a7573f85e7032c1cf5da02dcc2ff2b0230b
 #
 #   build_engine_linux.sh <output folder> [work folder, default ./engine-build]
@@ -19,8 +19,8 @@
 # libstdc++ or newer. JOBS sets the parallel compile jobs (default: every core).
 set -euo pipefail
 
-TAG=spellcast-perf-25d4127
-COMMIT=25d412700bd616e4a9118abe6c5b42498de038f4
+TAG=spellcast-perf-15c897b
+COMMIT=15c897ba35dc4d4076bbd96c9a9678bbfc434608
 GGML_COMMIT=a7c45a7573f85e7032c1cf5da02dcc2ff2b0230b
 REPO=https://github.com/IgorAherne/stable-diffusion.cpp.git
 # the Windows release's list; a plain number makes nvcc emit both the machine code (sm_NN) and the PTX

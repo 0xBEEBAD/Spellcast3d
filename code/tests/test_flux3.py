@@ -144,9 +144,9 @@ def test_on_disk_only_with_all_three_whole(tmp_path: Path, monkeypatch: pytest.M
 
 def test_the_one_engine_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     """install/sdcpp.py ENGINE_HAS_FLUX3 is the one switch: the hub's engine_ready and the launcher's auto follow it,
-    and it is on with the pinned engine of today (spellcast-perf-25d4127; 52bc254 was the first built with FLUX.3,
+    and it is on with the pinned engine of today (spellcast-perf-15c897b; 52bc254 was the first built with FLUX.3,
     458dccb had none). The same file's ENGINE_KEEPS_PARAMS is on with it too (the first engine that reads the variable)."""
-    assert REAL_GATE is True and engine_pin.ENGINE.tag == "spellcast-perf-25d4127"      # the file's own value
+    assert REAL_GATE is True and engine_pin.ENGINE.tag == "spellcast-perf-15c897b"      # the file's own value
     assert engine_pin.ENGINE_KEEPS_PARAMS is True
     monkeypatch.setattr(engine_pin, "ENGINE_HAS_FLUX3", False)
     assert not engine_pin.engine_draws("flux3") and engine_pin.engine_draws("full") and engine_pin.engine_draws("turbo")

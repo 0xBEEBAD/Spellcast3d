@@ -47,8 +47,8 @@ painting.
 The worker projects that onto the surfaces each camera sees facing it, unless another of the job's cameras faces
 them better; the seams are blended in 3D on the model's surface. Surfaces no camera saw squarely keep the 3D
 model's own texture, retinted at the end to the paintings' tone. A view a better camera leaves next to nothing of
-reports a "paint" under MIN_PAINT and is skipped. The result is a copy of the 3D model with the new texture,
-omnitexture/ot_NNN/omnitexture.glb, and beside it:
+reports a "paint" under MIN_PAINT and is skipped. The result is the 3D model with the new texture as its base
+colour (its other maps: below), omnitexture/ot_NNN/omnitexture.glb, and beside it:
 
 - sheets/<n>/ for a sheet of several views: 1-render.png (picture 1), model.png (the model with its own texture
   from there: the start of a textured model's sheet, picture 2 of a prop without pictures, a "from_model" job's
@@ -96,6 +96,12 @@ without views (projects.omnitexture_own), for a prop the artist only wants to to
 painted or had repainted stays on top when a job paints the prop (again): run lays the hand paint over its new
 views and puts the repaints on again over that (_own_work, _carry_repaints) - or fails, leaving the prop as it
 was, when they cannot be put on: a new result saved without them would have their folders tidied away.
+
+Omni-Texture paints the base colour alone. Every model it makes - a job's result and the steps it carries, a
+repaint, a fade, a picture hidden or taken off, the detail pass - holds the other maps of the model the prop shows
+as they are (maps_model; the worker writes each model as that one with a new base colour): roughness, metallic,
+occlusion, normal and emissive, painted by hand or not. A job onto a 3D model the result shown was not made from
+takes the 3D model's own.
 """
 
 from __future__ import annotations
@@ -1132,8 +1138,9 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
         release()
         for mask, kept_as in masks:
             os.replace((await mask)["mask"], kept_as)
-        finish = {"cmd": "finish", "out": str(work / "omnitexture.glb"), "debug": bool((params or {}).get("debug"))}
-        hand, repaints, left_behind = _own_work(ctx.prop_dir, prop)
+        maps, hand, repaints, left_behind = _own_work(ctx.prop_dir, prop)
+        finish = {"cmd": "finish", "out": str(work / "omnitexture.glb"), "maps": str(maps),
+                  "debug": bool((params or {}).get("debug"))}
         if hand is not None:            # what the artist painted by hand before goes over the new views
             _link(hand, work / projects.HAND_PAINT)
             finish.update(hand_paint=str(hand), unpainted=str(work / projects.UNPAINTED_MODEL))
@@ -1157,7 +1164,7 @@ async def run(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[str, A
     carried: dict[str, Any] = {"glb": result, "steps": [], "repaints": []}
     if repaints:                        # ... and the repaints go on again over that, each a step after the result
         try:
-            carried = await asyncio.to_thread(_carry_repaints, ctx.prop_dir, result, repaints)
+            carried = await asyncio.to_thread(_carry_repaints, ctx.prop_dir, result, repaints, maps)
         except BaseException as exc:
             # Saved without them, the new result would be the prop's only one, and the repaints' folders - the
             # artist's work - tidied away with the old one: the prop keeps what it had instead.
@@ -1223,34 +1230,46 @@ def begin_own(prop_dir: Path, prop: Mapping[str, Any]) -> dict[str, Any]:
             "steps": [], "repaints": [], "bases": []}
 
 
-def _own_work(prop_dir: Path, prop: Mapping[str, Any]) -> tuple[Path | None, list[dict[str, Any]], int]:
+def maps_model(prop_dir: Path, block: Mapping[str, Any]) -> Path:
+    """The model whose maps other than the base colour - roughness, metallic, occlusion, normal, emissive, painted
+    by hand or not - every model Omni-Texture makes of the prop holds as they are: it paints the base colour
+    alone. That is the model the prop shows (a job's: _own_work)."""
+    return prop_dir / block["glb"]
+
+
+def _own_work(prop_dir: Path, prop: Mapping[str, Any]) -> tuple[Path, Path | None, list[dict[str, Any]], int]:
     """What the artist did on the prop's result before a job paints the prop anew, to stay on top of the job's
-    views: the hand paint on the result the repaints lie on (its layer's file, or None), those repaints'
-    records, oldest first, as far as their pictures are kept, and how many repaints that leaves behind. Nothing
-    when that result was made from another 3D model than the prop has now (another shape, another texture
-    layout), or is no longer known."""
+    views: the model whose other maps the job's models hold (maps_model), the hand paint on the result the
+    repaints lie on (its layer's file, or None), those repaints' records, oldest first, as far as their pictures
+    are kept, and how many repaints that leaves behind. Nothing of the result - the maps the 3D model's own - when
+    it was made from another 3D model than the prop has now (another shape, another texture layout) or there is
+    none; nothing but its maps when the result its repaints lie on is no longer known."""
     block = prop.get("omnitexture") or {}
-    root, chain = parts_of(block, block.get("glb"))
-    if root is None or not projects.omnitexture_fresh(dict(prop)):
-        return None, [], 0
+    if not projects.omnitexture_fresh(dict(prop)):
+        return prop_dir / prop["mesh"]["glb"], None, [], 0
+    maps = maps_model(prop_dir, block)
+    root, chain = parts_of(block, block["glb"])
+    if root is None:
+        return maps, None, [], 0
     kept: list[dict[str, Any]] = []
     for record in chain:
         if not _kept_pictures(prop_dir, record["glb"]):
             break                       # (the ones after it went onto a model with it)
         kept.append(record)
     hand = (prop_dir / root).with_name(projects.HAND_PAINT)
-    return (hand if hand.is_file() else None), kept, len(chain) - len(kept)
+    return maps, (hand if hand.is_file() else None), kept, len(chain) - len(kept)
 
 
-def _carry_repaints(prop_dir: Path, result: str, repaints: list[dict[str, Any]]) -> dict[str, Any]:
+def _carry_repaints(prop_dir: Path, result: str, repaints: list[dict[str, Any]], maps: Path) -> dict[str, Any]:
     """The repaints a prop had before a job (_own_work) put on again over the job's new `result`, each with its
-    fade and its step's hand paint (_put_on_again: the worker alone) -> the patch's "glb", "steps" and
-    "repaints": the prop shows the last of them, and Ctrl+Z steps back through them to the result as the job
-    made it. The worker is let go at once: a job's next prop needs the memory."""
+    fade and its step's hand paint (_put_on_again: the worker alone; the other maps those of `maps`, as the
+    result's) -> the patch's "glb", "steps" and "repaints": the prop shows the last of them, and Ctrl+Z steps
+    back through them to the result as the job made it. The worker is let go at once: a job's next prop needs the
+    memory."""
     line = [result, *(record["glb"] for record in repaints)]
     how = {record["glb"]: _laid(record) for record in repaints}
     try:
-        renamed = _put_on_again(prop_dir, line, 0, 1, how, None, every=True)
+        renamed = _put_on_again(prop_dir, line, 0, 1, how, None, maps, every=True)
     finally:
         with _fade_lock:
             _drop_session()
@@ -1514,6 +1533,13 @@ def _drop_session() -> None:
         session.close()
 
 
+def _let_go_of(prop_dir: Path, glb: str) -> None:
+    """The kept session stopped when the model it holds is the prop's `glb` (a hand painting rewrites that file)."""
+    with _fade_lock:
+        if _fading is not None and _fading.prop_dir == prop_dir and _fading.model == glb:
+            _drop_session()
+
+
 def _expire_session(session: FadeSession) -> None:
     """A session's idle time is over: stopped, unless a refade is at work (it leaves the session idle again)."""
     if _fading is session and _fade_lock.acquire(blocking=False):
@@ -1655,12 +1681,13 @@ def _ask_fades(prop_dir: Path, line: list[str], base: int, first: int, how: Mapp
 
 
 def _put_on_again(prop_dir: Path, line: list[str], base: int, first: int, how: Mapping[str, Mapping[str, Any]],
-                  picked: str | None, was: str | None = None, every: bool = False) -> dict[str, str]:
+                  picked: str | None, maps: Path, was: str | None = None, every: bool = False) -> dict[str, str]:
     """The repaints of `line` - the model they lie on, then the model each made (line_of) - put on again from
     line[first] on, onto the kept model line[base] (_base_in), each as it lies (`how`: _laid - its fade; nothing
     of a hidden one) with its step's hand paint over it: by the worker alone, in a session kept for the next
-    change (FadeSession) -> {model as it was: model as it is now}. Qwen-Image is not asked: what went onto the
-    model is kept with each repaint (in the texture's tone, with its mask and camera).
+    change (FadeSession) -> {model as it was: model as it is now}. Each model written holds the other maps of
+    `maps` (maps_model). Qwen-Image is not asked: what went onto the model is kept with each repaint (in the
+    texture's tone, with its mask and camera).
     Every repaint from line[first] on gets a new folder and name (a model's file is never written twice: the page
     keeps the ones it has shown), its pictures hard links; a model is written for the last alone - the one the
     prop shows next, whatever the number of repaints before it - or for `every` one of them (each a step Ctrl+Z
@@ -1672,7 +1699,7 @@ def _put_on_again(prop_dir: Path, line: list[str], base: int, first: int, how: M
         try:
             with _session_at(prop_dir, line, base, was) as session:
                 asked, outs = _ask_fades(prop_dir, line, base, first, how, picked, made, every)
-                session.worker.call({"cmd": "fades", "repaints": asked, "outs": outs,
+                session.worker.call({"cmd": "fades", "repaints": asked, "outs": outs, "maps": str(maps),
                                      "earlier": _earlier(prop_dir, line, base, how),
                                      "ahead": None if picked is None else first - base - 1})
                 for old, new in made.items():
@@ -1786,38 +1813,49 @@ def refade(prop_dir: Path, block: Mapping[str, Any], glb: Any, fade: float | Non
         how[glb]["fade"] = _fade_of(fade)
     if hidden is not None:
         how[glb]["hidden"] = hidden
-    renamed = _put_on_again(prop_dir, line, base, first, how, glb if fade is not None else None)
+    renamed = _put_on_again(prop_dir, line, base, first, how, glb if fade is not None else None,
+                            maps_model(prop_dir, block))
     shown = {line[-1]: renamed[line[-1]]}
     return _made_again(block, shown, _remade(line, renamed, how), []), shown
 
 
-def _base_from(prop_dir: Path, made: Path, hand: Path | None, link: bool) -> str:
-    """A result in a folder of its own: the model `made` - linked, or copied when its file may be written anew
-    in place - with the paint layer `hand` over its texture (the worker's "hand_paint" without a patch; `made`
-    is then kept beside it as the model as made) -> its path."""
+def _base_from(prop_dir: Path, made: Path, hand: Path | None, maps: Path) -> str:
+    """A result in a folder of its own: the model `made` with the other maps of `maps` (maps_model: linked when
+    it is that model, else the worker's "with_maps") and the paint layer `hand` over its texture (the worker's
+    "hand_paint" without a patch; the model before it is then kept beside it as the model as made) -> its path."""
     folder = _next_folder(prop_dir / FOLDER)
     work = folder.with_name(folder.name + ".tmp")
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     try:
         model = work / (projects.UNPAINTED_MODEL if hand else "omnitexture.glb")
-        if link:
+        asked = []
+        if made == maps:
             _link(made, model)
         else:
-            shutil.copyfile(made, model)
+            asked.append({"cmd": "with_maps", "model": str(made), "maps": str(maps), "out": str(model)})
         if hand:
             _link(hand, work / projects.HAND_PAINT)
-            worker = Worker()
-            try:
-                worker.call({"cmd": "hand_paint", "model": str(model), "layer": str(hand),
-                             "out": str(work / "omnitexture.glb")})
-            finally:
-                worker.stop()
+            asked.append({"cmd": "hand_paint", "model": str(model), "layer": str(hand),
+                          "out": str(work / "omnitexture.glb")})
+        _ask_alone(asked)
         os.replace(work, folder)
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
         raise
     return (folder / "omnitexture.glb").relative_to(prop_dir).as_posix()
+
+
+def _ask_alone(requests: list[dict[str, Any]]) -> None:
+    """Commands that need no loaded model asked of a worker of their own, one after the other (none: no worker)."""
+    if not requests:
+        return
+    worker = Worker()
+    try:
+        for request in requests:
+            worker.call(request)
+    finally:
+        worker.stop()
 
 
 def show_views(prop_dir: Path, prop: Mapping[str, Any],
@@ -1853,14 +1891,14 @@ def show_views(prop_dir: Path, prop: Mapping[str, Any],
         source = prop_dir / str(base.get("shown"))
     if not source.is_file():
         raise StageError(NO_VIEWS.format(why="the model that takes their place is no longer kept"))
-    # (the 3D stage writes its model anew in place: copied; a result's is never written twice: linked)
-    record["glb"] = _base_from(prop_dir, source, hand if hand.is_file() else None, link=not hidden)
+    maps = maps_model(prop_dir, block)
+    record["glb"] = _base_from(prop_dir, source, hand if hand.is_file() else None, maps)
     how = {old: _laid(records[old]) for old in line[1:]}
     over = [record["glb"], *line[1:]]
     renamed: dict[str, str] = {}
     try:
         if len(over) > 1:
-            renamed = _put_on_again(prop_dir, over, 0, 1, how, None, was=root)
+            renamed = _put_on_again(prop_dir, over, 0, 1, how, None, maps, was=root)
     except BaseException:
         shutil.rmtree((prop_dir / record["glb"]).parent, ignore_errors=True)
         raise
@@ -1936,7 +1974,8 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
     worker loads the 3D model as the job did - the job's cameras and sheets - and puts each of their pictures on
     as the job did, in the tone of the pictures before it; the views taken off paint nothing, as if their cameras
     were not there, so what only they painted goes to the next best camera, else keeps the model's own texture,
-    retinted. What was painted by hand on `base` goes on over that. Qwen-Image is not asked -> the new result's
+    retinted. What was painted by hand on `base` goes on over that; the other maps are the model shown's
+    (maps_model), not the 3D model's. Qwen-Image is not asked -> the new result's
     record (omnitexture.bases): its model, and per view its folder, what of it went on now and its share of the
     texture now (layer).
     `detail`: from the larger pictures of that kind (_painted_with), as far as they are kept; a result that was
@@ -2004,7 +2043,7 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
                 worker.call({"cmd": "paint", "index": j, **painting, "views": parts})
             else:
                 worker.call({"cmd": "project", **parts[0], **painting})
-        finish = {"cmd": "finish", "out": str(work / "omnitexture.glb")}
+        finish = {"cmd": "finish", "out": str(work / "omnitexture.glb"), "maps": str(maps_model(prop_dir, block))}
         hand = (prop_dir / base).with_name(projects.HAND_PAINT)
         if hand.is_file():
             _link(hand, work / projects.HAND_PAINT)
@@ -2024,20 +2063,28 @@ def _recompose(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[str, An
 
 def _copy(prop_dir: Path, block: Mapping[str, Any],
           model: str) -> tuple[str, dict[str, Any] | None, dict[str, Any] | None]:
-    """The model `model` once more, in a folder of its own (its file, what was painted by hand on it and a
-    repaint's pictures, linked) -> its path and its record: a repaint's like the one it copies, or a result's
-    with the views of that one, held or hidden as there."""
+    """The model `model` once more, in a folder of its own (its model and its model as made with the other maps of
+    the model shown - maps_model -, what was painted by hand on it and a repaint's pictures, linked) -> its path
+    and its record: a repaint's like the one it copies, or a result's with the views of that one, held or hidden
+    as there."""
     folder = _next_folder(prop_dir / FOLDER)
     work = folder.with_name(folder.name + ".tmp")
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
-    for name in ("omnitexture.glb", projects.UNPAINTED_MODEL, projects.HAND_PAINT):
-        if (prop_dir / model).with_name(name).is_file():
-            _link((prop_dir / model).with_name(name), work / name)
-    record = _repaints(block).get(model)
-    if record is not None:
-        _link_folder(prop_dir / projects.retouch_folder(model), work / projects.RETOUCH_FOLDER, ())
-    os.replace(work, folder)
+    try:
+        if (prop_dir / model).with_name(projects.HAND_PAINT).is_file():
+            _link((prop_dir / model).with_name(projects.HAND_PAINT), work / projects.HAND_PAINT)
+        _ask_alone([{"cmd": "with_maps", "model": str((prop_dir / model).with_name(name)),
+                     "maps": str(maps_model(prop_dir, block)), "out": str(work / name)}
+                    for name in ("omnitexture.glb", projects.UNPAINTED_MODEL)
+                    if (prop_dir / model).with_name(name).is_file()])
+        record = _repaints(block).get(model)
+        if record is not None:
+            _link_folder(prop_dir / projects.retouch_folder(model), work / projects.RETOUCH_FOLDER, ())
+        os.replace(work, folder)
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
     glb = (folder / "omnitexture.glb").relative_to(prop_dir).as_posix()
     if record is None:
         return glb, None, {**(_base_of(block, model) or {}), "glb": glb, "views": views_of(block, model)}
@@ -2095,7 +2142,7 @@ def take_off(prop_dir: Path, prop: Mapping[str, Any], view: Any = None, repaint:
     bases: list[dict[str, Any]] = []
     if len(line) > first:
         how = {old: _laid(records[old]) for old in line[1:]}
-        renamed = _put_on_again(prop_dir, line, base, first, how, None, was=repaint)
+        renamed = _put_on_again(prop_dir, line, base, first, how, None, maps_model(prop_dir, block), was=repaint)
         new, glb = _remade(line, renamed, how), renamed[line[-1]]
     else:
         glb, record, copied = _copy(prop_dir, block, line[-1])
@@ -2125,7 +2172,7 @@ def _composed_again(prop_dir: Path, prop: Mapping[str, Any], views: list[dict[st
     if len(line) > 1:
         try:
             how = {old: _laid(records[old]) for old in line[1:]}
-            renamed = _put_on_again(prop_dir, line, 0, 1, how, None, was=root)
+            renamed = _put_on_again(prop_dir, line, 0, 1, how, None, maps_model(prop_dir, block), was=root)
         except BaseException:                   # (a result composed again for nothing: no step names it)
             shutil.rmtree((prop_dir / glb).parent, ignore_errors=True)
             raise
@@ -2157,13 +2204,7 @@ def hand_paint(prop_dir: Path, glb: str, patch: Path, width: int, height: int) -
     (the page shows it); the kept worker (FadeSession) is let go when that is the model it loaded."""
     model = prop_dir / glb
     unpainted = model.with_name(projects.UNPAINTED_MODEL)
-
-    def let_go() -> None:
-        with _fade_lock:
-            if _fading is not None and _fading.prop_dir == prop_dir and _fading.model == glb:
-                _drop_session()
-
-    let_go()
+    _let_go_of(prop_dir, glb)
     if not unpainted.is_file():
         _link(model, unpainted)                 # (the painted model is written under a new name, then moved)
     worker = Worker()
@@ -2172,7 +2213,21 @@ def hand_paint(prop_dir: Path, glb: str, patch: Path, width: int, height: int) -
                      "height": height, "layer": str(model.with_name(projects.HAND_PAINT)), "out": str(model)})
     finally:
         worker.stop()
-        let_go()                                # (one that read the model meanwhile: a repaint's, kept again)
+        _let_go_of(prop_dir, glb)               # (one that read the model meanwhile: a repaint's, kept again)
+
+
+def hand_paint_map(prop_dir: Path, glb: str, painting: Path, width: int, height: int, kind: str) -> None:
+    """A hand painting of another map than the base colour (`kind`: "orm", "normal", "emissive"; `painting` raw RGBA
+    of the whole texture) saved into the step `glb`: into its model and into the model as it was made beside it
+    (projects.UNPAINTED_MODEL, where the base colour's paint layer goes over again): every model Omni-Texture makes
+    while the step is shown holds it (maps_model), a new job's too."""
+    from .. import exports
+
+    model = prop_dir / glb
+    unpainted = model.with_name(projects.UNPAINTED_MODEL)
+    _let_go_of(prop_dir, glb)
+    exports.run_model_repaint_worker([model, *([unpainted] if unpainted.is_file() else [])], painting, width, height,
+                                     kind)
 
 
 def steps_after(block: Mapping[str, Any], glb: str) -> list[str]:
@@ -2348,7 +2403,8 @@ async def retouch(ctx: StageContext, prop: Mapping[str, Any], params: Mapping[st
             ctx.release(FINISHING)          # the last answer is in: the next job may draw meanwhile
         laid = True
         painting = line.ask(project)
-        finishing = line.ask({"cmd": "finish", "out": str(work / "omnitexture.glb"), "tone": False})
+        finishing = line.ask({"cmd": "finish", "out": str(work / "omnitexture.glb"),
+                              "maps": str(maps_model(ctx.prop_dir, block)), "tone": False})
         painted = await painting
         ctx.report(0.98, FINISHING)
         await finishing

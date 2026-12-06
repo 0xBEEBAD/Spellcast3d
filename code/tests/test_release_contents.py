@@ -31,7 +31,7 @@ Git = Callable[..., str]
 ROOT_OF_A_RELEASE = [".git", "HOW TO USE - INSTRUCTIONS.txt", "README - LICENSE.txt", "code", "models", "run-browser",
                      "tools"]
 OLD_PATTERNS = ("/*", "!/code/tests/")              # the sparse checkout of the first release
-ROOT_FILES_LEFT_OUT = [".gitattributes", ".gitignore", ".gitmodules", "DEVELOPERS.md", "LICENSE", "README.md",
+ROOT_FILES_LEFT_OUT = [".gitattributes", ".github", ".gitignore", ".gitmodules", "DEVELOPERS.md", "LICENSE", "README.md",
                        "prepare_release.py", "spellcast3d-stage-by-stage.gif", "spellcast_yt_video_demo_banner.jpg"]
 
 
@@ -68,9 +68,10 @@ def test_the_folder_shows_what_an_artist_uses_and_every_root_entry_is_decided() 
     """The root's files that only git, GitHub or developers read are left out; the same names deeper are not (a
     tool's own README.md and LICENSE stay). A new file in the repository's root must be put into one of the lists."""
     pr = _prepare_release()
-    assert sorted(entry for entry in layout.LEAVES_OUT if "/" not in entry) == ROOT_FILES_LEFT_OUT
+    assert sorted(layout.root_entries(layout.LEAVES_OUT)) == ROOT_FILES_LEFT_OUT
     assert sorted([".git", *layout.SHOWN]) == ROOT_OF_A_RELEASE and not set(layout.SHOWN) & set(layout.LEAVES_OUT)
     assert all(pr.left_out(name) for name in ROOT_FILES_LEFT_OUT)
+    assert pr.left_out(".github/FUNDING.yml") and pr.left_out("code/tests/test_hub.py")
     for kept in ("code/LICENSE", "code/forge/LICENSE", "code/forge/README.md", "code/pixal3d/.gitignore",
                  "README - LICENSE.txt", "HOW TO USE - INSTRUCTIONS.txt", "tools/update.bat", "models/README.txt"):
         assert not pr.left_out(kept), kept
@@ -151,6 +152,7 @@ def _origin(tmp_path: Path, git: Git) -> Path:
     _write(origin, {
         ".gitattributes": "*.bat text eol=crlf\n", ".gitignore": "/projects/\n/spellcast3d-config.ini\n",
         "README.md": "for GitHub\n", "DEVELOPERS.md": "d\n", "LICENSE": "agpl\n", "prepare_release.py": "pass\n",
+        ".github/FUNDING.yml": "for GitHub\n",
         "spellcast_yt_video_demo_banner.jpg": "for GitHub\n", "spellcast3d-stage-by-stage.gif": "for GitHub\n",
         "HOW TO USE - INSTRUCTIONS.txt": "how\n", "README - LICENSE.txt": "licenses\n",
         "run-browser/run.bat": "@echo off\n", "tools/update.bat": "@echo off\n", "models/README.txt": "m\n",

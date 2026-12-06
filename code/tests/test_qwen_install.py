@@ -881,14 +881,14 @@ def test_the_release_zips_are_checked_kept_and_downloaded_only_when_missing(smal
 
 
 def test_the_real_runtime_pins() -> None:
-    assert sdcpp.COMMIT == "25d412700bd616e4a9118abe6c5b42498de038f4" and sdcpp.GGML_COMMIT.startswith("a7c45a7")
+    assert sdcpp.COMMIT == "15c897ba35dc4d4076bbd96c9a9678bbfc434608" and sdcpp.GGML_COMMIT.startswith("a7c45a7")
     assert (sdcpp.SDCPP.name, sdcpp.SDCPP.size, sdcpp.SDCPP.sha256[:8]) == (
-        "sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zip", 352_768_144, "85e7c7c0")
+        "sd-spellcast-perf-15c897b-bin-win-cuda12-x64.zip", 353_076_977, "0df749d7")
     assert (sdcpp.CUDART.name, sdcpp.CUDART.size, sdcpp.CUDART.sha256[:8]) == (
         "cudart-sd-bin-win-cu12-x64.zip", 563_452_046, "fe203668")
     files = sdcpp.SDCPP.files
     assert {"stable-diffusion.dll", "ggml.dll", "ggml-base.dll", "ggml-cuda.dll", "SPELLCAST-BUILD.txt"} <= set(files)
-    assert len(files) == 24 and (files["stable-diffusion.dll"], files["ggml-cuda.dll"]) == (35_496_448, 348_747_776)
+    assert len(files) == 24 and (files["stable-diffusion.dll"], files["ggml-cuda.dll"]) == (35_514_880, 348_747_776)
     assert {name: size for name, (size, _sha) in sdcpp.CUDA_DLLS.items()} == sdcpp.CUDART.files
     assert all("/" not in n and "\\" not in n for n in [*files, *sdcpp.CUDART.files, *sdcpp.FORMER_ONLY])   # flat
     # built without WebP / WebM: what only the official release's engine zip had, and nothing this build has
@@ -900,21 +900,21 @@ def test_the_real_runtime_pins() -> None:
 def test_the_two_zips_come_from_their_two_releases() -> None:
     """The engine is Spellcast3D's own build, a release of the author's fork; NVIDIA's CUDA runtime is still the
     official release's. The launcher's mirror and the installer's verification pin the same build."""
-    assert sdcpp.ENGINE == sdcpp.Release("IgorAherne/stable-diffusion.cpp", "spellcast-perf-25d4127")
+    assert sdcpp.ENGINE == sdcpp.Release("IgorAherne/stable-diffusion.cpp", "spellcast-perf-15c897b")
     assert sdcpp.OFFICIAL == sdcpp.Release("leejet/stable-diffusion.cpp", "master-929-3f8527a")
     assert sdcpp.SDCPP.release is sdcpp.ENGINE and sdcpp.CUDART.release is sdcpp.OFFICIAL
     assert sdcpp.SDCPP.url == ("https://github.com/IgorAherne/stable-diffusion.cpp/releases/download/"
-                               "spellcast-perf-25d4127/sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zip")
+                               "spellcast-perf-15c897b/sd-spellcast-perf-15c897b-bin-win-cuda12-x64.zip")
     assert sdcpp.CUDART.url == ("https://github.com/leejet/stable-diffusion.cpp/releases/download/"
                                 "master-929-3f8527a/cudart-sd-bin-win-cu12-x64.zip")
     assert sdcpp.ENGINE.api == ("https://api.github.com/repos/IgorAherne/stable-diffusion.cpp/releases/tags/"
-                                "spellcast-perf-25d4127")
+                                "spellcast-perf-15c897b")
     assert sdcpp.OFFICIAL.api == ("https://api.github.com/repos/leejet/stable-diffusion.cpp/releases/tags/"
                                   "master-929-3f8527a")
     assert sdcpp.ENGINE.tag.endswith(sdcpp.COMMIT[:7]) and sdcpp.COMMIT[:7] in sdcpp.SDCPP.name
     assert (qwen_sdcpp.PINNED_TAG, qwen_sdcpp.PINNED_COMMIT) == (sdcpp.ENGINE.tag, sdcpp.COMMIT)
     # the fingerprint names the engine's release and both zips: an install made with the official engine is changed
-    assert _qwen().inputs()["runtime"] == f"spellcast-perf-25d4127 {sdcpp.SDCPP.sha256} {sdcpp.CUDART.sha256}"
+    assert _qwen().inputs()["runtime"] == f"spellcast-perf-15c897b {sdcpp.SDCPP.sha256} {sdcpp.CUDART.sha256}"
 
 
 def test_the_engine_pins_are_the_zip_on_this_pc() -> None:
@@ -1318,7 +1318,7 @@ def test_the_release_check_compares_the_pinned_downloads(monkeypatch: pytest.Mon
     assert (r.errors, r.warnings) == (0, 0)
     assert asked == [sdcpp.ENGINE.api, sdcpp.OFFICIAL.api] and sdcpp.ENGINE.api != sdcpp.OFFICIAL.api
     out = capsys.readouterr().out
-    assert "[ OK ] IgorAherne/stable-diffusion.cpp spellcast-perf-25d4127: sd-spellcast-perf-25d4127-bin-" in out
+    assert "[ OK ] IgorAherne/stable-diffusion.cpp spellcast-perf-15c897b: sd-spellcast-perf-15c897b-bin-" in out
     assert "[ OK ] leejet/stable-diffusion.cpp master-929-3f8527a: cudart-sd-bin-win-cu12-x64.zip as pinned" in out
     # FLUX.3 Image Klein's files, each repo at its commit (the VAE in a folder of its repo)
     assert "[ OK ] unsloth/flux-3-image-klein-GGUF@12ef13c: 5 file(s) as pinned" in out
@@ -1332,8 +1332,8 @@ def test_the_release_check_compares_the_pinned_downloads(monkeypatch: pytest.Mon
     pr.check_qwen_downloads(r)
     out = capsys.readouterr().out
     assert (r.errors, r.warnings) == (1, 0) and "[ OK ] leejet/stable-diffusion.cpp master-929-3f8527a" in out
-    assert ("[FAIL] GitHub has no release IgorAherne/stable-diffusion.cpp spellcast-perf-25d4127, where the "
-            "installer downloads sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zip: publish it") in out
+    assert ("[FAIL] GitHub has no release IgorAherne/stable-diffusion.cpp spellcast-perf-15c897b, where the "
+            "installer downloads sd-spellcast-perf-15c897b-bin-win-cuda12-x64.zip: publish it") in out
     # offline, or GitHub's rate limit: warnings (check again online), never an error
     answers[sdcpp.ENGINE.api] = urllib.error.URLError("no route to host")
     answers[sdcpp.OFFICIAL.api] = http(sdcpp.OFFICIAL.api, 403)

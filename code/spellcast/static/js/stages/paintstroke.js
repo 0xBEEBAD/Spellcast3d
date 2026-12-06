@@ -186,6 +186,60 @@ export function texelHex(data) {
   return `#${sum.map((s) => Math.round(s / n).toString(16).padStart(2, '0')).join('')}`;
 }
 
+// The maps the brushes paint, by the view on screen: the paint3d.js layer each is painted into (the texture, as the
+// bake's files name it), the material slot that shows it, the channels a stroke writes there - roughness, metallic and
+// the ambient occlusion share one texture as glTF packs them (G, B and R), so painting one leaves the others as they
+// are - and the marker's ink: 'colour' as picked, 'grey' (a colour picked becomes its brightness) or 'normal' (a
+// colour of its own, flat by default: a stroke flattens). The lit view paints the base colour; a view not listed here
+// shows no map of its own (None; Opacity is the base colour's alpha; Height is kept beside the model, 16-bit).
+export const PAINTED_MAPS = {
+  basecolor: { layer: 'base', slot: 'map', channels: [1, 1, 1], ink: 'colour' },
+  roughness: { layer: 'orm', slot: 'roughnessMap', channels: [0, 1, 0], ink: 'grey' },
+  metallic: { layer: 'orm', slot: 'metalnessMap', channels: [0, 0, 1], ink: 'grey' },
+  ao: { layer: 'orm', slot: 'aoMap', channels: [1, 0, 0], ink: 'grey' },
+  normal: { layer: 'normal', slot: 'normalMap', channels: [1, 1, 1], ink: 'normal' },
+  emissive: { layer: 'emissive', slot: 'emissiveMap', channels: [1, 1, 1], ink: 'colour' },
+};
+// The layers of PAINTED_MAPS, saved into the files: the map each is saved as (the hub's projects.PAINTED_MAPS), and
+// the slot whose texture the lit material reads as sRGB (paint3d.js decodeSrgb: the painted copy holds the PNG's own
+// bytes).
+export const PAINTED_LAYERS = {
+  base: { file: 'basecolor', srgb: 'map' },
+  orm: { file: 'orm' },
+  normal: { file: 'normal' },
+  emissive: { file: 'emissive', srgb: 'emissiveMap' },
+};
+// The marker's ink before the artist picks one (kept apart per ink while the page is open).
+export const INKS = { colour: '#e5484d', grey: '#808080', normal: '#8080ff' };
+
+/** What a stroke paints in the view `view` -> {name, layer, slot, channels, ink}, or null (no map of its own). */
+export function paintedMap(view) {
+  const name = view === 'all' ? 'basecolor' : view;
+  return PAINTED_MAPS[name] ? { name, ...PAINTED_MAPS[name] } : null;
+}
+
+/** The first map painted into `layer` (as paintedMap gives it): the one that makes the layer. */
+export function mapOfLayer(layer) {
+  return paintedMap(Object.keys(PAINTED_MAPS).find((name) => PAINTED_MAPS[name].layer === layer));
+}
+
+/** A colour picked for a grey map: its brightness (Rec. 709 weights on its bytes) as a grey '#gggggg'. */
+export function greyOf(hex) {
+  const n = parseInt(String(hex).slice(1), 16) || 0;
+  const g = Math.round(0.2126 * ((n >> 16) & 255) + 0.7152 * ((n >> 8) & 255) + 0.0722 * (n & 255));
+  return `#${g.toString(16).padStart(2, '0').repeat(3)}`;
+}
+
+/** A colour picked for the marker on `map`, as its ink takes it. */
+export const inkOf = (map, hex) => (map?.ink === 'grey' ? greyOf(hex) : hex);
+
+/** What the eyedropper picks on `map` where its texels average `hex` (texelHex): a grey map's own channel, as grey. */
+export function pickedOn(map, hex) {
+  if (map?.ink !== 'grey') return hex;
+  const c = map.channels.indexOf(1);
+  return `#${String(hex).slice(1 + 2 * c, 3 + 2 * c).repeat(3)}`;
+}
+
 export const DAB_REACH = 2;         // a dab changes the stroke's mask this many pixels past its radius, at most
 
 /** The screen box ({x0, y0, x1, y1}, px) of `dabs` ([{x, y, r}]) with their reach, joined to `box` when given. */

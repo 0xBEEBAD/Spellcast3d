@@ -5,7 +5,7 @@
 // that save it into the project folder. Once a prop's bake is fresh, those lead and its settings fold
 // away. The Export stage saves every prop's best result into that folder.
 // The baked low poly can be painted in the viewport (paintbar.js): a marker and a clone stamp, saved into the
-// bake's base colour; baking again starts from new textures, so it asks first when the prop was painted.
+// bake's map the view shows; baking again starts from new textures, so it asks first when the prop was painted.
 
 import { api } from '../api.js';
 import { h } from '../dom.js';

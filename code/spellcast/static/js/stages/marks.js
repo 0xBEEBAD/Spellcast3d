@@ -14,9 +14,9 @@
 // CIRCLE_MIN of the picture. The circle goes when the question is answered - the wand is put down with it - or
 // dismissed: then the next stroke circles anew.
 // Smart Mask (the brush, onMask): strokes cover a part of the picture, one after the other, and the workbench's own
-// words and Re-Render Viewport say what becomes of it (masked(): the picture with the mask over it - flat magenta,
-// nothing of that part shows - and the mask alone). onMask(brushed) after each change of the mask (brushed: a stroke
-// was just let go). Ctrl+Z takes its last stroke back; Escape or the wipe takes it off.
+// words and Re-Render Viewport say what becomes of it (masked(): the picture with its marks and the mask over them -
+// flat magenta, nothing of that part shows -, and the mask alone). onMask(brushed) after each change of the mask
+// (brushed: a stroke was just let go). Ctrl+Z takes its last stroke back; Escape or the wipe takes it off.
 // Where the change takes a part of the picture only (maskRequest says what is asked for: mask_window.js - the patch
 // of a large picture's redraw, a tileable picture's window), a dashed frame shows that part round the mask and the
 // stroke under way, and fades out when the stroke is let go; a mask too large for a window is not sent.
@@ -27,7 +27,8 @@ import { fullMotion } from '../shell/anim.js';
 import { dialogOpen } from '../ui.js';
 import { maskWindow, windowParts } from './mask_window.js';
 import {
-  addPoint, brushWidth, createHistory, paintPart, paintStroke, strokePart, strokeParts, strokeTail, undoKey,
+  addPoint, brushWidth, createHistory, paintMaskedPicture, paintPart, paintStroke, strokePart, strokeParts, strokeTail,
+  undoKey,
 } from './strokes.js';
 
 export const MARKERS = [
@@ -516,14 +517,6 @@ export function createMarks({ onStroke = null, onSelect = null, onMask = null, o
     }
   }
 
-  /**
-   * The mask as the image generator gets it: its strokes in flat magenta over the picture. Nothing shows through:
-   * what lies under it is not the model's to copy.
-   */
-  function paintMask(g, strokes) {
-    for (const stroke of strokes) paintStroke(g, stroke);
-  }
-
   /** Where the mask lies, alone: white on black. */
   function paintMaskAlone(g, strokes) {
     g.fillStyle = '#000000';
@@ -699,15 +692,17 @@ export function createMarks({ onStroke = null, onSelect = null, onMask = null, o
     undo,
 
     /**
-     * Smart Mask's mask on the shown picture: {tooLarge (it is not to be sent), picture() - the picture under the
-     * mask in flat magenta -, mask() - the mask alone -} (both PNGs of its strokes as they are now), or null.
+     * Smart Mask's mask on the shown picture: {tooLarge (it is not to be sent), picture() - the picture with its
+     * marks and the mask over them in flat magenta (paintMaskedPicture) -, mask() - the mask alone -} (both PNGs of the strokes
+     * as they are now), or null.
      */
     masked() {
       if (!mask.length || !natural) return null;
       const strokes = mask;
+      const marks = hasMarks() ? book().shown().strokes : [];
       return {
         tooLarge,
-        picture: () => pictureWith((g) => paintMask(g, strokes)),
+        picture: () => png((g) => paintMaskedPicture(g, img, natural, strokes, marks)),
         mask: () => png((g) => paintMaskAlone(g, strokes)),
       };
     },

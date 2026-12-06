@@ -574,11 +574,12 @@ def test_a_request_says_whether_the_engine_keeps_its_prefix(monkeypatch: pytest.
 
 def test_the_first_step_runs_the_prefix_on_its_own_where_measured() -> None:
     """set_prefix_pass: SD_QWEN_PREFIX_PASS=1 on sm_80+ with an engine that has the pass's gates (the pinned build
-    when install/sdcpp.py ENGINE_PREFIX_PASS says so, a build under test), "0" on RTX 20xx / GTX 10xx and with an
-    engine without them; a variable already set is never changed."""
+    when install/sdcpp.py ENGINE_PREFIX_PASS says so, a build under test), "fit" on RTX 20xx / GTX 10xx (the pass only
+    where the one-graph first step does not fit), "0" with an engine without them; a variable already set is never
+    changed."""
     assert isinstance(server.engine_pin.ENGINE_PREFIX_PASS, bool)
     for capability, knows, value in (((8, 6), True, "1"), ((12, 0), True, "1"), ((8, 6), False, "0"),
-                                     ((7, 5), True, "0"), ((6, 1), True, "0")):
+                                     ((7, 5), True, "fit"), ((6, 1), True, "fit"), ((6, 1), False, "0")):
         env: dict[str, str] = {}
         server.set_prefix_pass(capability, knows, env)
         assert env == {server.PASS_ENV: value}, (capability, knows)

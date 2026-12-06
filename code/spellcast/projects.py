@@ -344,9 +344,41 @@ MADE_AGAIN = "This prop's 3D model was made again meanwhile, so the sculpting of
 MODEL_IN_USE = "The 3D model's file is held by another program just now. The shape is saved once it is free."
 MODEL_HELD = "A 3D model file of this prop is held by another program just now. Close it and pick again."
 NOT_A_STEP = "That step of this prop's Omni-Texture is no longer kept, so the painting was not saved on it."
-# A bake's own base colour map, kept beside it (maps/) before the first painting is saved over it: one copy, never
-# replaced, gone with the bake's folder. Putting it back as maps/basecolor.png takes the painting off.
-UNPAINTED_BASECOLOR = "basecolor.unpainted.png"
+# The bake's maps the artist paints (PUT .../projection/paint?map=), as the messages name them: the base colour, the
+# roughness, metallic and AO packed in one map as the GLB has them, the normal and the emissive map.
+PAINTED_MAPS: dict[str, str] = {"basecolor": "base colour", "orm": "roughness, metallic and AO", "normal": "normal",
+                                "emissive": "emissive"}
+
+
+def unpainted_name(kind: str) -> str:
+    """The file a bake's own map `kind` is kept in beside it (maps/) before the first painting of it is saved over it:
+    one copy, never replaced, gone with the bake's folder. Putting it back as maps/<kind>.png takes the painting off."""
+    return f"{kind}.unpainted.png"
+
+
+UNPAINTED_BASECOLOR = unpainted_name("basecolor")
+# Where the bake's own of a painted map is (painted_maps): its copy kept beside it, or not known - painted before
+# such copies were kept.
+OWN_KEPT, OWN_UNKNOWN = "kept", "unknown"
+
+
+def painted_maps(block: Mapping[str, Any], maps: Path) -> dict[str, str]:
+    """The maps painted on the bake of `block` (a prop's projection, its maps in the folder `maps`) -> {map: OWN_KEPT
+    or OWN_UNKNOWN}; a map not named is the bake's own. A bake painted before this record was kept tells it by its
+    files: a kept copy is its map's own, and the base colour - the one map painted before copies were kept - is
+    painted or not, but its own is not known without its copy."""
+    if "painted_maps" in block:
+        return dict(block["painted_maps"])
+    if "painted" not in block:
+        return {}
+    kept = {kind: OWN_KEPT for kind in PAINTED_MAPS if (maps / unpainted_name(kind)).is_file()}
+    return {"basecolor": OWN_UNKNOWN, **kept}
+
+
+def _check_paintable(kind: str) -> None:
+    """422 when `kind` is no map the artist paints (PAINTED_MAPS)."""
+    if kind not in PAINTED_MAPS:
+        raise ProjectError(f"Only these maps can be painted: {', '.join(PAINTED_MAPS)}.", 422)
 
 
 def retopo_method(settings: Any) -> str:
@@ -2173,7 +2205,7 @@ class ProjectStore:
 
         A new mesh or low poly makes the prop's projection out of date ("stale") until it is baked
         again; a projection result says itself whether it is (its inputs may change while it bakes), and
-        drops "painted" (set_painted): the new bake's textures are unpainted.
+        drops "painted" and "painted_maps" (set_painted): the new bake's textures are unpainted.
         A new mesh also makes an existing retopo and Omni-Texture stale (Pixal3D always writes mesh/mesh.glb, so
         their source path alone cannot tell) until a new one arrives. A new Omni-Texture makes the bake stale too
         while the prop uses it (omnitexture_used), says itself whether it is stale (like a bake), and its older
@@ -2241,6 +2273,7 @@ class ProjectStore:
                     or (stage == "omnitexture" and was_stale and bool(patch.get("steps")))
             if stage == "projection" and "glb" in patch:
                 block.pop("painted", None)
+                block.pop("painted_maps", None)
             if stage != "projection" and _PROJECTION_INPUTS.get(stage) in patch and prop["projection"].get("glb") \
                     and (stage != "omnitexture" or was_used or omnitexture_used(prop)):   # one not used changes no bake
                 prop["projection"]["stale"] = True
@@ -2354,10 +2387,13 @@ class ProjectStore:
                     prop["projection"]["stale"] = True
             return copy.deepcopy(prop)
 
-    def omnitexture_paint_target(self, project: str, prop_id: str, glb: Any, width: int, height: int) -> Path:
+    def omnitexture_paint_target(self, project: str, prop_id: str, glb: Any, width: int, height: int,
+                                 kind: str = "basecolor") -> Path:
         """The model a hand painting of the prop's Omni-Texture goes into (PUT .../omnitexture/paint), checked ->
         its file: 404 without an Omni-Texture, 409 when `glb` is none of its kept steps (taken back and gone, or
-        made again by a fade) or its file is gone, 422 when width x height is not its texture's size."""
+        made again by a fade) or its file is gone, 422 when `kind` is no map to paint (PAINTED_MAPS) or width x
+        height is not its texture's size."""
+        _check_paintable(kind)
         block = self.get_prop(project, prop_id)["omnitexture"]
         if not block.get("glb"):
             raise ProjectError("This prop has nothing to paint on yet. Reload the page and paint again.", 404)
@@ -2453,10 +2489,14 @@ class ProjectStore:
             return copy.deepcopy(prop)
 
     # ---- the artist's painting on a bake --------------------------------------------------------------
-    def paint_target(self, project: str, prop_id: str, glb: Any, width: int, height: int) -> Path:
-        """The bake folder a painting of the prop's base colour map goes into (PUT .../projection/paint),
+    def paint_target(self, project: str, prop_id: str, glb: Any, width: int, height: int,
+                     kind: str = "basecolor") -> Path:
+        """The bake folder a painting of the prop's map `kind` (PAINTED_MAPS) goes into (PUT .../projection/paint),
         checked: 404 when the prop is not baked or its files are gone, 409 when `glb` is no longer its bake's
-        GLB (baked again meanwhile), 422 when width x height is not the size of its maps/basecolor.png."""
+        GLB (baked again meanwhile), 422 when `kind` is no map to paint or width x height is not the size of its
+        maps/<kind>.png."""
+        _check_paintable(kind)
+        words = PAINTED_MAPS[kind]
         prop = self.get_prop(project, prop_id)
         baked = prop["projection"].get("glb")
         if not baked:
@@ -2466,39 +2506,42 @@ class ProjectStore:
             raise ProjectError(BAKED_AGAIN, 409)
         try:
             model = self.resolve_file(project, f"props/{prop_id}/{baked}")
-            basecolor = self.resolve_file(project, f"props/{prop_id}/{PurePosixPath(baked).parent}/maps/basecolor.png")
+            painted = self.resolve_file(project, f"props/{prop_id}/{PurePosixPath(baked).parent}/maps/{kind}.png")
         except ProjectError as e:
             raise ProjectError("The baked files of this prop are missing, so the painting could not be saved. "
                                "Bake it again.", 404) from e
-        size = _png_size(basecolor)
+        size = _png_size(painted)
         if size is None:
-            raise ProjectError("This bake's base colour map is not a PNG picture, so it cannot be painted. Bake "
+            raise ProjectError(f"This bake's {words} map is not a PNG picture, so it cannot be painted. Bake "
                                "it again.", 409)
         if size != (width, height):
-            raise ProjectError(f"The painting is {width} x {height} pixels, but this bake's base colour map is "
+            raise ProjectError(f"The painting is {width} x {height} pixels, but this bake's {words} map is "
                                f"{size[0]} x {size[1]}. Reload the page and paint again.", 422)
         return model.parent
 
-    def unpainted_copy(self, project: str, prop_id: str) -> Path | None:
-        """Where the prop's bake keeps its own base colour map before a painting is first saved over it
-        (maps/UNPAINTED_BASECOLOR), or None when there is nothing to keep: no bake, or a painted one
-        (projection.painted: its map is a painting by now, never to be kept as the bake's own). 404 when the
-        bake's map is gone."""
+    def unpainted_copy(self, project: str, prop_id: str, kind: str) -> Path | None:
+        """Where the painting of the prop's map `kind` (PAINTED_MAPS) about to be saved keeps the bake's own map
+        first (maps/unpainted_name), or None when there is none to keep: no bake, or the map is painted already
+        (painted_maps). 404 when the bake's map is gone."""
         block = self.get_prop(project, prop_id)["projection"]
-        if not block.get("glb") or "painted" in block:
+        if not block.get("glb"):
             return None
         bake = PurePosixPath(block["glb"]).parent
-        return self.resolve_file(project, f"props/{prop_id}/{bake}/maps/basecolor.png").with_name(UNPAINTED_BASECOLOR)
+        maps = self.resolve_file(project, f"props/{prop_id}/{bake}/maps/{kind}.png").parent
+        return None if kind in painted_maps(block, maps) else maps / unpainted_name(kind)
 
-    def set_painted(self, project: str, prop_id: str, glb: str) -> dict[str, Any]:
-        """The painting is saved into the bake `glb` -> the prop: projection.painted is a new stamp (milliseconds,
-        it only ever grows) and the projection thumbnail is dropped, so the page renders it again. "stale" stays
-        as it is. 409 when the prop was baked again meanwhile."""
+    def set_painted(self, project: str, prop_id: str, glb: str, kind: str) -> dict[str, Any]:
+        """The painting of the map `kind` is saved into the bake `glb` -> the prop: the map is among
+        projection.painted_maps (its own kept by this first painting of it, unless it was painted before), "painted"
+        is a new stamp (milliseconds, it only ever grows) and the projection thumbnail is dropped, so the page
+        renders it again. "stale" stays as it is. 409 when the prop was baked again meanwhile."""
         with self._editing(project) as proj:
             prop = _find_prop(proj, prop_id, copy_=False)
             block = prop["projection"]
             if not block.get("glb") or block["glb"] != glb:
                 raise ProjectError(BAKED_AGAIN, 409)
+            maps = self.prop_dir(project, prop_id) / PurePosixPath(glb).parent / "maps"
+            block["painted_maps"] = {kind: OWN_KEPT} | painted_maps(block, maps)
             previous = block.get("painted")
             stamp = int(time.time() * 1000)
             block["painted"] = max(stamp, previous + 1) if isinstance(previous, int) else stamp

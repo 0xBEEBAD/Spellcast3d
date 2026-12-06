@@ -106,15 +106,18 @@ class FakeConverter:
 
 class FakeRepainter:
     """Stands in for exports.run_repaint_worker: remembers each call as (bake folder, raw file, its bytes, width,
-    height, where the bake's own map is to be kept or None) and runs `during` (when set) while it works."""
+    height, where the bake's own map is to be kept or None) and the map painted (kinds), and runs `during` (when
+    set) while it works."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[Path, Path, bytes, int, int, Path | None]] = []
+        self.kinds: list[str] = []
         self.during: Any = None
 
     def __call__(self, bake_dir: Path, rgba: Path, width: int, height: int,
-                 unpainted: Path | None = None) -> dict[str, Any]:
+                 unpainted: Path | None = None, kind: str = "basecolor") -> dict[str, Any]:
         self.calls.append((Path(bake_dir), Path(rgba), Path(rgba).read_bytes(), width, height, unpainted))
+        self.kinds.append(kind)
         if self.during is not None:
             self.during()
         return {"files": ["maps/basecolor.png", "projection.glb"]}
@@ -530,9 +533,10 @@ def test_api_projection_job_saved_files_and_tool_stop(hub: Any, tmp_path: Path) 
     assert client.get("/api/projects/Demo").json()["props"][0]["projection"]["glb"] == baked["glb"]
 
 
-def _paint(client: TestClient, pid: str, body: bytes, glb: str, width: int = 4, height: int = 2) -> httpx.Response:
+def _paint(client: TestClient, pid: str, body: bytes, glb: str, width: int = 4, height: int = 2,
+           **more: str) -> httpx.Response:
     return client.put(f"/api/projects/Demo/props/{pid}/projection/paint", content=body,
-                      params={"width": width, "height": height, "glb": glb},
+                      params={"width": width, "height": height, "glb": glb, **more},
                       headers={"content-type": "application/octet-stream"})
 
 
@@ -614,6 +618,80 @@ def test_api_paint_saves_into_the_bake(hub: Any, monkeypatch: pytest.MonkeyPatch
     repaint.during = None
     assert _paint(client, pid, pixels, baked["glb"]).status_code == 200
     assert repaint.calls[-1][5] == (prop_dir / "projection" / "bake_002" / "maps" / "basecolor.unpainted.png").resolve()
+
+
+def test_api_paint_saves_roughness_and_metallic_into_the_bakes_orm_map(hub: Any) -> None:
+    app, client, _ = hub
+    store, repaint = app.state.hub.store, app.state.hub.repaint
+    pid = _new_prop(client, "Barrel")
+    glb = give_bake(store, "Demo", pid)
+    bake_dir = (store.prop_dir("Demo", pid) / "projection" / "bake_001").resolve()
+    pixels = bytes(range(32))
+    unknown = _paint(client, pid, pixels, glb, map="height")
+    assert unknown.status_code == 422 and "Only these maps can be painted" in unknown.json()["detail"]
+    gone = _paint(client, pid, pixels, glb, map="orm")
+    assert gone.status_code == 404 and "missing" in gone.json()["detail"]
+    (bake_dir / "maps" / "orm.png").write_bytes(tiny_png(2, 2))
+    wrong = _paint(client, pid, pixels, glb, map="orm")
+    assert wrong.status_code == 422 and "this bake's roughness, metallic and AO map is 2 x 2" in wrong.json()["detail"]
+    assert repaint.calls == []
+
+    (bake_dir / "maps" / "orm.png").write_bytes(tiny_png(4, 2))
+    assert _paint(client, pid, pixels, glb, map="orm").status_code == 200
+    assert repaint.kinds == ["orm"] and repaint.calls[0][5] == bake_dir / "maps" / "orm.unpainted.png"
+    (bake_dir / "maps" / "orm.unpainted.png").write_bytes(tiny_png(4, 2))      # what the worker kept
+    # The base colour painted after its roughness: its own map is kept too, though the bake is painted by now.
+    assert _paint(client, pid, pixels, glb).status_code == 200
+    assert repaint.kinds[-1] == "basecolor"
+    assert repaint.calls[-1][5] == bake_dir / "maps" / projects_mod.UNPAINTED_BASECOLOR
+    saved = store.get_prop("Demo", pid)["projection"]["painted_maps"]
+    assert saved == {"orm": projects_mod.OWN_KEPT, "basecolor": projects_mod.OWN_KEPT}
+    store.apply_stage_patch("Demo", pid, "projection", {"glb": glb})
+    assert "painted_maps" not in store.get_prop("Demo", pid)["projection"]      # a new bake is unpainted
+
+
+def _painted_before_records(store: ProjectStore, pid: str) -> None:
+    """The prop's bake as a hub that kept no record of the maps painted left it: only "painted"."""
+    with store._editing("Demo") as proj:
+        next(p for p in proj["props"] if p["id"] == pid)["projection"]["painted"] = 1
+
+
+def test_api_paint_never_keeps_a_base_colour_painted_before_copies_were_kept(hub: Any) -> None:
+    """A base colour painted when no copy was kept, then the ORM map painted: the base colour's next painting keeps
+    no copy of it (it is a painting), and its own stays unknown."""
+    app, client, _ = hub
+    store, repaint = app.state.hub.store, app.state.hub.repaint
+    pid = _new_prop(client, "Barrel")
+    glb = give_bake(store, "Demo", pid)
+    maps = (store.prop_dir("Demo", pid) / "projection" / "bake_001" / "maps").resolve()
+    (maps / "orm.png").write_bytes(tiny_png(4, 2))
+    _painted_before_records(store, pid)
+    pixels = bytes(range(32))
+    assert _paint(client, pid, pixels, glb, map="orm").status_code == 200
+    assert repaint.calls[-1][5] == maps / "orm.unpainted.png"
+    (maps / "orm.unpainted.png").write_bytes(tiny_png(4, 2))       # what the worker kept
+    assert _paint(client, pid, pixels, glb).status_code == 200
+    assert repaint.kinds[-1] == "basecolor" and repaint.calls[-1][5] is None
+    assert store.get_prop("Demo", pid)["projection"]["painted_maps"] == \
+        {"basecolor": projects_mod.OWN_UNKNOWN, "orm": projects_mod.OWN_KEPT}
+
+
+def test_api_paint_reads_the_maps_painted_before_records_from_the_kept_copies(hub: Any) -> None:
+    """A bake painted before the record of its maps: a kept copy says its map is painted, with its own kept."""
+    app, client, _ = hub
+    store, repaint = app.state.hub.store, app.state.hub.repaint
+    pid = _new_prop(client, "Barrel")
+    glb = give_bake(store, "Demo", pid)
+    maps = (store.prop_dir("Demo", pid) / "projection" / "bake_001" / "maps").resolve()
+    (maps / "orm.png").write_bytes(tiny_png(4, 2))
+    (maps / projects_mod.UNPAINTED_BASECOLOR).write_bytes(tiny_png(4, 2))
+    _painted_before_records(store, pid)
+    assert _paint(client, pid, bytes(32), glb).status_code == 200
+    assert repaint.calls[-1][5] is None                             # painted already: its copy stays the one kept
+    assert _paint(client, pid, bytes(32), glb, map="orm").status_code == 200
+    assert repaint.calls[-1][5] == maps / "orm.unpainted.png"       # never painted: kept now
+    assert store.get_prop("Demo", pid)["projection"]["painted_maps"] == \
+        {"basecolor": projects_mod.OWN_KEPT, "orm": projects_mod.OWN_KEPT}
 
 
 def test_api_paint_is_refused_while_the_prop_is_baked(hub: Any) -> None:
