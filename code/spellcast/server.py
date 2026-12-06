@@ -1100,8 +1100,8 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
         the artist painted it, raw RGBA8 (width x height x 4 bytes, row 0 = the first row of maps/<map>.png);
         its alpha is the map's own (painting never changes it). ?glb=: the bake it was painted on (the prop's
         projection.glb). It goes into the bake's map files, GLB and FBX (exports.run_repaint_worker; the first
-        painting of a map keeps the bake's own beside it, maps/<map>.unpainted.png) -> the prop, with
-        projection.painted a new stamp and no projection thumbnail. 404 not baked, 409 baked again meanwhile or a
+        painting of a map keeps the bake's own beside it, maps/<map>.unpainted.png) -> the prop, with the map
+        among projection.painted_maps, projection.painted a new stamp and no projection thumbnail. 404 not baked, 409 baked again meanwhile or a
         bake of the prop waiting or running, 413 too big, 422 no map to paint, not the map's size, or an alpha that
         is not the map's (not painted on this bake's maps: the page lost them)."""
         await asyncio.to_thread(hub.store.paint_target, project, prop_id, glb, width, height, kind)
@@ -1120,7 +1120,7 @@ def create_app(adapters: dict[str, ToolAdapter] | None = None, *,
                     await asyncio.to_thread(hub.repaint, folder, raw, width, height, unpainted, kind)
                 finally:
                     await asyncio.to_thread(raw.unlink, missing_ok=True)
-                return await asyncio.to_thread(hub.store.set_painted, project, prop_id, glb)
+                return await asyncio.to_thread(hub.store.set_painted, project, prop_id, glb, kind)
 
     @app.put("/api/projects/{project}/props/{prop_id}/mesh/shape")
     async def put_shape(project: str, prop_id: str, request: Request, glb: str, vertices: int) -> dict[str, Any]:
