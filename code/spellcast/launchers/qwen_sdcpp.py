@@ -1,13 +1,13 @@
 """ctypes mirror of stable-diffusion.cpp's C API (include/stable-diffusion.h) for launchers/qwen_server.py.
 STDLIB ONLY: the hub's tests import it without the DLL.
 
-PINNED: Spellcast3D's own build of stable-diffusion.cpp, release spellcast-perf-25d4127 of
+PINNED: Spellcast3D's own build of stable-diffusion.cpp, release spellcast-perf-15c897b of
 github.com/IgorAherne/stable-diffusion.cpp (its branch spellcast3d at commit
-25d412700bd616e4a9118abe6c5b42498de038f4: spellcast-perf + the First-Block Cache + upstream's FLUX.3 Image Klein support, with
+15c897ba35dc4d4076bbd96c9a9678bbfc434608: spellcast-perf + the First-Block Cache + upstream's FLUX.3 Image Klein support, with
 github.com/IgorAherne/ggml's branch spellcast3d at a7c45a7), asset
-sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zip: what install/sdcpp.py unpacks. It is based on
+sd-spellcast-perf-15c897b-bin-win-cuda12-x64.zip: what install/sdcpp.py unpacks. It is based on
 leejet/stable-diffusion.cpp's release master-929-3f8527a (commit 3f8527a46c54ecf4cb4ed6003da8e8982283c73c,
-2026-09-27) and leaves the public header's structs as they are there (`git diff 3f8527a 25d412700bd616e4a9118abe6c5b42498de038f4 -- include/` adds
+2026-09-27) and leaves the public header's structs as they are there (`git diff 3f8527a 15c897ba35dc4d4076bbd96c9a9678bbfc434608 -- include/` adds
 sd_albedo_params_t / sd_albedo, mirrored below, and changes one comment line, the VAE tiling's default tile): every
 layout below is that header's, and SD_PIN_PARAMS. Every struct below is copied field by field from that header,
 in order: ctypes has no way to read a C header, so a DLL from another commit can disagree with these layouts
@@ -19,7 +19,7 @@ trusted (check_layout):
   as the photo-maker and cache blocks);
 - a round trip: every field gets its own sentinel value and the DLL prints them back through sd_ctx_params_to_str /
   sd_img_gen_params_to_str; one field in the wrong place shows as a wrong value there.
-When the pin moves, compare the new header with this file (`git diff 25d412700bd616e4a9118abe6c5b42498de038f4 <new> -- include/stable-diffusion.h`
+When the pin moves, compare the new header with this file (`git diff 15c897ba35dc4d4076bbd96c9a9678bbfc434608 <new> -- include/stable-diffusion.h`
 in the fork) and update both, then the checks here; PINNED_TAG and PINNED_COMMIT are install/sdcpp.py's ENGINE tag
 and COMMIT (a test keeps the two files together).
 
@@ -41,14 +41,14 @@ from ctypes import (CFUNCTYPE, POINTER, Structure, c_bool, c_char_p, c_float, c_
 from pathlib import Path
 from typing import Any
 
-PINNED_TAG = "spellcast-perf-25d4127"
+PINNED_TAG = "spellcast-perf-15c897b"
 # How the artist starts Spellcast3D again, as the hub names it on this system (paths.START_AGAIN, handed down in the
 # environment); Windows' words when the tool is started by hand.
 START_AGAIN = os.environ.get("SPELLCAST_START_AGAIN", "double-click run-spellcast3d.bat")
 # What the engine's libraries need from the system besides Spellcast3D's own files.
 NEEDS_ON_THIS_SYSTEM = ("The Microsoft Visual C++ Redistributable or the NVIDIA driver" if os.name == "nt"
                         else "NVIDIA's driver")
-PINNED_COMMIT = "25d412700bd616e4a9118abe6c5b42498de038f4"       # sd_commit() answers its first 7 characters
+PINNED_COMMIT = "15c897ba35dc4d4076bbd96c9a9678bbfc434608"       # sd_commit() answers its first 7 characters
 DLL_NAME = "stable-diffusion.dll"
 CUDA_DLLS = ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")
 GGML_DLLS = ("ggml.dll", "ggml-base.dll", "ggml-cuda.dll")
@@ -77,7 +77,7 @@ LORA_APPLY_AUTO = 0
 PREVIEW_NONE, PREVIEW_PROJ = 0, 1
 
 
-# ---- structs (stable-diffusion.h @ 25d412700bd616e4a9118abe6c5b42498de038f4 = @ 3f8527a, same order) ---------------------------------------------
+# ---- structs (stable-diffusion.h @ 15c897ba35dc4d4076bbd96c9a9678bbfc434608 = @ 3f8527a, same order) ---------------------------------------------
 class SdTilingParams(Structure):
     _fields_ = [("enabled", c_bool), ("temporal_tiling", c_bool),
                 ("tile_size_w", c_int), ("tile_size_h", c_int),        # image pixels; 0 = the engine's default

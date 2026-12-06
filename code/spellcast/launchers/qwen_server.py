@@ -830,9 +830,13 @@ def sheet_side(budget: int) -> int:
 # as the picture, and products that give a row the same bits at the three row counts involved - the int8 path, or
 # MMQ where ggml-cuda says so, ggml_backend_cuda_mmq_rows_alike: not at 256x256, for one). Measured on an RTX 3060:
 # an Omni-Texture view's first step 4.45 -> 3.92 s on the int8 path, its sampling 17.0 -> 16.5 s under MMQ, every
-# picture and GLB byte-identical. On by default from the card generation where it was measured (sm_80+, with an
-# engine that has the pass's gates: install/sdcpp.py ENGINE_PREFIX_PASS); RTX 20xx / GTX 10xx keep the one-graph
-# step (on a GTX 1080 the pass changed the picture). A variable already set is never changed.
+# picture and GLB byte-identical. The variable is the engine's one switch for the pass: "0" never; "fit" only where
+# the one-graph step is foreseen not to fit the card or fails (the steps then reuse the prefix instead of running
+# without it: an 8 GB card's 1664 px Omni-Texture sheet 299 -> 185 s on a GTX 1070); "1" that, and also where the
+# picture is the same bit for bit. "1" from the card generation where that was measured (sm_80+, with an engine that
+# has the pass's gates: install/sdcpp.py ENGINE_PREFIX_PASS); "fit" on RTX 20xx / GTX 10xx, whose pictures it changes
+# only where the one-graph step does not fit (by rounding: ~44 dB on a GTX 1070, as far as the steps without the
+# prefix are from the ones with it); "0" with an engine without the gates. A variable already set is never changed.
 PASS_ENV = "SD_QWEN_PREFIX_PASS"
 PASS_MIN_CAPABILITY = (8, 0)
 
@@ -844,11 +848,15 @@ def set_prefix_pass(capability: tuple[int, int], engine_knows: bool,
     current = environ.get(PASS_ENV)
     if current is not None:
         return f"first step: {PASS_ENV}={current} was already set, kept"
-    if engine_knows and tuple(capability) >= PASS_MIN_CAPABILITY:
+    if not engine_knows:
+        environ[PASS_ENV] = "0"
+        return "first step: one graph over the prefix and the picture"
+    if tuple(capability) >= PASS_MIN_CAPABILITY:
         environ[PASS_ENV] = "1"
-        return f"first step: the prefix in a pass of its own ({PASS_ENV}=1), the same pictures"
-    environ[PASS_ENV] = "0"
-    return "first step: one graph over the prefix and the picture"
+        return (f"first step: the prefix in a pass of its own where the picture is the same or the one graph does not "
+                f"fit ({PASS_ENV}=1)")
+    environ[PASS_ENV] = "fit"
+    return f"first step: one graph, the prefix in a pass of its own only where that does not fit ({PASS_ENV}=fit)"
 
 
 def set_keep(keep: bool, environ: MutableMapping[str, str] | None = None) -> str:
@@ -3460,7 +3468,7 @@ def main() -> int:
     print("[spellcast] " + set_keep(placement["keep_params"]), flush=True)
     print("[spellcast] " + set_prefix_pass(device["capability"],
                                            engine_pin.ENGINE_PREFIX_PASS or not sdcpp.is_pinned(lib)), flush=True)
-    placement["prefix_pass"] = os.environ.get(PASS_ENV) == "1"     # as the engine sees it
+    placement["prefix_pass"] = os.environ.get(PASS_ENV)            # as the engine sees it
     placement["keep_params"] = os.environ.get(KEEP_ENV) == "1"      # as the engine sees it
     placement["vae_direct"] = vae_direct(placement["budget_mb"], capability=device["capability"],
                                          kept_mb=diffusion_mb if placement["keep_params"] else 0)

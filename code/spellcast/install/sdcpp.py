@@ -68,8 +68,8 @@ class Release:
 
 # The engine's release, and the commits it was built from: stable-diffusion.dll's sd_commit() answers COMMIT's first
 # 7 characters (launchers/qwen_sdcpp.py pins the same commit and checks the DLL's layout against it).
-ENGINE = Release("IgorAherne/stable-diffusion.cpp", "spellcast-perf-25d4127")
-COMMIT = "25d412700bd616e4a9118abe6c5b42498de038f4"
+ENGINE = Release("IgorAherne/stable-diffusion.cpp", "spellcast-perf-15c897b")
+COMMIT = "15c897ba35dc4d4076bbd96c9a9678bbfc434608"
 GGML_COMMIT = "a7c45a7573f85e7032c1cf5da02dcc2ff2b0230b"
 # THE ENGINE-SUPPORT GATE of FLUX.3 Image Klein, the Images stage's optional third model: whether ENGINE can load and
 # draw it (upstream stable-diffusion.cpp's FLUX.3 support, PR #2143, which the fork took in 52bc254: release
@@ -126,8 +126,8 @@ class Archive:
 
 
 WINDOWS = os.name == "nt"       # (else Linux: the two systems the engine is built for)
-SDCPP_WINDOWS = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zip", 352_768_144,
-                        "85e7c7c0bb3d98fd63b227d6cfd69934ff77f3123c7df647f9c3e083596c9549", {
+SDCPP_WINDOWS = Archive(ENGINE, "sd-spellcast-perf-15c897b-bin-win-cuda12-x64.zip", 353_076_977,
+                        "0df749d7b0d5810b788143e0dc7d5b8c5349957ff1b5b0be8fda3318d4127242", {
                     "SPELLCAST-BUILD.txt": 919,         # which commits it was built from, and how
                     "ggml-base.dll": 681_472,
                     "ggml-cpu-alderlake.dll": 907_264,
@@ -148,13 +148,13 @@ SDCPP_WINDOWS = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-win-cuda12-x64.zi
                     "sd-cli.exe": 665_088,
                     "sd-server.exe": 1_009_152,
                     "stable-diffusion.cpp.txt": 1_082,
-                    "stable-diffusion.dll": 35_496_448,
+                    "stable-diffusion.dll": 35_514_880,
                     "vcomp140.dll": 193_152,
                     "vcruntime140.dll": 124_544,
                     "vcruntime140_1.dll": 49_792,
                 })
-SDCPP_LINUX = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-linux-cuda12-x64.zip", 358_157_369,
-                      "4a145942b5bf05e97ebc59d4995dc9ec392efb27903c82dd7a3f95b2dfccba78", {
+SDCPP_LINUX = Archive(ENGINE, "sd-spellcast-perf-15c897b-bin-linux-cuda12-x64.zip", 358_764_856,
+                      "d9d3895a48349fe30d26895d007afde5b0842ee889813cce4ac896616c206a11", {
                     "SPELLCAST-BUILD.txt": 1_090,
                     "ggml.txt": 1_078,
                     "libggml-base.so": 932_856,
@@ -174,7 +174,7 @@ SDCPP_LINUX = Archive(ENGINE, "sd-spellcast-perf-25d4127-bin-linux-cuda12-x64.zi
                     "libggml-cpu-zen4.so": 1_191_560,
                     "libggml-cuda.so": 358_855_400,
                     "libggml.so": 55_184,
-                    "libstable-diffusion.so": 39_918_816,
+                    "libstable-diffusion.so": 39_951_232,
                     "sageattention.txt": 11_357,
                     "sd-cli": 1_323_208,
                     "sd-server": 1_921_520,
@@ -226,7 +226,7 @@ CUDA_PIN = CUDART.sha256 if CUDART is not None else " ".join(CUDA_PACKAGES)
 RUNTIME_GB = (sum(SDCPP.files.values()) + SDCPP.size) / 1e9
 CUDA_GB = (sum(size for size, _sha in CUDA_DLLS.values()) + (CUDART.size if CUDART is not None else 0)) / 1e9
 # Checks that the runtime loads, is the pinned build and sees the GPU: run by the qwen venv's Python in the runtime's
-# folder. sd_commit() answers the first characters of the commit the DLL was built from ("25d412700bd616e4a9118abe6c5b42498de038f4"; this build's
+# folder. sd_commit() answers the first characters of the commit the DLL was built from ("15c897ba35dc4d4076bbd96c9a9678bbfc434608"; this build's
 # sd_version() is "unknown", so it is not asked). The rule is the launcher's (qwen_sdcpp.is_pinned).
 VERIFY_CODE = ("import ctypes, os\n"
                "here = os.getcwd()\n"
